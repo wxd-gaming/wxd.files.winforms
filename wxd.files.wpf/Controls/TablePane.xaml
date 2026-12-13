@@ -1,0 +1,96 @@
+<UserControl x:Class="wxd.files.wpf.TablePane"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="{DynamicResource Tk.Font}"
+             FontSize="{DynamicResource Tk.FontSize}"
+             Foreground="{DynamicResource Tk.Text}">
+    <DockPanel>
+        <!-- 工具行：内容过滤 + 列显隐 + 状态。对应 WinForms TableBrowserControl 顶部那一条 -->
+        <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
+                BorderBrush="{DynamicResource Tk.Border}" BorderThickness="0,0,0,1" Padding="8,5">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox Grid.Column="0" x:Name="txtFilter" Style="{StaticResource TkInput}"
+                         ToolTip="内容过滤，命中任一可见列即保留该行" TextChanged="OnFilterChanged" />
+                <Button Grid.Column="1" Content="列" Style="{StaticResource TkGhostButton}"
+                        Margin="8,0,0,0" Click="OnColumnMenu" ToolTip="显示/隐藏列" />
+                <TextBlock Grid.Column="2" x:Name="txtStatus" Style="{StaticResource TkMutedText}"
+                           Margin="10,0,0,0" VerticalAlignment="Center" Text="—" />
+            </Grid>
+        </Border>
+
+        <!-- 冻结行：字段名/类型那几行钉在表头上方，横向跟随主表滚动，和 WinForms 的冻结面板同义 -->
+        <Border x:Name="frozenHost" DockPanel.Dock="Top" Visibility="Collapsed" ClipToBounds="True"
+                Background="{DynamicResource Tk.RowHead}"
+                BorderBrush="{DynamicResource Tk.GridLine}" BorderThickness="0,0,0,1">
+            <ItemsControl x:Name="frozen" TextElement.FontFamily="{DynamicResource Tk.FontMono}"
+                          TextElement.Foreground="{DynamicResource Tk.Text}">
+                <ItemsControl.RenderTransform>
+                    <TranslateTransform x:Name="frozenShift" />
+                </ItemsControl.RenderTransform>
+                <ItemsControl.ItemContainerStyle>
+                    <Style TargetType="ContentPresenter">
+                        <Setter Property="Height" Value="{DynamicResource Tk.RowHeight}" />
+                    </Style>
+                </ItemsControl.ItemContainerStyle>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <!-- 复用主表那份 GridViewColumn 集合，列宽和主表天然一致 -->
+                        <GridViewRowPresenter Columns="{Binding Columns, ElementName=view}" Content="{Binding}"
+                                              VerticalAlignment="Center" />
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Border>
+
+        <!-- 数据区：列在代码里按 FileTableData.ColumnNames 动态生成，行用 ITypedList 提供 c0/c1… 伪属性 -->
+        <ListView x:Name="grid" BorderThickness="0" Background="{DynamicResource Tk.Surface}"
+                  Foreground="{DynamicResource Tk.Text}"
+                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                  VirtualizingStackPanel.IsVirtualizing="True"
+                  VirtualizingStackPanel.VirtualizationMode="Recycling"
+                  GridViewColumnHeader.Click="OnHeaderClick"
+                  MouseDoubleClick="OnCellActivate" SelectionMode="Extended">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="Height" Value="{DynamicResource Tk.RowHeight}" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="Background" Value="Transparent" />
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+                    <Setter Property="FontFamily" Value="{DynamicResource Tk.FontMono}" />
+                    <Style.Triggers>
+                        <Trigger Property="ItemsControl.AlternationIndex" Value="1">
+                            <Setter Property="Background" Value="{DynamicResource Tk.Zebra}" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource Tk.Hover}" />
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource Tk.Selection}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.View>
+                <GridView x:Name="view">
+                    <GridView.ColumnHeaderContainerStyle>
+                        <Style TargetType="GridViewColumnHeader">
+                            <Setter Property="Background" Value="{DynamicResource Tk.Header}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource Tk.GridLine}" />
+                            <Setter Property="BorderThickness" Value="0,0,1,1" />
+                            <Setter Property="Padding" Value="6,4" />
+                            <Setter Property="HorizontalContentAlignment" Value="Left" />
+                            <Setter Property="FontFamily" Value="{DynamicResource Tk.FontHead}" />
+                        </Style>
+                    </GridView.ColumnHeaderContainerStyle>
+                </GridView>
+            </ListView.View>
+        </ListView>
+    </DockPanel>
+</UserControl>

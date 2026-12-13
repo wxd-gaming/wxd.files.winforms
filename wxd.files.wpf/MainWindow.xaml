@@ -1,0 +1,50 @@
+<Window x:Class="wxd.files.wpf.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:wxd.files.wpf"
+        Style="{StaticResource TkWindow}"
+        Title="多窗格文件夹管理器"
+        Width="1600" Height="900" MinWidth="600" MinHeight="450"
+        WindowState="Maximized"
+        WindowStartupLocation="CenterScreen">
+    <DockPanel>
+        <!-- 顶部工具条：左侧窗口标题 + 视图类下拉，右侧功能入口，和 WinForms 主窗同一套分组 -->
+        <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
+                BorderBrush="{DynamicResource Tk.Border}" BorderThickness="0,0,0,1"
+                Padding="10,6">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0" Text="多窗格文件管理"
+                           Style="{StaticResource TkHeaderText}" FontWeight="SemiBold"
+                           VerticalAlignment="Center" Margin="0,0,14,0" />
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="btnView" Content="查看" Style="{StaticResource TkGhostButton}" Margin="0,0,6,0" Click="OnViewMenu" />
+                    <Button x:Name="btnLayout" Content="布局" Style="{StaticResource TkGhostButton}" Margin="0,0,6,0" Click="OnLayoutMenu" />
+                    <Button x:Name="btnTheme" Content="主题" Style="{StaticResource TkGhostButton}" Margin="0,0,14,0" Click="OnThemeMenu" />
+                    <Button Content="阅读器" Style="{StaticResource TkButton}" Margin="0,0,6,0" Click="OnOpenReader" />
+                    <Button Content="日志分析" Style="{StaticResource TkButton}" Margin="0,0,6,0" Click="OnOpenLogs" />
+                    <Button Content="文本比对" Style="{StaticResource TkButton}" Margin="0,0,6,0" Click="OnCompareText" />
+                    <Button Content="工具箱" Style="{StaticResource TkButton}" Margin="0,0,6,0" Click="OnOpenToolbox" />
+                    <Button Content="笔记" Style="{StaticResource TkButton}" Click="OnOpenNotes" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="保存状态" Style="{StaticResource TkGhostButton}" Margin="0,0,6,0" Click="OnSaveState" />
+                    <Button Content="命令管理" Style="{StaticResource TkGhostButton}" Margin="0,0,6,0" />
+                    <Button Content="设置" Style="{StaticResource TkGhostButton}" Margin="0,0,6,0" Click="OnOpenSettings" />
+                    <Button Content="关于" Style="{StaticResource TkGhostButton}" Click="OnAbout" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 窗格容器：横向=1 行、纵向=1 列、流式=接近正方形的网格，由代码按 PaneCount 设置 -->
+        <Grid x:Name="host" Margin="6" />
+    </DockPanel>
+</Window>

@@ -1,0 +1,101 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Windows;
+using System.Windows.Threading;
+using wxd.files.winforms;
+
+namespace wxd.files.wpf
+{
+    /// <summary>
+    /// WPF 入口。与 WinForms 版的 Program.Main 一一对应：
+    /// 异常兜底 → 同目录单实例 → 恢复主题 → 开主窗。
+    /// </summary>
+    public partial class App : Application
+    {
+        private int _handlingFatal;
+
+        protected override void OnStartup(StartupEventArgs e)
+        {
+            DispatcherUnhandledException += OnDispatcherUnhandledException;
+            AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+                FatalLog.Log(args.ExceptionObject as Exception, "非 UI 线程未处理异常");
+            TaskScheduler.UnobservedTaskException += (_, args) =>
+            {
+                FatalLog.Log(args.Exception, "Task 未处理异常");
+                args.SetObserved();
+            };
+
+            // settings.json 是整文件读改写，同目录双开会互相覆盖，所以仍然只允许一个实例
+            if (!SingleInstanceGuard.TryAcquire())
+            {
+                if (!SingleInstanceGuard.SignalRunningInstance())
+                    MessageBox.Show(
+                        "同一目录已经有一个实例在运行，但没能唤起它的窗口。\n\n" +
+                        "请从任务栏或右下角托盘手动打开；如需多开，请使用另一个目录的程序副本。",
+                        "wxd-gaming", MessageBoxButton.OK, MessageBoxImage.Information);
+                Shutdown();
+                return;
+            }
+
+            base.OnStartup(e);
+
+            Theme.Initialize();
+
+            var window = new MainWindow();
+            MainWindow = window;
+            window.Show();
+        }
+
+        /// <summary>UI 线程异常：记录并提示后继续运行，不直接杀进程（和 WinForms 版语义一致）。</summary>
+        private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
+        {
+            FatalLog.Log(e.Exception, "UI 线程异常");
+            if (Interlocked.Exchange(ref _handlingFatal, 1) == 0)
+            {
+                try
+                {
+                    Alert.ShowException(null, e.Exception, "UI 线程异常");
+                }
+                catch (Exception alertEx)
+                {
+                    FatalLog.Log(alertEx, "显示 UI 异常对话框失败");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _handlingFatal, 0);
+                }
+            }
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>未处理异常落盘：先 .wxd-work/logs，目录不可写时退回临时目录。</summary>
+    internal static class FatalLog
+    {
+        public static void Log(Exception? ex, string source)
+        {
+            try
+            {
+                var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
+                var content = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {source} (wpf v1.0.0){Environment.NewLine}" +
+                              $"{ex}{Environment.NewLine}{Environment.NewLine}";
+                foreach (var dir in new[]
+                {
+                    Path.Combine(AppContext.BaseDirectory, ".wxd-work", "logs"),
+                    Path.Combine(Path.GetTempPath(), "wxd.files.wpf-logs")
+                })
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(dir);
+                        File.AppendAllText(Path.Combine(dir, $"crash_{stamp}.log"), content);
+                        return;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+    }
+}

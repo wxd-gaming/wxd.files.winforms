@@ -1,4 +1,5 @@
-<Solution>
+﻿<Solution>
   <Project Path="wxd.files.winforms/wxd.files.winforms.csproj" />
   <Project Path="wxd.files.winforms.RegressionTests/wxd.files.winforms.RegressionTests.csproj" />
+  <Project Path="wxd.files.wpf/wxd.files.wpf.csproj" />
 </Solution>
