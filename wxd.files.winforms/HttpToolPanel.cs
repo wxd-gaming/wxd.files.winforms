@@ -406,6 +406,12 @@ namespace wxd.files.winforms
             _noneHint.BackColor = Theme.P.Window;
             _reqLayout.BackColor = Theme.P.Window;
             _respHeadLayout.BackColor = Theme.P.Window;
+            _url.ApplyTheme();
+            _count.ApplyTheme();
+            _threads.ApplyTheme();
+            _sendButton.Font = Theme.Body;
+            _sendButton.BackColor = Theme.P.Window;
+            _sendButton.Invalidate();
             ApplyEditorTheme(_reqLine);
             ApplyEditorTheme(_reqBody);
             ApplyEditorTheme(_respBody);

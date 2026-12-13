@@ -96,6 +96,12 @@ namespace wxd.files.winforms
             if (_disposed) return;
             _dropDown.BackColor = Theme.P.Surface;
             _panel.Invalidate();
+            // 已固定（钉住）的 Tips 是独立弹窗，不会走上面的下拉框重绘
+            foreach (var pinned in _pinnedWindows)
+            {
+                if (pinned.IsDisposed) continue;
+                pinned.ApplyTheme();
+            }
         }
 
         /// <summary>注册一个额外的 DataGridView（如固定行表头）</summary>
@@ -1003,6 +1009,14 @@ namespace wxd.files.winforms
                 if (_disposed) return;
                 _dropDown.Close();
                 Dispose();
+            }
+
+            /// <summary>切肤后刷新宿主下拉底色（内容面板自绘，重绘即可取到新令牌）</summary>
+            internal void ApplyTheme()
+            {
+                if (_disposed) return;
+                _dropDown.BackColor = _bgColor2;
+                _panel.Invalidate();
             }
 
             public void Dispose()

@@ -146,9 +146,6 @@ namespace wxd.files.winforms
         [DllImport("ole32.dll")]
         private static extern void CoTaskMemFree(IntPtr pv);
 
-        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
-        private static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
-
         // ==================== IShellItemImageFactory (用于获取缩略图) ====================
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
         private static extern IShellItemImageFactory SHCreateItemFromParsingName(
@@ -572,22 +569,17 @@ namespace wxd.files.winforms
                 SizeFileCountLabel();
             }
 
-            // 更新列表视图
+            // 更新列表视图。原生列头/滚动条的明暗由应用级明暗模式决定，
+            // 运行时切肤要等 ThemeRefresh 重建句柄；这里手动 SetWindowTheme("Explorer")
+            // 反而会把深色滚动条拉回浅色，所以不再干预窗口主题
+            _lstFiles.Font = Theme.List;
             _lstFiles.BackColor = Theme.P.Surface;
             _lstFiles.ForeColor = _colorTextPrimary;
 
-            // 设置 ListView 主题（深色模式使用 Explorer 主题）
-            if (isDark)
-            {
-                SetWindowTheme(_lstFiles.Handle, "Explorer", null);
-            }
-            else
-            {
-                SetWindowTheme(_lstFiles.Handle, null, null);
-            }
-
             // 按钮配色由 ThemeButton 实时读令牌，这里只需要重绘
             _btnUp?.Invalidate();
+            _btnBack?.Invalidate();
+            _btnForward?.Invalidate();
             _btnMoreActions?.Invalidate();
             _btnOpenCsvReader?.Invalidate();
 

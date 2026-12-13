@@ -327,13 +327,12 @@ namespace wxd.files.winforms
             _btnTabMenu.Font = Theme.Caption;
             _btnTabMenu.Invalidate();
 
-            // 欢迎页是程序自己造的占位页，页签里带的文件阅读器由控件自己响应主题
+            // 页签底色全部刷新：阅读器虽然 Dock=Fill 盖住整页，但未铺满时不能露出旧底色
             foreach (TabPage page in _tabContent.TabPages)
             {
-                bool welcome = false;
+                page.BackColor = p.Window;
                 foreach (Control c in page.Controls)
-                    if (c.Tag as string == "welcome") { c.ForeColor = p.Muted; welcome = true; }
-                if (welcome) page.BackColor = p.Window;
+                    if (c.Tag as string == "welcome") c.ForeColor = p.Muted;
             }
 
             LayoutLeftTop();

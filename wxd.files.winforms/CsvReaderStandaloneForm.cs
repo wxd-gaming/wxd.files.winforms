@@ -30,6 +30,9 @@ namespace wxd.files.winforms
             // 标题栏统一用本程序的阅读器图标；关联表来自哪种扩展名，看标签页就够了
             Icon = WindowIcons.Reader;
             BackColor = Theme.P.Window;
+            // 内容区由 TableBrowserControl 自己跟随主题，窗体边缘色和字体这里补上
+            Theme.Changed += ApplyTheme;
+            Disposed += (_, _) => Theme.Changed -= ApplyTheme;
 
             // 如果是单元格关联打开模式，隐藏工具栏和状态栏，只显示表格
             if (linkOpt.IsLinkedFromCell)
@@ -38,6 +41,13 @@ namespace wxd.files.winforms
             var viewer = new TableBrowserControl(options) { Dock = DockStyle.Fill };
             viewer.SetHighlight(linkOpt.HighlightColumnIndex, linkOpt.HighlightValue, linkOpt.HighlightColumnName, linkOpt.LinkConfig);
             Controls.Add(viewer);
+        }
+
+        private void ApplyTheme()
+        {
+            if (IsDisposed) return;
+            Font = Theme.Body;
+            BackColor = Theme.P.Window;
         }
 
         /// <summary>旧构造函数（已废弃，委托给新构造函数）</summary>

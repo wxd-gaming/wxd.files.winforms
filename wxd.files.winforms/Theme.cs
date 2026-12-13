@@ -56,6 +56,9 @@ namespace wxd.files.winforms
         /// <summary>切换前的那一套配色，<see cref="ThemeRecolor"/> 靠它把已经建好的控件颜色平移过来。</summary>
         public static UiTheme? Previous { get; private set; }
 
+        /// <summary>上一次切换前的明暗。运行时只有明暗变了才需要重建原生控件句柄。</summary>
+        public static bool? PreviousDark { get; private set; }
+
         public static Font Body { get; private set; } = new("Microsoft YaHei UI", 9f);
         public static Font List { get; private set; } = new("Microsoft YaHei UI", 9.5f);
         public static Font Head { get; private set; } = new("Segoe UI Semibold", 9f);
@@ -89,6 +92,7 @@ namespace wxd.files.winforms
         public static void Set(UiSkin skin, bool dark)
         {
             if (skin == Skin && dark == Dark && P != null) return;
+            PreviousDark = Dark;
             Skin = skin;
             Dark = dark;
             Previous = P;

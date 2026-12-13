@@ -260,6 +260,9 @@ namespace wxd.files.winforms
             _tree.ForeColor = p.Text;
             _tree.Font = Theme.Mono;
             _tree.LineColor = p.Border;
+            // 搜索命中的节点是逐个写死旧 Danger 色的，切肤后要按新令牌重新着色
+            ResetNodeColors(_tree.Nodes);
+            foreach (var node in _matches) node.ForeColor = p.Danger;
 
             _split.BackColor = p.Divider;
             _split.Panel1.BackColor = p.Surface;

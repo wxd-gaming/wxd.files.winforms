@@ -937,7 +937,15 @@ namespace wxd.files.winforms
                 }
             }
 
-            if (_trayMenu != null) _trayMenu.Font = Theme.List;
+            // 右键菜单/托盘菜单交给主题渲染器；ToolStripManager 是全局的，之后新建的菜单也自动跟随
+            ToolStripManager.Renderer = new ThemeMenuRenderer();
+            foreach (var menu in new[] { _menuPane, _menuLayout, _menuTheme, _trayMenu })
+            {
+                if (menu == null) continue;
+                menu.Font = Theme.List;
+                menu.BackColor = Theme.P.Surface;
+                menu.ForeColor = Theme.P.Text;
+            }
 
             // 顶栏尺寸放到最后重算：标题字体刚换过，量出来的高度才是最终值
             LayoutTopBar();
@@ -947,6 +955,11 @@ namespace wxd.files.winforms
             {
                 ApplyThemeToPanel(panel, isDark);
             }
+
+            // 原生控件（列表列头/滚动条、树图标、网格滚动条）只在创建句柄时读取应用级明暗，
+            // 明暗切换后重建句柄才能得到和重启一致的渲染；纯换皮肤只重绘不动句柄
+            ThemeRefresh.ApplyToOpenForms(
+                recreateNativeHandles: Theme.PreviousDark is bool prevDark && prevDark != isDark);
         }
 
         /// <summary>应用主题到单个文件浏览面板</summary>

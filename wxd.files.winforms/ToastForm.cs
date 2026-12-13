@@ -19,11 +19,15 @@ internal sealed class ToastForm : Form
 
     private readonly System.Windows.Forms.Timer _lifeTimer;
     private readonly System.Windows.Forms.Timer _fadeTimer;
+    private readonly ToastKind _kind;
+    private readonly Panel _accent;
+    private readonly Label _label;
     private DateTime _fadeStartedAt;
     private bool _closing;
 
     private ToastForm(string message, ToastKind kind, int durationMs)
     {
+        _kind = kind;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
@@ -33,19 +37,14 @@ internal sealed class ToastForm : Form
         ForeColor = Theme.P.Text;
         Opacity = 1;
 
-        var accent = new Panel
+        _accent = new Panel
         {
             Dock = DockStyle.Left,
             Width = 4,
-            BackColor = kind switch
-            {
-                ToastKind.Error => Color.FromArgb(196, 43, 43),
-                ToastKind.Warning => Color.FromArgb(210, 120, 30),
-                _ => Theme.P.Accent
-            }
+            BackColor = AccentColor()
         };
 
-        var label = new Label
+        _label = new Label
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
@@ -57,8 +56,8 @@ internal sealed class ToastForm : Form
             Font = Theme.Body
         };
 
-        Controls.Add(label);
-        Controls.Add(accent);
+        Controls.Add(_label);
+        Controls.Add(_accent);
 
         var measured = TextRenderer.MeasureText(message, Theme.Body,
             new Size(340, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
@@ -67,7 +66,9 @@ internal sealed class ToastForm : Form
         ClientSize = new Size(width, height);
 
         Click += (_, _) => BeginFade();
-        label.Click += (_, _) => BeginFade();
+        _label.Click += (_, _) => BeginFade();
+        // Toast 只活两秒左右，但切肤瞬间正在显示的提示也要跟着换色
+        Theme.Changed += OnThemeChanged;
 
         _lifeTimer = new System.Windows.Forms.Timer { Interval = Math.Max(500, durationMs) };
         _lifeTimer.Tick += (_, _) => BeginFade();
@@ -77,12 +78,32 @@ internal sealed class ToastForm : Form
 
         FormClosed += (_, _) =>
         {
+            Theme.Changed -= OnThemeChanged;
             _lifeTimer.Stop();
             _fadeTimer.Stop();
             Active.Remove(this);
             RepositionAll();
         };
     }
+
+    private void OnThemeChanged()
+    {
+        if (IsDisposed) return;
+        Font = Theme.Body;
+        BackColor = Theme.P.Surface;
+        ForeColor = Theme.P.Text;
+        _accent.BackColor = AccentColor();
+        _label.Font = Theme.Body;
+        _label.BackColor = Theme.P.Surface;
+        _label.ForeColor = Theme.P.Text;
+    }
+
+    private Color AccentColor() => _kind switch
+    {
+        ToastKind.Error => Color.FromArgb(196, 43, 43),
+        ToastKind.Warning => Color.FromArgb(210, 120, 30),
+        _ => Theme.P.Accent
+    };
 
     internal static string Shorten(string? text, int max = 160)
     {
