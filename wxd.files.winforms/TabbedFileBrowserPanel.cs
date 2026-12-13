@@ -95,8 +95,8 @@ namespace wxd.files.winforms
             BackColor = Theme.P.Window;
             Padding = new Padding(CardPadding);
 
-            // 页签条
-            _pnlTabBar = new Panel
+            // 页签条（玻璃条：背景图开启时透出壁纸）
+            _pnlTabBar = new GlassPanel
             {
                 Dock = DockStyle.Top,
                 Height = TabBarHeight,
@@ -128,6 +128,18 @@ namespace wxd.files.winforms
 
         // ==================== 圆角卡片 ====================
 
+        /// <summary>卡片外圈留白：背景图开启时透出壁纸，否则仍是窗口底色</summary>
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            if (!AppBackground.PaintSlice(this, e.Graphics))
+            {
+                base.OnPaintBackground(e);
+                return;
+            }
+            using var veil = new SolidBrush(AppBackground.Veil(BackColor, AppBackground.GutterAlphaFor(BackColor)));
+            e.Graphics.FillRectangle(veil, ClientRectangle);
+        }
+
         /// <summary>
         /// 窗格画成圆角卡片：外圈留白用窗口底色，卡片本体填 Surface、描 1px 边框，
         /// 获得焦点时描边换成强调色加粗，取代原来页签内面板的方形焦点框。
@@ -144,7 +156,10 @@ namespace wxd.files.winforms
             float stroke = focused ? 2f : 1f;
             var card = new RectangleF(CardInset, CardInset, Width - CardInset * 2 - stroke, Height - CardInset * 2 - stroke);
             using var path = ThemeButton.RoundRect(card, CardRadius);
-            using (var fill = new SolidBrush(Theme.P.Surface))
+            var surface = AppBackground.IsActive
+                ? AppBackground.Veil(Theme.P.Surface, AppBackground.CardAlphaFor(Theme.P.Surface))
+                : Theme.P.Surface;
+            using (var fill = new SolidBrush(surface))
                 g.FillPath(fill, path);
             using var pen = new Pen(focused ? Theme.P.Accent : Theme.P.Border, stroke);
             g.DrawPath(pen, path);

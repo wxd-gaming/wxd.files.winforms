@@ -24,11 +24,15 @@ namespace wxd.files.winforms
         /// </summary>
         public static void ApplyToOpenForms(bool recreateNativeHandles)
         {
+            // 字号变更时，各窗体 ApplyTheme 里没重新赋值的控件还挂着旧字号字体，
+            // 按角色对照表整树平移一次；字号没变时这张表是空的。
+            var fontMap = Theme.FontMigrationMap();
             foreach (Form form in Application.OpenForms)
             {
                 if (form.IsDisposed || !form.IsHandleCreated) continue;
                 try
                 {
+                    if (fontMap.Count > 0) ApplyFontMap(form, fontMap);
                     if (recreateNativeHandles) Walk(form);
                     form.Invalidate(true);
                 }
@@ -36,6 +40,18 @@ namespace wxd.files.winforms
                 {
                     // 单个窗口刷新失败不能拖累其它窗口
                 }
+            }
+        }
+
+        private static void ApplyFontMap(Control parent, Dictionary<Theme.FontRole, Font> map)
+        {
+            var role = Theme.FontRole.Of(parent.Font);
+            if (map.TryGetValue(role, out var font) && !ReferenceEquals(parent.Font, font))
+                parent.Font = font;
+            foreach (Control child in parent.Controls)
+            {
+                if (child.IsDisposed) continue;
+                ApplyFontMap(child, map);
             }
         }
 

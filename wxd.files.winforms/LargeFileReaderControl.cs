@@ -174,7 +174,7 @@ namespace wxd.files.winforms
             _lblStatus = new Label { Text = "请打开一个文本文件", AutoSize = true };
 
             // 工具区贴在列表下方、状态栏上方，顶部只留给内容
-            _toolPanel = new Panel { Dock = DockStyle.Bottom, Height = 88 };
+            _toolPanel = new GlassPanel { Dock = DockStyle.Bottom, Height = 88 };
             _toolDivider = new Panel { Dock = DockStyle.Top, Height = 1 };
             _toolPanel.Controls.Add(_toolDivider);
 
@@ -265,7 +265,7 @@ namespace wxd.files.winforms
             };
             _detailTip = new ToolTip();
             _detailDivider = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Theme.P.Divider };
-            _detailPanel = new Panel { Dock = DockStyle.Bottom, Height = 72, BackColor = Theme.P.Surface };
+            _detailPanel = new GlassPanel { Dock = DockStyle.Bottom, Height = 72, BackColor = Theme.P.Surface };
             // Fill 先加、Top 后加：分隔线在顶，文本框填满剩余
             _detailPanel.Controls.Add(_txtDetail);
             _detailPanel.Controls.Add(_detailDivider);
@@ -284,7 +284,7 @@ namespace wxd.files.winforms
                 AutoScroll = false,
                 WrapContents = false
             };
-            _statusBar = new Panel { Dock = DockStyle.Bottom, Height = Theme.P.RowHeight };
+            _statusBar = new GlassPanel { Dock = DockStyle.Bottom, Height = Theme.P.RowHeight };
             _statusDivider = new Panel { Dock = DockStyle.Top, Height = 1 };
             _statusBar.Controls.Add(_statusFlow);
             _statusBar.Controls.Add(_statusDivider);
@@ -462,12 +462,23 @@ namespace wxd.files.winforms
             }
         }
 
+        /// <summary>整块阅读区的底：启用背景图时铺切片 + 卡片遮罩，列表行底再叠半透明</summary>
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            if (!AppBackground.PaintSlice(this, e.Graphics))
+            {
+                base.OnPaintBackground(e);
+                return;
+            }
+            using var veil = new SolidBrush(AppBackground.Veil(BackColor, AppBackground.CardAlphaFor(BackColor)));
+            e.Graphics.FillRectangle(veil, ClientRectangle);
+        }
+
         /// <summary>取色全部走当前皮肤令牌；主窗翻明暗或换皮肤后也会重新走一遍。</summary>
         public void ApplyTheme()
         {
             var p = Theme.P;
-            BackColor = p.Surface;
-            _toolPanel.BackColor = p.Chrome;
+            BackColor = p.Surface;            _toolPanel.BackColor = p.Chrome;
             _statusBar.BackColor = p.Chrome;
             _statusBar.Height = p.RowHeight;
             _statusFlow.BackColor = p.Chrome;

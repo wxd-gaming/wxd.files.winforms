@@ -51,6 +51,28 @@ namespace wxd.files.winforms
         public static UiSkin Skin { get; private set; } = UiSkin.Sky;
         public static bool Dark { get; private set; }
 
+        /// <summary>用户字号覆盖（8~12pt），启动时从设置恢复；行高与按钮高度跟着它缩放。</summary>
+        // 设置字号以 px 记（96dpi 下 1px=0.75pt）。旧档存的是磅：读到没有 px 档时一次性换算迁移
+        private static int _uiFontSize = LoadUiFontSize();
+        private static string _uiFontFamily = CsvSettings.UiFontFamily;
+
+        private static int LoadUiFontSize()
+        {
+            int px = CsvSettings.UiFontSizePx;
+            if (px > 0) return px;
+            int converted = (int)Math.Round(CsvSettings.UiFontSize * 96f / 72f);
+            CsvSettings.UiFontSizePx = converted;
+            return converted;
+        }
+
+        public static int UiFontSize => _uiFontSize;
+
+        /// <summary>空串 = 跟随默认微软雅黑</summary>
+        public static string UiFontFamily => _uiFontFamily;
+
+        public static string ResolvedUiFontFamily
+            => string.IsNullOrWhiteSpace(_uiFontFamily) ? "Microsoft YaHei UI" : _uiFontFamily;
+
         public static UiTheme P { get; private set; } = Build(UiSkin.Sky, false);
 
         /// <summary>切换前的那一套配色，<see cref="ThemeRecolor"/> 靠它把已经建好的控件颜色平移过来。</summary>
@@ -92,26 +114,116 @@ namespace wxd.files.winforms
         public static void Set(UiSkin skin, bool dark)
         {
             if (skin == Skin && dark == Dark && P != null) return;
+            Rebuild(skin, dark);
+        }
+
+        /// <summary>设置界面字号（px）：内部换算成磅驱动字体/行高，立即重建并广播。</summary>
+        public static void SetFontSize(int px)
+        {
+            px = Math.Clamp(px, 10, 28);
+            if (px == _uiFontSize) return;
+            _uiFontSize = px;
+            CsvSettings.UiFontSizePx = px;
+            Rebuild(Skin, Dark);
+        }
+
+        /// <summary>设置界面字体族：空串/空白恢复默认微软雅黑。立即重建并广播。</summary>
+        public static void SetFontFamily(string family)
+        {
+            family = string.IsNullOrWhiteSpace(family) ? "" : family;
+            if (family == _uiFontFamily) return;
+            _previousUiFontFamily = _uiFontFamily;
+            _uiFontFamily = family;
+            CsvSettings.UiFontFamily = family;
+            Rebuild(Skin, Dark);
+        }
+
+        private static string? _previousUiFontFamily;
+
+        private static void Rebuild(UiSkin skin, bool dark)
+        {
             PreviousDark = Dark;
             Skin = skin;
             Dark = dark;
             Previous = P;
             P = Build(skin, dark);
-            // 旧字体不回收：可能仍被现存控件引用，回收会让它们绘制失败
-            Body = new Font("Microsoft YaHei UI", P.FontSize);
-            List = new Font("Microsoft YaHei UI", P.FontSize + 0.5f);
-            // 标题字不能再比正文小：列头、分区标题都用它，8.75pt 配 9pt 正文会读成「标题比内容还弱」
-            Head = new Font("Segoe UI Semibold", P.FontSize);
-            Mono = new Font("Consolas", Math.Max(8f, P.FontSize - 0.5f));
-            Caption = new Font("Microsoft YaHei UI", Math.Max(7.5f, P.FontSize - 1f));
-            Title = new Font("Microsoft YaHei UI", P.FontSize + 2f);
-            TitleBold = new Font("Microsoft YaHei UI", P.FontSize + 2f, FontStyle.Bold);
-            BodyBold = new Font("Microsoft YaHei UI", P.FontSize, FontStyle.Bold);
-            ListBold = new Font("Microsoft YaHei UI", P.FontSize + 0.5f, FontStyle.Bold);
-            Code = new Font("Consolas", P.FontSize + 1f);
+            ApplyFontSize();
             ApplyNativeMode(dark);
             ApplyCaptions();
             Broadcast();
+        }
+
+        /// <summary>
+        /// 把皮肤的基准字号换成用户字号，行高/按钮高度按同一比例缩放，
+        /// 否则字放大了会被原来的行高裁掉；用户字号等于皮肤基准时不动。
+        /// </summary>
+        private static void ApplyFontSize()
+        {
+            float pt = _uiFontSize * 0.75f;
+            if (_uiFontSize > 0 && Math.Abs(P.FontSize - pt) > 0.01f)
+            {
+                float scale = pt / P.FontSize;
+                P.FontSize = pt;
+                P.RowHeight = Math.Max(20, (int)Math.Round(P.RowHeight * scale));
+                P.ButtonHeight = Math.Max(22, (int)Math.Round(P.ButtonHeight * scale));
+            }
+
+            string fam = ResolvedUiFontFamily;
+            // 旧字体不回收：可能仍被现存控件引用，回收会让它们绘制失败
+            Body = new Font(fam, P.FontSize);
+            List = new Font(fam, P.FontSize + 0.5f);
+            // 标题字不能再比正文小：列头、分区标题都用它，8.75pt 配 9pt 正文会读成「标题比内容还弱」
+            Head = new Font("Segoe UI Semibold", P.FontSize);
+            Mono = new Font("Consolas", Math.Max(8f, P.FontSize - 0.5f));
+            Caption = new Font(fam, Math.Max(7.5f, P.FontSize - 1f));
+            Title = new Font(fam, P.FontSize + 2f);
+            TitleBold = new Font(fam, P.FontSize + 2f, FontStyle.Bold);
+            BodyBold = new Font(fam, P.FontSize, FontStyle.Bold);
+            ListBold = new Font(fam, P.FontSize + 0.5f, FontStyle.Bold);
+            Code = new Font("Consolas", P.FontSize + 1f);
+        }
+
+        /// <summary>字体角色签名：按「字族 + 磅值 + 粗细」认出控件上绑的是哪一档字体。</summary>
+        internal readonly record struct FontRole(string Family, float Size, FontStyle Style)
+        {
+            public static FontRole Of(Font f) => new(f.FontFamily.Name, f.Size, f.Style);
+        }
+
+        /// <summary>
+        /// 字号变了以后，各窗口 ApplyTheme 里漏改的控件还挂着旧字号字体。
+        /// 这里给出「旧字号角色 → 新字号同角色」的对照表，由 <see cref="ThemeRefresh"/> 整树平移。
+        /// 字号没变时返回空表（换皮肤不需要动控件字体）。
+        /// </summary>
+        internal static Dictionary<FontRole, Font> FontMigrationMap()
+        {
+            var map = new Dictionary<FontRole, Font>();
+            if (Previous is not { } prev) return map;
+            float oldSize = prev.FontSize, newSize = P.FontSize;
+            if (Math.Abs(oldSize - newSize) < 0.01f) return map;
+
+            void Pair(string family, float offset, float min, FontStyle style, Font now)
+                => map.TryAdd(new FontRole(family, Math.Max(min, oldSize + offset), style), now);
+
+            // 换过字体族的档案里旧字体可能是旧族：两套族名都映射到新字体，TryAdd 去重
+            var fams = new List<string> { ResolvedUiFontFamily };
+            if (!string.IsNullOrEmpty(_previousUiFontFamily) && _previousUiFontFamily != ResolvedUiFontFamily)
+                fams.Add(_previousUiFontFamily);
+            if (!fams.Contains("Microsoft YaHei UI")) fams.Add("Microsoft YaHei UI");
+
+            foreach (var fam in fams)
+            {
+                Pair(fam, 0f, 0f, FontStyle.Regular, Body);
+                Pair(fam, 0.5f, 0f, FontStyle.Regular, List);
+                Pair(fam, -1f, 7.5f, FontStyle.Regular, Caption);
+                Pair(fam, 2f, 0f, FontStyle.Regular, Title);
+                Pair(fam, 2f, 0f, FontStyle.Bold, TitleBold);
+                Pair(fam, 0f, 0f, FontStyle.Bold, BodyBold);
+                Pair(fam, 0.5f, 0f, FontStyle.Bold, ListBold);
+            }
+            Pair("Segoe UI Semibold", 0f, 0f, FontStyle.Regular, Head);
+            Pair("Consolas", -0.5f, 8f, FontStyle.Regular, Mono);
+            Pair("Consolas", 1f, 0f, FontStyle.Regular, Code);
+            return map;
         }
 
         /// <summary>
@@ -239,7 +351,7 @@ namespace wxd.files.winforms
                     {
                         Window = C("002B36"), Chrome = C("073642"), Surface = C("04313D"),
                         Border = C("274C56"), Divider = C("0A3E4A"), Header = C("0B4250"),
-                        Text = C("93A1A1"), Muted = C("657B83"), Accent = C("268BD2"),
+                        Text = C("93A1A1"), Muted = C("839496"), Accent = C("268BD2"),
                         AccentText = Color.White, Selection = C("104F6D"), Hover = C("0A4050"), Zebra = C("03303C"),
                         GridLine = C("0D4452"), RowHead = C("053541"), Link = C("2AA198"), Mark = C("B58900"),
                         Danger = C("DC322F"),

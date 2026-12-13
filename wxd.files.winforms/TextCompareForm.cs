@@ -24,10 +24,10 @@ namespace wxd.files.winforms
     ///   修改 = 黄色（表格模式精确到单元格），左侧独有 = 红色，右侧独有 = 绿色，另一侧的空位 = 灰色。
     /// 勾选"只保留差异行"后只显示有差异的行，行号仍是原文件行号。
     /// </summary>
-    internal sealed class TextCompareForm : Form
+    internal sealed class TextCompareForm : WallpaperForm
     {
         private readonly TableLayoutPanel _top = new();
-        private readonly FlowLayoutPanel _actionRow = new();
+        private readonly FlowLayoutPanel _actionRow = new GlassFlowPanel();
         private readonly ThemeField _fldLeft = new();
         private readonly ThemeField _fldRight = new();
         private readonly ThemeButton _btnBrowseLeft = new();

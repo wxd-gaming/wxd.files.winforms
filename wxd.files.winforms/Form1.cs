@@ -38,12 +38,13 @@ namespace wxd.files.winforms
         private ContextMenuStrip? _trayMenu;
         private bool _allowExit;                            // 只有托盘菜单"退出"才放行关闭
         private bool _trayHintShown;
-        private Panel _pnlContainer = new();
+        private GlassPanel _pnlContainer = new();
         private TabbedFileBrowserPanel[] _panels = Array.Empty<TabbedFileBrowserPanel>();
         private ThemeTopBar? _pnlTopBar;
         private Panel? _pnlTopRight;                        // 顶栏右侧固定区
         private Button? _btnCmdManager;                      // 命令管理按钮
         private Button? _btnSaveState;                        // 保存状态按钮
+        private bool _applyingTheme;                          // 防止主题广播重入 ApplyTheme
         private ThemeShelfFlowPanel? _flowPanel;              // 顶部流式布局面板
         private readonly List<Button> _cmdActionButtons = new(); // 动态生成的命令按钮
 
@@ -76,6 +77,13 @@ namespace wxd.files.winforms
             _currentTheme = (ThemeMode)CsvSettings.ThemeMode;
             Theme.Set((UiSkin)CsvSettings.ThemeSkin, _currentTheme == ThemeMode.Dark);
 
+            // 背景图设置要在建控件前就绪：各玻璃面板首次绘制会取壁纸切片
+            AppBackground.Initialize();
+            AppBackground.Changed += OnBackgroundChanged;
+            // 设置里的字号变更通过主题广播下发给各窗口，主窗自己也跟着刷新
+            Theme.Changed += OnGlobalThemeChanged;
+            DoubleBuffered = true;
+
             CreateTopBar();
             InitControlPanel();
             FileOperationQueue.Shared.JobFailed += OnFileOperationFailed;
@@ -83,7 +91,8 @@ namespace wxd.files.winforms
             // 应用主题（面板创建后再应用到面板）
             ApplyTheme();
 
-            CreateTrayIcon();
+            // 托盘图标按设置开关：关掉后点 × 直接退出，不再收起到托盘
+            SyncTrayIcon();
 
             // 显示Loading遮罩（独立STA线程，确保动画流畅）
             ShowStartupLoading();
@@ -327,7 +336,7 @@ namespace wxd.files.winforms
                 Text = "多窗格文件管理",
                 AutoSize = true,
                 Font = Theme.Title,
-                ForeColor = Theme.P.Text,
+                ForeColor = ThemeTopBar.TitleColor(),
                 BackColor = Color.Transparent,
                 Tag = "title",
                 Margin = new Padding(0, 0, ThemeMetrics.Group, 0)
@@ -432,6 +441,15 @@ namespace wxd.files.winforms
             };
             btnHelp.Click += OnHelpClick;
 
+            var btnSettings = new ThemeButton
+            {
+                Text = "设置",
+                Font = Theme.Body,
+                Ghost = true,
+                Margin = new Padding(ThemeMetrics.Gap, 0, 0, 0)
+            };
+            btnSettings.Click += OnSettingsClick;
+
             _btnCmdManager = new ThemeButton
             {
                 Text = "命令管理",
@@ -450,7 +468,7 @@ namespace wxd.files.winforms
             };
             _btnSaveState.Click += (s, e) => SaveAllState();
 
-            _pnlTopRight.Controls.AddRange(new Control[] { btnHelp, _btnCmdManager, _btnSaveState });
+            _pnlTopRight.Controls.AddRange(new Control[] { btnHelp, btnSettings, _btnCmdManager, _btnSaveState });
 
             // 停靠顺序：后加入的先停靠，所以底部分隔线要最后加才能横跨整条顶栏
             _pnlTopBar.Controls.Add(_flowPanel);
@@ -620,6 +638,24 @@ namespace wxd.files.winforms
         }
 
         // ==================== 托盘图标 ====================
+        /// <summary>按设置同步托盘图标：开了就建，关了立即移除（点 × 也随之改为直接退出）。</summary>
+        private void SyncTrayIcon()
+        {
+            bool wanted = CsvSettings.TrayIconEnabled;
+            if (wanted && _trayIcon == null)
+            {
+                CreateTrayIcon();
+            }
+            else if (!wanted && _trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+                _trayMenu?.Dispose();
+                _trayMenu = null;
+            }
+        }
+
         private void CreateTrayIcon()
         {
             _trayMenu = new ContextMenuStrip
@@ -714,10 +750,18 @@ namespace wxd.files.winforms
             Close();
         }
 
-        // ==================== 关于 / 更新 ====================
+        // ==================== 关于 / 设置 / 更新 ====================
         private void OnHelpClick(object? sender, EventArgs e)
         {
             UpdateForm.ShowUpdateForm(this);
+        }
+
+        private void OnSettingsClick(object? sender, EventArgs e)
+        {
+            using var form = new SettingsForm();
+            // 托盘开关即时生效：对话框里一勾就同步，不必等关窗
+            form.TrayPreferenceChanged += (_, _) => SyncTrayIcon();
+            form.ShowDialog(this);
         }
 
         // ==================== 分段入口：弹出对应菜单 ====================
@@ -791,6 +835,15 @@ namespace wxd.files.winforms
             var menu = NewMenu();
             AddMenuEntry(menu, "深色", "mode", 0, () => SetThemeMode(ThemeMode.Dark));
             AddMenuEntry(menu, "浅色", "mode", 1, () => SetThemeMode(ThemeMode.Light));
+            menu.Items.Add(new ToolStripSeparator());
+            var bgItem = new ToolStripMenuItem("界面设置…");
+            bgItem.Click += (_, _) =>
+            {
+                using var form = new SettingsForm();
+                form.TrayPreferenceChanged += (_, _) => SyncTrayIcon();
+                form.ShowDialog(this);
+            };
+            menu.Items.Add(bgItem);
             menu.Items.Add(new ToolStripSeparator());
             AddMenuEntry(menu, "天蓝提质", "skin", 0, () => SetSkin(0));
             AddMenuEntry(menu, "密集工具", "skin", 1, () => SetSkin(1));
@@ -882,8 +935,54 @@ namespace wxd.files.winforms
         }
 
 
+        private void OnBackgroundChanged()
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(OnBackgroundChanged)); } catch { }
+                return;
+            }
+            Invalidate(true);
+        }
+
+        /// <summary>窗体底画整窗背景图；各窗格/工具条的玻璃区域取自己的切片，保证拼接连续</summary>
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            using var bg = new SolidBrush(Theme.P.Window);
+            e.Graphics.FillRectangle(bg, ClientRectangle);
+            AppBackground.PaintSlice(this, e.Graphics);
+        }
+
         /// <summary>应用主题到整个窗体</summary>
         private void ApplyTheme()
+        {
+            // ApplyTheme 里的 Theme.Set 会广播；主窗也订阅了广播，靠这个闸门避免自己调自己
+            if (_applyingTheme) return;
+            _applyingTheme = true;
+            try
+            {
+                ApplyThemeCore();
+            }
+            finally
+            {
+                _applyingTheme = false;
+            }
+        }
+
+        /// <summary>主题/字号被其它窗口（如设置对话框）改动后，主窗跟着刷新。</summary>
+        private void OnGlobalThemeChanged()
+        {
+            if (IsDisposed || Disposing) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(OnGlobalThemeChanged)); } catch { }
+                return;
+            }
+            ApplyTheme();
+        }
+
+        private void ApplyThemeCore()
         {
             var isDark = _currentTheme == ThemeMode.Dark;
 
@@ -910,7 +1009,7 @@ namespace wxd.files.winforms
 
             // 标签文字颜色 - 遍历_flowPanel中的控件
             var labelFg = Theme.P.Muted;
-            var titleFg = Theme.P.Text;
+            var titleFg = ThemeTopBar.TitleColor();
 
             // 顶栏控件重新取色
             _segSettings?.RefreshTheme();
@@ -1205,8 +1304,8 @@ namespace wxd.files.winforms
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            // 点×/Alt+F4 只收起到托盘；真正退出只走托盘右键菜单（系统关机、任务管理器除外）
-            if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
+            // 点×/Alt+F4 默认只收起到托盘；托盘图标被设置关掉时没有恢复入口，直接退出
+            if (!_allowExit && e.CloseReason == CloseReason.UserClosing && _trayIcon != null)
             {
                 e.Cancel = true;
                 SaveAllState();
@@ -1225,6 +1324,8 @@ namespace wxd.files.winforms
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            AppBackground.Changed -= OnBackgroundChanged;
+            Theme.Changed -= OnGlobalThemeChanged;
             _trayIcon?.Dispose();
             _trayIcon = null;
             _trayMenu?.Dispose();

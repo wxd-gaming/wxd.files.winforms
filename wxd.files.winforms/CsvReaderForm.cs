@@ -19,17 +19,17 @@ using System.Diagnostics;
 namespace wxd.files.winforms
 {
     /// <summary>CSV/Excel阅读器窗体</summary>
-    public partial class CsvReaderForm : Form
+    public partial class CsvReaderForm : WallpaperForm
     {
         // ==================== 控件声明 ====================
         private SplitContainer _splitContainer = new();
-        private TreeView _treeFiles = new();
+        private GlassTreeView _treeFiles = new();
         private TextBox _txtFileFilter = new();
         private ThemeField _fieldFileFilter = new();
         private ThemeTabControl _tabContent = new();
-        private Panel _pnlLeft = new();
-        private Panel _pnlLeftTop = new();
-        private Panel _pnlLeftBottom = new();   // 底部状态栏
+        private Panel _pnlLeft = new GlassPanel();
+        private Panel _pnlLeftTop = new GlassPanel();
+        private Panel _pnlLeftBottom = new GlassPanel();   // 底部状态栏
         private Panel _pnlTreeHeader = new();   // 左侧列表列头（名称 / 大小）
         private Label _lblFilter = new();
         private Button _btnRefresh = new();
@@ -131,6 +131,12 @@ namespace wxd.files.winforms
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
+        private const int TVM_SETBKCOLOR = 0x111D;      // TV_FIRST + 29
+        private const int CLR_NONE_TV = unchecked((int)0xFFFFFFFF);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
         public CsvReaderForm(string? initialDir = null, int paneIndex = -1)
         {
             ReaderLog.Write($"CsvReaderForm 构造开始 dir={initialDir}");
@@ -141,9 +147,16 @@ namespace wxd.files.winforms
             ApplyTheme();
             // 独立窗口不在主窗的传播链里，切皮肤只能靠订阅自己重取令牌
             Theme.Changed += ApplyTheme;
+            // 左侧 TreeView 的壁纸切片要在 ApplyTheme 之后同步（订阅顺序即执行顺序），
+            // 否则刚被主题重算写回的原生底色会盖住切片
+            Theme.Changed += SyncTreeWallpaper;
+            AppBackground.Changed += OnTreeWallpaperChanged;
             Disposed += (_, _) =>
             {
                 Theme.Changed -= ApplyTheme;
+                Theme.Changed -= SyncTreeWallpaper;
+                AppBackground.Changed -= OnTreeWallpaperChanged;
+                InvalidateTreeBack();
                 try { _imgList.Dispose(); } catch { }
             };
 
@@ -368,7 +381,7 @@ namespace wxd.files.winforms
                 DestroyIcon(csvShfi.hIcon);
             }
 
-            _treeFiles = new TreeView
+            _treeFiles = new GlassTreeView
             {
                 Dock = DockStyle.Fill,
                 BorderStyle = BorderStyle.FixedSingle,
@@ -387,13 +400,18 @@ namespace wxd.files.winforms
                 DrawMode = TreeViewDrawMode.OwnerDrawText
             };
             // 宽度变化（拖动分隔条、缩放窗口）后必须整行重画，否则大小列会留在旧坐标上叠字
-            _treeFiles.Resize += (s, e) => _treeFiles.Invalidate();
+            _treeFiles.Resize += (s, e) => { RebuildTreeBack(); _treeFiles.Invalidate(); };
+            // 句柄建立即同步原生底色（有壁纸时给 CLR_NONE，否则目录节点还是实底）；
+            // 延到消息循环下一拍会在首帧留出实底节点
+            _treeFiles.HandleCreated += (s, e) => SyncTreeWallpaper();
             // 节点展开时动态加载子目录
             _treeFiles.BeforeExpand += OnTreeBeforeExpand;
             _treeFiles.NodeMouseClick += OnTreeViewClick;
             _treeFiles.NodeMouseDoubleClick += OnTreeViewDoubleClick;
             _treeFiles.MouseDown += OnTreeViewMouseDown;
             _treeFiles.DrawNode += OnTreeViewDrawNode;
+            // 滚动后壁纸切片要重新按视口对齐
+            _treeFiles.Scrolled = () => _treeFiles.Invalidate();
 
             // 左侧底部状态栏（必须先创建再添加）
             _pnlLeftBottom = new Panel
@@ -407,7 +425,7 @@ namespace wxd.files.winforms
 
             // 用一个 Panel 包裹 TreeView，Panel 的 Dock=Fill 与状态栏同级，
             // 通过 Panel 的 Padding.Bottom 在 TreeView 底部留出间距，避免内容被状态栏遮挡
-            var treeContainer = new Panel
+            var treeContainer = new GlassPanel
             {
                 Dock = DockStyle.Fill,
                 Padding = new Padding(0, 0, 0, ThemeMetrics.RowH),
@@ -466,7 +484,7 @@ namespace wxd.files.winforms
             btnTabMenu.Click += (s, e) => ShowTabMenu(btnTabMenu);
 
             // 标签页面板：TabControl + ▼按钮（覆盖在右上角）
-            var tabPanel = new Panel
+            var tabPanel = new GlassPanel
             {
                 Dock = DockStyle.Fill,
                 BackColor = _colorSurface
@@ -995,7 +1013,31 @@ namespace wxd.files.winforms
             // 注意：避免在绘制中调用 File.Exists（文件节点由 LoadChildrenToNode 添加，存在性已确认）
             if (e.Node.Tag is not string fullPath)
             {
-                e.DrawDefault = true;
+                if (!IsTreeGlassActive)
+                {
+                    e.DrawDefault = true;
+                    return;
+                }
+                // 壁纸开启时原生底色是 CLR_NONE，目录节点画不出选中高亮底，自绘保持视觉一致
+                bool dirSelected = (e.State & TreeNodeStates.Selected) != 0;
+                int rowRight0 = _treeFiles.ClientSize.Width;
+                if (dirSelected)
+                {
+                    using var dirBg = new SolidBrush(_colorSelectedBg);
+                    e.Graphics.FillRectangle(dirBg, new Rectangle(0, e.Bounds.Top, rowRight0, e.Bounds.Height));
+                }
+                else
+                {
+                    BlitTreeSlice(e.Graphics, 0, e.Bounds.Top, rowRight0, e.Bounds.Height);
+                }
+                DrawTreeIcon(e, -1);
+                var dirTextRect = e.Bounds;
+                dirTextRect.X += 2;
+                dirTextRect.Width = Math.Max(20, rowRight0 - SizeColumnWidth - dirTextRect.X - 6);
+                TextRenderer.DrawText(e.Graphics, e.Node.Text, _treeFiles.Font, dirTextRect,
+                    dirSelected ? Theme.P.SelectionText : Theme.P.Text, Color.Empty,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                    TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
                 return;
             }
 
@@ -1014,10 +1056,22 @@ namespace wxd.files.winforms
                 ? Theme.P.SelectionText
                 : status == FileVcsStatus.Normal ? Theme.P.Text : VcsStatusCache.GetStatusColor(status);
 
-            // 绘制背景：选中时整行高亮，右侧留出大小列后仍然铺满
+            // 绘制背景：选中时整行高亮，右侧留出大小列后仍然铺满。
+            // WinForms 在 OwnerDrawText 的 ITEMPREPAINT 里已经先用 BackColor 实底填过整行，
+            // DrawNode 里壁纸开启时必须把切片条带贴回去，行才能透出壁纸
+            bool glass = IsTreeGlassActive;
             int rowRight = _treeFiles.ClientSize.Width;
-            using var bgBrush = new SolidBrush(backColor);
-            e.Graphics.FillRectangle(bgBrush, new Rectangle(0, e.Bounds.Top, rowRight, e.Bounds.Height));
+            if (selected || !glass)
+            {
+                using var bgBrush = new SolidBrush(backColor);
+                e.Graphics.FillRectangle(bgBrush, new Rectangle(0, e.Bounds.Top, rowRight, e.Bounds.Height));
+            }
+            else
+            {
+                BlitTreeSlice(e.Graphics, 0, e.Bounds.Top, rowRight, e.Bounds.Height);
+            }
+            // 透明文字底：TextRenderer 遇 Color.Empty 不填底，文字直接压在切片上
+            var textBack = glass && !selected ? Color.Empty : backColor;
 
             // 展开/收起标记：主题化 TreeView 的箭头只在悬停时出现，这里自绘常驻三角
             int glyphLeft = -1;
@@ -1032,22 +1086,8 @@ namespace wxd.files.winforms
                 e.Graphics.FillPolygon(glyphBrush, arrow);
             }
 
-            // 绘制节点图标：OwnerDrawText 模式下控件先画图，但上面整行背景 FillRectangle(0..)
-            // 会把图标盖掉，所以这里按 ImageList 自己补画一次
-            var imageList = _treeFiles.ImageList;
-            int imageIndex = e.Node.ImageIndex;
-            if (imageIndex < 0 && imageList != null && !string.IsNullOrEmpty(e.Node.ImageKey))
-                imageIndex = imageList.Images.IndexOfKey(e.Node.ImageKey);
-            if (imageList != null && imageIndex >= 0 && imageIndex < imageList.Images.Count)
-            {
-                var image = imageList.Images[imageIndex];
-                int iconX = Math.Max(2, e.Bounds.Left - image.Width - 4);
-                // 有展开箭头时把图标右移，保证箭头和图标之间留 2px，不能互相遮挡
-                if (glyphLeft >= 0)
-                    iconX = Math.Max(iconX, glyphLeft + 8 + 2);
-                int iconY = e.Bounds.Top + (e.Bounds.Height - image.Height) / 2;
-                e.Graphics.DrawImage(image, new Rectangle(iconX, iconY, image.Width, image.Height));
-            }
+            // 绘制节点图标：背景填充会盖掉控件画的图，按 ImageList 自己补画一次
+            DrawTreeIcon(e, glyphLeft);
 
             // 绘制文字
             var text = e.Node.Text;
@@ -1057,7 +1097,7 @@ namespace wxd.files.winforms
             textRect.Width = Math.Max(20, rowRight - SizeColumnWidth - textRect.X - 6);
 
             TextRenderer.DrawText(e.Graphics, text, _treeFiles.Font, textRect, textColor,
-                backColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                textBack, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
                 TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
             // 大小列：目录和占位节点取不到长度，自然留空
@@ -1066,7 +1106,7 @@ namespace wxd.files.winforms
             {
                 var sizeRect = new Rectangle(rowRight - SizeColumnWidth - 6, e.Bounds.Top, SizeColumnWidth, e.Bounds.Height);
                 TextRenderer.DrawText(e.Graphics, FileBrowserPanel.FormatFileSize(sizeBytes), _treeFiles.Font, sizeRect,
-                    selected ? Theme.P.SelectionText : Theme.P.Muted, backColor,
+                    selected ? Theme.P.SelectionText : Theme.P.Muted, textBack,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
                     TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
             }
@@ -1100,6 +1140,214 @@ namespace wxd.files.winforms
             TextRenderer.DrawText(g, "大小", Theme.Head,
                 new Rectangle(rect.Right - SizeColumnWidth - 6, 0, SizeColumnWidth, rect.Height), muted,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+
+        // ==================== 左侧 TreeView 壁纸底 ====================
+
+        /// <summary>左侧列表是原生 TreeView（OwnerDrawText），背景不走 OnPaintBackground；
+        /// 与 FileBrowserPanel 的列表同套路：PREPAINT 阶段在 comctl32 绘制管线里铺
+        /// 「壁纸切片 + 卡片遮罩」，原生底色给 CLR_NONE，非选中行文字直接压切片上。</summary>
+        private bool IsTreeGlassActive => AppBackground.IsActive && _treeFiles.WallBack != null;
+
+        private Bitmap? _treeBack;
+        private string _treeBackKey = "";
+
+        /// <summary>重建并挂上列表背景切片（按尺寸/位置/壁纸状态缓存）</summary>
+        private void RebuildTreeBack()
+        {
+            InvalidateTreeBack();
+            if (_treeFiles.IsDisposed || !_treeFiles.IsHandleCreated) return;
+            _treeFiles.WallBack = GetTreeBack();
+        }
+
+        private void InvalidateTreeBack()
+        {
+            if (_treeFiles != null) _treeFiles.WallBack = null;
+            _treeBack?.Dispose();
+            _treeBack = null;
+            _treeBackKey = "";
+        }
+
+        /// <summary>列表背景位图：壁纸切片 + 卡片玻璃层，按列表尺寸/位置与背景状态缓存。</summary>
+        private Bitmap? GetTreeBack()
+        {
+            if (!AppBackground.IsActive) return null;
+            var size = _treeFiles.ClientSize;
+            if (size.Width <= 0 || size.Height <= 0) return null;
+
+            var offset = Point.Empty;
+            for (Control? c = _treeFiles; c != null && c is not Form; c = c.Parent)
+                offset.Offset(c.Left, c.Top);
+            string key = $"{size.Width}x{size.Height}@{offset.X},{offset.Y}:{AppBackground.StateStamp}";
+            if (_treeBack != null && _treeBackKey == key && _treeBack.Size == size)
+                return _treeBack;
+
+            InvalidateTreeBack();
+            var bmp = new Bitmap(size.Width, size.Height);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                if (!AppBackground.PaintSlice(_treeFiles, g))
+                {
+                    bmp.Dispose();
+                    return null;
+                }
+                using var veil = new SolidBrush(AppBackground.Veil(Theme.P.Surface, AppBackground.CardAlphaFor(Theme.P.Surface)));
+                g.FillRectangle(veil, new Rectangle(Point.Empty, size));
+            }
+            _treeBack = bmp;
+            _treeBackKey = key;
+            return bmp;
+        }
+
+        /// <summary>壁纸/主题变化后同步：重建切片，并把原生底色在实色与 CLR_NONE 之间切换。</summary>
+        private void SyncTreeWallpaper()
+        {
+            if (_treeFiles == null || _treeFiles.IsDisposed) return;
+            RebuildTreeBack();
+            if (!_treeFiles.IsHandleCreated) return;
+            if (_treeFiles.WallBack != null)
+            {
+                // 原生不再填底：目录节点（DrawDefault）的文字直接压在切片上
+                SendMessage(_treeFiles.Handle, TVM_SETBKCOLOR, IntPtr.Zero, (IntPtr)CLR_NONE_TV);
+            }
+            else
+            {
+                var c = _treeFiles.BackColor;
+                int solid = (c.B << 16) | (c.G << 8) | c.R;
+                SendMessage(_treeFiles.Handle, TVM_SETBKCOLOR, IntPtr.Zero, (IntPtr)solid);
+            }
+            _treeFiles.Invalidate();
+        }
+
+        private void OnTreeWallpaperChanged()
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(OnTreeWallpaperChanged)); } catch { }
+                return;
+            }
+            SyncTreeWallpaper();
+        }
+
+        /// <summary>把列表切片的行条带贴回去（整图按 (0,0) 贴 + 裁剪到行，内容与 PREPAINT 铺的一致）</summary>
+        private void BlitTreeSlice(Graphics g, int x, int y, int w, int h)
+        {
+            var slice = _treeFiles.WallBack;
+            if (slice == null || w <= 0 || h <= 0) return;
+            var state = g.Save();
+            try
+            {
+                g.SetClip(new Rectangle(x, y, w, h));
+                g.DrawImageUnscaled(slice, 0, 0);
+            }
+            finally
+            {
+                g.Restore(state);
+            }
+        }
+
+        /// <summary>
+        /// TreeView 子类：反射回来的 NM_CUSTOMDRAW PREPAINT 里铺壁纸切片。
+        /// comctl32 会周期性用空矩形发 PREPAINT（悬停计时器），此时 hdc 是双缓冲缓存位图，
+        /// 不看矩形就整张贴会把缓存里的行抹掉（同 FileBrowserPanel 的超级闪烁坑）。
+        /// </summary>
+        private sealed class GlassTreeView : TreeView
+        {
+            internal Bitmap? WallBack;
+            internal Action? Scrolled;
+
+            private const int OCM_NOTIFY = 0x204E;          // WM_REFLECT + WM_NOTIFY
+            private const int NM_CUSTOMDRAW = -12;
+            private const int CDDS_PREPAINT = 0x00000001;
+            private const int WM_VSCROLL = 0x0115;
+            private const int WM_HSCROLL = 0x0114;
+            private const int WM_MOUSEWHEEL = 0x020A;
+            private const int WM_KEYDOWN = 0x0100;
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct NMHDR
+            {
+                public IntPtr hwndFrom;
+                public IntPtr idFrom;
+                public int code;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct NMCUSTOMDRAW
+            {
+                public NMHDR hdr;
+                public int dwDrawStage;
+                public IntPtr hdc;
+                public int left;
+                public int top;
+                public int right;
+                public int bottom;
+                public IntPtr dwItemSpec;
+                public int uItemState;
+                public IntPtr lItemlParam;
+            }
+
+            [DllImport("gdi32.dll")]
+            private static extern int SaveDC(IntPtr hdc);
+            [DllImport("gdi32.dll")]
+            private static extern bool RestoreDC(IntPtr hdc, int saved);
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == OCM_NOTIFY && WallBack != null) BlitPrepaint(m.LParam);
+                base.WndProc(ref m);
+                switch (m.Msg)
+                {
+                    case WM_VSCROLL:
+                    case WM_HSCROLL:
+                    case WM_MOUSEWHEEL:
+                        Scrolled?.Invoke();
+                        break;
+                    case WM_KEYDOWN:
+                        int vk = (int)m.WParam;
+                        if (vk == 0x26 || vk == 0x28 || vk == 0x21 || vk == 0x22 || vk == 0x24 || vk == 0x23)
+                            Scrolled?.Invoke();
+                        break;
+                }
+            }
+
+            private void BlitPrepaint(IntPtr lParam)
+            {
+                var cd = Marshal.PtrToStructure<NMCUSTOMDRAW>(lParam);
+                if (cd.hdr.hwndFrom != Handle || cd.hdr.code != NM_CUSTOMDRAW) return;
+                if (cd.dwDrawStage != CDDS_PREPAINT) return;
+                // 空矩形跳过；局部重绘（悬停行条带）只画更新区，避免覆盖缓存其他部分
+                if (cd.right <= cd.left || cd.bottom <= cd.top) return;
+                // GDI+ 会改动传入 DC 的映射/裁剪，comctl32 之后复用同一个 DC 画行
+                int saved = SaveDC(cd.hdc);
+                try
+                {
+                    using var g = Graphics.FromHdcInternal(cd.hdc);
+                    g.SetClip(new Rectangle(cd.left, cd.top, cd.right - cd.left, cd.bottom - cd.top));
+                    g.DrawImageUnscaled(WallBack, 0, 0);
+                }
+                finally
+                {
+                    RestoreDC(cd.hdc, saved);
+                }
+            }
+        }
+
+        private void DrawTreeIcon(DrawTreeNodeEventArgs e, int glyphLeft)
+        {
+            var imageList = _treeFiles.ImageList;
+            int imageIndex = e.Node.ImageIndex;
+            if (imageIndex < 0 && imageList != null && !string.IsNullOrEmpty(e.Node.ImageKey))
+                imageIndex = imageList.Images.IndexOfKey(e.Node.ImageKey);
+            if (imageList == null || imageIndex < 0 || imageIndex >= imageList.Images.Count) return;
+            var image = imageList.Images[imageIndex];
+            int iconX = Math.Max(2, e.Bounds.Left - image.Width - 4);
+            // 有展开箭头时把图标右移，保证箭头和图标之间留 2px，不能互相遮挡
+            if (glyphLeft >= 0)
+                iconX = Math.Max(iconX, glyphLeft + 8 + 2);
+            int iconY = e.Bounds.Top + (e.Bounds.Height - image.Height) / 2;
+            e.Graphics.DrawImage(image, new Rectangle(iconX, iconY, image.Width, image.Height));
         }
 
         private void OnRefreshClick(object? sender, EventArgs e)
@@ -2141,9 +2389,14 @@ namespace wxd.files.winforms
                 BackColor = _colorSurface
             };
             tabPage.Controls.Add(viewer);
-            _tabContent.TabPages.Add(tabPage);
-            _tabContent.SelectedTab = tabPage;
-            AddCloseButtonToTab(tabPage);
+            // 插页签的多轮重绘冻结后一次上屏，避免页签底/表格默认色露中间帧
+            RedrawSuspended(() =>
+            {
+                _tabContent.TabPages.Add(tabPage);
+                _tabContent.SelectedTab = tabPage;
+                tabPage.CreateControl();
+                AddCloseButtonToTab(tabPage);
+            });
 
             // 注册关联表事件
             if (viewer is TableBrowserControl browserControl)

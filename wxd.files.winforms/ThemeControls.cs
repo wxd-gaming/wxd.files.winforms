@@ -295,10 +295,18 @@ namespace wxd.files.winforms
             using var g = Graphics.FromHwnd(Handle);
             using var brush = new SolidBrush(Theme.P.Window);
 
+            // 背景图开启时，页签条留白也走「壁纸切片 + 窗色遮罩」，与页签和窗体的拼缝连续
+            void Fill(Rectangle r)
+            {
+                if (r.Width <= 0 || r.Height <= 0) return;
+                if (!AppBackground.FillGlass(this, g, r, Theme.P.Window, AppBackground.GutterAlphaFor(Theme.P.Window)))
+                    g.FillRectangle(brush, r);
+            }
+
             void CloseRow()
             {
                 if (top < 0) return;
-                if (Width > right) g.FillRectangle(brush, right, top, Width - right, bottom - top);
+                if (Width > right) Fill(new Rectangle(right, top, Width - right, bottom - top));
                 top = -1;
             }
 
@@ -315,42 +323,41 @@ namespace wxd.files.winforms
                     CloseRow();
                     if (firstRow)
                     {
-                        if (r.Top > 0) g.FillRectangle(brush, 0, 0, Width, r.Top);
+                        if (r.Top > 0) Fill(new Rectangle(0, 0, Width, r.Top));
                         firstRow = false;
                     }
                     top = r.Top;
                     bottom = r.Bottom;
-                    if (r.Left > 0) g.FillRectangle(brush, 0, top, r.Left, bottom - top);
+                    if (r.Left > 0) Fill(new Rectangle(0, top, r.Left, bottom - top));
                     right = r.Right;
                 }
                 else
                 {
                     top = Math.Min(top, r.Top);
                     bottom = Math.Max(bottom, r.Bottom);
-                    if (r.Left > right) g.FillRectangle(brush, right, top, r.Left - right, bottom - top);
+                    if (r.Left > right) Fill(new Rectangle(right, top, r.Left - right, bottom - top));
                     right = Math.Max(right, r.Right);
                 }
 
                 // 页签面四周各留了 2px，comctl32 在这 2px 里画的是系统边框色，而且是在 DrawItem 之后补画的，
                 // 抹不掉只能盖掉：这三条正好在自绘的页签面之外，铺回皮肤底色不吃页签本体。
                 // 未选中页签头顶那条尤其显眼，深色皮肤里是一整排白线。
-                g.FillRectangle(brush, r.X, r.Y, 2, r.Height);
-                g.FillRectangle(brush, r.Right - 2, r.Y, 2, r.Height);
-                g.FillRectangle(brush, r.X, r.Y, r.Width, 2);
-
+                Fill(new Rectangle(r.X, r.Y, 2, r.Height));
+                Fill(new Rectangle(r.Right - 2, r.Y, 2, r.Height));
+                Fill(new Rectangle(r.X, r.Y, r.Width, 2));
                 // 选中页签的矩形比同排上下各多出一截，comctl32 在多出来那 2px 里画的还是系统色描边。
                 // 只有一排时下面那截正好被"最后一行下沿"那笔盖住；页签换行后选中页签夹在两排之间，
                 // 头顶那截谁也没铺，深色皮肤里就是一根横在行间的白线，所以上下各补一笔。
                 if (i == SelectedIndex)
                 {
-                    g.FillRectangle(brush, r.X, r.Y - 2, r.Width, 2);
-                    g.FillRectangle(brush, r.X, r.Bottom, r.Width, 2);
+                    Fill(new Rectangle(r.X, r.Y - 2, r.Width, 2));
+                    Fill(new Rectangle(r.X, r.Bottom, r.Width, 2));
                 }
             }
             CloseRow();
 
             if (maxBottom > 0 && maxBottom + 2 <= Height)
-                g.FillRectangle(brush, 0, maxBottom, Width, 2);
+                Fill(new Rectangle(0, maxBottom, Width, 2));
         }
     }
 
@@ -863,11 +870,32 @@ namespace wxd.files.winforms
                 Theme.Mix(fill, Color.Black, Theme.Dark ? 0.10f : 0.07f));
         }
 
+        /// <summary>
+        /// 顶栏标题色：标题压在背景栏渐变上。Solarized 这类低对比配色的 Text
+        /// 与渐变底本来就不足 4.5:1，壁纸再透进来更低；深色主题往白提、浅色往黑压，
+        /// 直到纯黑/纯白壁纸下也保住 4.5:1。正常配色算一遍就返回，外观不变。
+        /// </summary>
+        internal static Color TitleColor()
+        {
+            var (_, top, bottom) = ShelfTones();
+            bool lighten = Theme.IsDark(top);
+            var text = Theme.P.Text;
+            for (int i = 0; i < 40 && TitleWorst(text, top, bottom) < 4.6; i++)
+                text = Theme.Mix(text, lighten ? Color.White : Color.Black, 0.05f);
+            return text;
+        }
+
+        private static double TitleWorst(Color text, Color top, Color bottom)
+            => Math.Min(
+                AppBackground.WorstContrastOnTint(text, top, 0.94f),
+                AppBackground.WorstContrastOnTint(text, bottom, 0.94f));
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
             var p = Theme.P;
-            using (var bg = new SolidBrush(p.Chrome))
+            bool glass = AppBackground.PaintSlice(this, g);
+            using (var bg = new SolidBrush(glass ? AppBackground.Veil(p.Chrome, AppBackground.TopBarAlphaFor(p.Chrome)) : p.Chrome))
                 g.FillRectangle(bg, ClientRectangle);
 
             var shelf = ShelfBounds();
@@ -875,6 +903,11 @@ namespace wxd.files.winforms
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var (fill, top, bottom) = ShelfTones();
+            if (glass)
+            {
+                top = AppBackground.Veil(top, 0.94f);
+                bottom = AppBackground.Veil(bottom, 0.94f);
+            }
             var radius = Math.Max(9f, Math.Min(14f, shelf.Height * 0.32f));
 
             // 先垫一层淡投影，背景栏才有浮在顶栏上的层次，而不是又一条硬边。
@@ -908,6 +941,44 @@ namespace wxd.files.winforms
         {
             BackColor = Color.Transparent;
             Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// 背景图玻璃面板：先画整窗背景图的对应切片，再按本面板底色盖一层；
+    /// 不透明度随主题动态取值，保证说明文字透壁纸后仍可读。
+    /// 未启用背景图时退回普通实色背景，外观与原来完全一致。
+    /// </summary>
+    internal class GlassPanel : Panel
+    {
+        public GlassPanel() { DoubleBuffered = true; }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            if (!AppBackground.PaintSlice(this, e.Graphics))
+            {
+                base.OnPaintBackground(e);
+                return;
+            }
+            using var veil = new SolidBrush(AppBackground.Veil(BackColor, AppBackground.StripAlphaFor(BackColor)));
+            e.Graphics.FillRectangle(veil, ClientRectangle);
+        }
+    }
+
+    /// <summary>玻璃版流式布局（面包屑等），背景处理与 <see cref="GlassPanel"/> 相同。</summary>
+    internal class GlassFlowPanel : FlowLayoutPanel
+    {
+        public GlassFlowPanel() { DoubleBuffered = true; }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            if (!AppBackground.PaintSlice(this, e.Graphics))
+            {
+                base.OnPaintBackground(e);
+                return;
+            }
+            using var veil = new SolidBrush(AppBackground.Veil(BackColor, AppBackground.StripAlphaFor(BackColor)));
+            e.Graphics.FillRectangle(veil, ClientRectangle);
         }
     }
 

@@ -275,6 +275,10 @@ namespace wxd.files.winforms
             Theme.Changed += ApplyTheme;
             Disposed += (_, _) => Theme.Changed -= ApplyTheme;
 
+            // 背景图开关/换图后重刷网格样式（半透明底色只在启用时给）；网格已在 InitializeComponent 建好
+            AppBackground.Changed += OnWallpaperChanged;
+            Disposed += (_, _) => AppBackground.Changed -= OnWallpaperChanged;
+
             // 极简 UI 模式：隐藏工具栏和底部状态栏，只留高级过滤那一行
             if (options.ShowMinimalUI)
             {
@@ -1250,6 +1254,20 @@ namespace wxd.files.winforms
         private sealed class BufferedDataGridView : DataGridView
         {
             public BufferedDataGridView() => DoubleBuffered = true;
+
+            // 背景图开启时网格底（表头外/末行下的空白）画壁纸切片 + 遮罩；
+            // 单元格底色由 StyleGrid 给成半透明，才能透出这里画的内容
+            protected override void PaintBackground(Graphics graphics, Rectangle clipBounds, Rectangle gridBounds)
+            {
+                if (!AppBackground.IsActive || !AppBackground.PaintSlice(this, graphics))
+                {
+                    base.PaintBackground(graphics, clipBounds, gridBounds);
+                    return;
+                }
+                var tint = Theme.P.Surface;
+                using var veil = new SolidBrush(AppBackground.Veil(tint, AppBackground.CardAlphaFor(tint)));
+                graphics.FillRectangle(veil, clipBounds);
+            }
         }
 
         /// <summary>
@@ -1270,11 +1288,23 @@ namespace wxd.files.winforms
             dgv.ColumnHeadersHeight = p.RowHeight + 4;
             dgv.RowTemplate.Height = p.RowHeight;
 
+            // 背景图开启时非选中底色都给半透明遮罩，让 PaintBackground 画的壁纸透出来；
+            // 选中态保持实色，文字对比度不受壁纸影响
+            bool glass = AppBackground.IsActive;
+
+            var rowHeadBack = glass ? AppBackground.Veil(p.RowHead, AppBackground.CardAlphaFor(p.RowHead)) : p.RowHead;
+            var surfaceBack = glass ? AppBackground.Veil(p.Surface, AppBackground.CardAlphaFor(p.Surface)) : p.Surface;
+            var zebraBack = glass ? AppBackground.Veil(p.Zebra, AppBackground.CardAlphaFor(p.Surface)) : p.Zebra;
+            var headerBack = glass
+                ? AppBackground.Veil(p.HeaderFill ? p.Header : p.Surface, AppBackground.CardAlphaFor(p.Surface))
+                : (p.HeaderFill ? p.Header : p.Surface);
+            var frozenBack = glass ? AppBackground.Veil(p.Header, AppBackground.CardAlphaFor(p.Surface)) : p.Header;
+
             // 行号区：整格样式优先级低于单元格自身的 Style，所以三个态都要给
             dgv.RowHeadersDefaultCellStyle = new DataGridViewCellStyle
             {
                 Alignment = DataGridViewContentAlignment.MiddleCenter,
-                BackColor = p.RowHead,
+                BackColor = rowHeadBack,
                 ForeColor = p.Muted,
                 SelectionBackColor = p.RowHead,
                 SelectionForeColor = p.Text,
@@ -1283,22 +1313,22 @@ namespace wxd.files.winforms
 
             dgv.AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle
             {
-                BackColor = p.ZebraOn ? p.Zebra : p.Surface,
+                BackColor = p.ZebraOn ? zebraBack : surfaceBack,
                 SelectionBackColor = p.Selection,
                 SelectionForeColor = p.SelectionText
             };
 
             dgv.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
             {
-                BackColor = p.HeaderFill ? p.Header : p.Surface,
+                BackColor = headerBack,
                 ForeColor = p.Text,
                 Font = Theme.Head,
                 Alignment = DataGridViewContentAlignment.MiddleCenter,
-                SelectionBackColor = p.HeaderFill ? p.Header : p.Surface,
+                SelectionBackColor = headerBack,
                 SelectionForeColor = p.Text
             };
 
-            var cellBack = frozenHeader ? p.Header : p.Surface;
+            var cellBack = frozenHeader ? frozenBack : surfaceBack;
             dgv.DefaultCellStyle = new DataGridViewCellStyle
             {
                 BackColor = cellBack,
@@ -1309,6 +1339,16 @@ namespace wxd.files.winforms
                 SelectionForeColor = p.SelectionText,
                 Padding = new Padding(p.CellPadX, 0, p.CellPadX, 0)
             };
+        }
+
+        /// <summary>背景图开关/换图后重刷网格样式：半透明底色只在启用时给，空白区壁纸由 PaintBackground 现画</summary>
+        private void OnWallpaperChanged()
+        {
+            if (IsDisposed || _dataGrid == null || _dataGridHeader == null) return;
+            StyleGrid(_dataGrid);
+            StyleGrid(_dataGridHeader, frozenHeader: true);
+            _dataGrid.Invalidate();
+            _dataGridHeader.Invalidate();
         }
 
         /// <summary>
@@ -2039,7 +2079,8 @@ namespace wxd.files.winforms
                         _loadingProgressBar.Top = (_pnlLoading.Height - _loadingProgressBar.Height) / 2 + 20;
                     }
                 };
-                Application.DoEvents();
+                // 只同步画遮罩自己；DoEvents 会把半建好的网格/工具条一起泵上屏，慢机器上就是连环闪
+                _pnlLoading.Refresh();
             });
         }
 
@@ -2057,7 +2098,6 @@ namespace wxd.files.winforms
             if (_loadingLabel != null)
                 _loadingLabel.Text = stageText;
             _pnlLoading.Refresh();
-            Application.DoEvents();
         }
 
         /// <summary>
@@ -6372,6 +6412,7 @@ namespace wxd.files.winforms
             if (disposing)
             {
                 _cache.FileSaved -= OnCacheFileSaved;
+                AppBackground.Changed -= OnWallpaperChanged;
                 _retrySaveTimer?.Stop();
                 _retrySaveTimer?.Dispose();
                 _retrySaveTimer = null;

@@ -11,7 +11,7 @@ namespace wxd.files.winforms
     /// 左侧：笔记列表（标题 + 更新时间）+ 新建/删除按钮 + 搜索框
     /// 右侧：标题输入 + RichTextBox 富文本（支持 Ctrl+V 粘贴QQ截图）
     /// </summary>
-    public class NoteForm : Form
+    public class NoteForm : WallpaperForm
     {
         // ==================== 控件 ====================
         private SplitContainer _splitter = null!;
@@ -171,7 +171,7 @@ namespace wxd.files.winforms
 
         private void BuildRightPanel(Panel parent)
         {
-            _rightPanel = new Panel
+            _rightPanel = new GlassPanel
             {
                 Dock = DockStyle.Fill,
                 Padding = new Padding(ThemeMetrics.Group, ThemeMetrics.Group,
@@ -243,7 +243,7 @@ namespace wxd.files.winforms
             // 状态栏（Bottom）：Panel + Label，跟其他窗口一致。
             // 原来用 StatusStrip，但 ToolStripStatusLabel 不认 ForeColor（系统渲染器走自己的取色），
             // 深色下会画成黑底黑字，只剩 ClearType 边缘那点蓝色像素。
-            _statusBar = new Panel { Dock = DockStyle.Bottom, Height = Theme.P.RowHeight };
+            _statusBar = new GlassPanel { Dock = DockStyle.Bottom, Height = Theme.P.RowHeight };
             _statusBar.Paint += (s, e) =>
             {
                 var r = _statusBar.ClientRectangle;

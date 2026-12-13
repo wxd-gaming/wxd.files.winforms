@@ -13,7 +13,7 @@ namespace wxd.files.winforms
     {
         private readonly List<ThemeButton> _buttons = new();
 
-        protected readonly FlowLayoutPanel Top = new();
+        protected readonly FlowLayoutPanel Top = new GlassFlowPanel();
         protected readonly Label Status = new();
 
         protected ToolPanelBase()
@@ -35,7 +35,7 @@ namespace wxd.files.winforms
             Status.TextAlign = ContentAlignment.MiddleLeft;
             Status.Padding = new Padding(ThemeMetrics.Margin, 0, 0, 0);
             Status.Font = Theme.Caption;
-            Status.BackColor = Theme.P.Window;
+            Status.BackColor = Color.Transparent;
             Status.ForeColor = Theme.P.Muted;
 
             // 不能在这里调用 ApplyTheme：ApplyThemeCore 是虚方法，派生类字段此时还没初始化
@@ -94,6 +94,18 @@ namespace wxd.files.winforms
             return box;
         }
 
+        /// <summary>页签内容区的底：启用背景图时铺切片 + 窗色遮罩，工具条/状态栏再叠自己的玻璃层</summary>
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            if (!AppBackground.PaintSlice(this, e.Graphics))
+            {
+                base.OnPaintBackground(e);
+                return;
+            }
+            using var veil = new SolidBrush(AppBackground.Veil(BackColor, AppBackground.CardAlphaFor(BackColor)));
+            e.Graphics.FillRectangle(veil, ClientRectangle);
+        }
+
         private void ApplyTheme()
         {
             if (IsDisposed) return;
@@ -102,7 +114,7 @@ namespace wxd.files.winforms
             Font = Theme.Body;
             BackColor = p.Window;
             Top.BackColor = p.Chrome;
-            Status.BackColor = p.Window;
+            Status.BackColor = Color.Transparent;
             Status.ForeColor = p.Muted;
             Status.Font = Theme.Caption;
 

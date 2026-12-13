@@ -12,21 +12,21 @@ using System.Windows.Forms;
 
 namespace wxd.files.winforms
 {
-    public partial class LargeFileViewer : Form
+    public partial class LargeFileViewer : WallpaperForm
     {
         // ==================== 控件 ====================
         private SplitContainer _splitContainer = new();
-        private ListView _lstFiles = new();
+        private GlassListView _lstFiles = new();
         private ThemeField _fldFilter = new();
         private TextBox _txtFileFilter => _fldFilter.Edit;
         private ThemeTabControl _tabContent = new();
-        private Panel _pnlLeft = new();
-        private Panel _pnlLeftTop = new();
+        private Panel _pnlLeft = new GlassPanel();
+        private Panel _pnlLeftTop = new GlassPanel();
         private ThemeButton _btnSelectFolder = new();
         private ThemeButton _btnRefresh = new();
         private ThemeButton _btnHelp = new();
         private ThemeButton _btnTabMenu = new();
-        private Panel _tabPanel = new();
+        private Panel _tabPanel = new GlassPanel();
         private Label _lblFileCount = new();
         private ImageList _imgList = new();
 
@@ -74,7 +74,17 @@ namespace wxd.files.winforms
             ApplyTheme();
             // 独立窗口，主窗翻明暗时遍历不到，只能自己订阅
             Theme.Changed += ApplyTheme;
-            Disposed += (_, _) => Theme.Changed -= ApplyTheme;
+            // 列表壁纸切片要在 ApplyTheme 之后同步（订阅顺序即执行顺序），
+            // 否则刚被主题重算写回的原生底色会盖住切片
+            Theme.Changed += SyncListWallpaper;
+            AppBackground.Changed += OnListWallpaperChanged;
+            Disposed += (_, _) =>
+            {
+                Theme.Changed -= ApplyTheme;
+                Theme.Changed -= SyncListWallpaper;
+                AppBackground.Changed -= OnListWallpaperChanged;
+                InvalidateListBack();
+            };
 
             Shown += async (s, e) =>
             {
@@ -164,7 +174,7 @@ namespace wxd.files.winforms
                           SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
             _imgList.Images.Add("file", Icon.FromHandle(defaultShfi.hIcon));
 
-            _lstFiles = new ListView
+            _lstFiles = new GlassListView
             {
                 Dock = DockStyle.Fill,
                 BorderStyle = BorderStyle.None,
@@ -175,9 +185,13 @@ namespace wxd.files.winforms
                 SmallImageList = _imgList,
                 MultiSelect = false
             };
+            // 句柄建立即同步原生底色（有壁纸时给 CLR_NONE，行文字压在 PREPAINT 切片上）；
+            // 必须 BeginInvoke 之前的同步版：延到消息循环下一拍会在首帧留出白列头/黑列表
+            _lstFiles.HandleCreated += (s, e) => SyncListWallpaper();
             _lstFiles.Columns.Add("文件", 380, HorizontalAlignment.Left);
             _lstFiles.Click += OnListViewClick;
             _lstFiles.DoubleClick += OnListViewDoubleClick;
+            _lstFiles.Scrolled = () => _lstFiles.Invalidate();
             _lstFiles.ColumnWidthChanging += (s, e) =>
             {
                 if (e.ColumnIndex == 0 && e.NewWidth < 280)
@@ -231,8 +245,9 @@ namespace wxd.files.winforms
 
             _pnlLeftTop.Resize += (s, e) => LayoutLeftTop();
 
-            // 列表是 Dock=Fill，拖动分隔条时一定会触发 Resize，列宽跟着可视宽度铺满即可
-            _lstFiles.Resize += (s, e) => FitFileColumn();
+            // 列表是 Dock=Fill，拖动分隔条时一定会触发 Resize，列宽跟着可视宽度铺满即可；
+            // 尺寸变了切片也要重做
+            _lstFiles.Resize += (s, e) => { RebuildListBack(); FitFileColumn(); };
 
             ResumeLayout(false);
         }
@@ -337,6 +352,198 @@ namespace wxd.files.winforms
 
             LayoutLeftTop();
             _tabContent.Invalidate();
+        }
+
+        // ==================== 左侧列表壁纸底 ====================
+
+        private const int LVM_SETBKCOLOR_LV = 0x1000;
+        private const int LVM_SETTEXTBKCOLOR_LV = 0x1026;
+        private const int LVM_SETEXTENDEDLISTVIEWSTYLE_LV = 0x1000 + 54;
+        // 原生双缓冲：列表填充/悬停/滚动逐帧重绘不闪
+        private const int LVS_EX_DOUBLEBUFFER_LV = 0x00010000;
+        private const int CLR_NONE_LV = unchecked((int)0xFFFFFFFF);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private Bitmap? _listBack;
+        private string _listBackKey = "";
+
+        /// <summary>重建并挂上列表背景切片（按尺寸/位置/壁纸状态缓存）</summary>
+        private void RebuildListBack()
+        {
+            InvalidateListBack();
+            if (_lstFiles.IsDisposed || !_lstFiles.IsHandleCreated) return;
+            _lstFiles.WallBack = GetListBack();
+        }
+
+        private void InvalidateListBack()
+        {
+            if (_lstFiles != null) _lstFiles.WallBack = null;
+            _listBack?.Dispose();
+            _listBack = null;
+            _listBackKey = "";
+        }
+
+        /// <summary>列表背景位图：壁纸切片 + 卡片玻璃层，按列表尺寸/位置与背景状态缓存。</summary>
+        private Bitmap? GetListBack()
+        {
+            if (!AppBackground.IsActive) return null;
+            var size = _lstFiles.ClientSize;
+            if (size.Width <= 0 || size.Height <= 0) return null;
+
+            var offset = Point.Empty;
+            for (Control? c = _lstFiles; c != null && c is not Form; c = c.Parent)
+                offset.Offset(c.Left, c.Top);
+            string key = $"{size.Width}x{size.Height}@{offset.X},{offset.Y}:{AppBackground.StateStamp}";
+            if (_listBack != null && _listBackKey == key && _listBack.Size == size)
+                return _listBack;
+
+            InvalidateListBack();
+            var bmp = new Bitmap(size.Width, size.Height);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                if (!AppBackground.PaintSlice(_lstFiles, g))
+                {
+                    bmp.Dispose();
+                    return null;
+                }
+                using var veil = new SolidBrush(AppBackground.Veil(Theme.P.Surface, AppBackground.CardAlphaFor(Theme.P.Surface)));
+                g.FillRectangle(veil, new Rectangle(Point.Empty, size));
+            }
+            _listBack = bmp;
+            _listBackKey = key;
+            return bmp;
+        }
+
+        /// <summary>壁纸/主题变化后同步：重建切片，并把原生底色在实色与 CLR_NONE 之间切换。</summary>
+        private void SyncListWallpaper()
+        {
+            if (_lstFiles == null || _lstFiles.IsDisposed) return;
+            RebuildListBack();
+            if (!_lstFiles.IsHandleCreated) return;
+            // 原生双缓冲开着（与 FileBrowserPanel 的列表一致）
+            SendMessage(_lstFiles.Handle, LVM_SETEXTENDEDLISTVIEWSTYLE_LV,
+                (IntPtr)LVS_EX_DOUBLEBUFFER_LV, (IntPtr)LVS_EX_DOUBLEBUFFER_LV);
+            if (_lstFiles.WallBack != null)
+            {
+                // 原生不再填底：行文字与图标直接压在 PREPAINT 切片上
+                SendMessage(_lstFiles.Handle, LVM_SETBKCOLOR_LV, IntPtr.Zero, (IntPtr)CLR_NONE_LV);
+                SendMessage(_lstFiles.Handle, LVM_SETTEXTBKCOLOR_LV, IntPtr.Zero, (IntPtr)CLR_NONE_LV);
+            }
+            else
+            {
+                var c = _lstFiles.BackColor;
+                int solid = (c.B << 16) | (c.G << 8) | c.R;
+                SendMessage(_lstFiles.Handle, LVM_SETBKCOLOR_LV, IntPtr.Zero, (IntPtr)solid);
+                SendMessage(_lstFiles.Handle, LVM_SETTEXTBKCOLOR_LV, IntPtr.Zero, (IntPtr)solid);
+            }
+            _lstFiles.Invalidate();
+        }
+
+        private void OnListWallpaperChanged()
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(OnListWallpaperChanged)); } catch { }
+                return;
+            }
+            SyncListWallpaper();
+        }
+
+        /// <summary>
+        /// 原生 ListView：反射回来的 NM_CUSTOMDRAW PREPAINT 里铺壁纸切片，
+        /// 原生底色给 CLR_NONE 后 comctl32 把行画成透明，文字直接压切片上
+        /// （与 FileBrowserPanel 的列表同套路；悬停计时器的空矩形 PREPAINT 必须跳过）。
+        /// </summary>
+        private sealed class GlassListView : ListView
+        {
+            internal Bitmap? WallBack;
+            internal Action? Scrolled;
+
+            private const int OCM_NOTIFY = 0x204E;          // WM_REFLECT + WM_NOTIFY
+            private const int NM_CUSTOMDRAW = -12;
+            private const int CDDS_PREPAINT = 0x00000001;
+            private const int WM_VSCROLL = 0x0115;
+            private const int WM_HSCROLL = 0x0114;
+            private const int WM_MOUSEWHEEL = 0x020A;
+            private const int WM_KEYDOWN = 0x0100;
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct NMHDR
+            {
+                public IntPtr hwndFrom;
+                public IntPtr idFrom;
+                public int code;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct NMCUSTOMDRAW
+            {
+                public NMHDR hdr;
+                public int dwDrawStage;
+                public IntPtr hdc;
+                public int left;
+                public int top;
+                public int right;
+                public int bottom;
+                public IntPtr dwItemSpec;
+                public int uItemState;
+                public IntPtr lItemlParam;
+            }
+
+            [DllImport("gdi32.dll")]
+            private static extern int SaveDC(IntPtr hdc);
+            [DllImport("gdi32.dll")]
+            private static extern bool RestoreDC(IntPtr hdc, int saved);
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == OCM_NOTIFY && WallBack != null && TryBlit(m.LParam))
+                {
+                    // PREPAINT 回 DODEFAULT：comctl32 自己把行画完（CLR_NONE 底=透明）
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+                base.WndProc(ref m);
+                switch (m.Msg)
+                {
+                    case WM_VSCROLL:
+                    case WM_HSCROLL:
+                    case WM_MOUSEWHEEL:
+                        Scrolled?.Invoke();
+                        break;
+                    case WM_KEYDOWN:
+                        int vk = (int)m.WParam;
+                        if (vk == 0x26 || vk == 0x28 || vk == 0x21 || vk == 0x22 || vk == 0x24 || vk == 0x23)
+                            Scrolled?.Invoke();
+                        break;
+                }
+            }
+
+            private bool TryBlit(IntPtr lParam)
+            {
+                var cd = Marshal.PtrToStructure<NMCUSTOMDRAW>(lParam);
+                // 列头控件也可能发 NM_CUSTOMDRAW，只认自己窗口的
+                if (cd.hdr.hwndFrom != Handle || cd.hdr.code != NM_CUSTOMDRAW) return false;
+                if (cd.dwDrawStage != CDDS_PREPAINT) return false;
+                // 空矩形跳过；局部重绘（悬停行条带）只画更新区，避免覆盖缓存其他部分
+                if (cd.right <= cd.left || cd.bottom <= cd.top) return false;
+                // GDI+ 会改动传入 DC 的映射/裁剪，comctl32 之后复用同一个 DC 画行
+                int saved = SaveDC(cd.hdc);
+                try
+                {
+                    using var g = Graphics.FromHdcInternal(cd.hdc);
+                    g.SetClip(new Rectangle(cd.left, cd.top, cd.right - cd.left, cd.bottom - cd.top));
+                    g.DrawImageUnscaled(WallBack, 0, 0);
+                }
+                finally
+                {
+                    RestoreDC(cd.hdc, saved);
+                }
+                return true;
+            }
         }
 
         // ==================== 目录选择与文件加载 ====================
@@ -724,29 +931,18 @@ namespace wxd.files.winforms
                 }
             }
 
-            // 如果欢迎页是唯一标签页，移除它
-            if (_tabContent.TabPages.Count == 1 && _tabContent.TabPages[0].Text == "欢迎")
-            {
-                _tabContent.TabPages.Clear();
-            }
-
             // 创建新的标签页
             var tabPage = new TabPage(Path.GetFileName(filePath))
             {
                 Tag = filePath,
-                ToolTipText = filePath
+                ToolTipText = filePath,
+                BackColor = Theme.P.Surface
             };
 
             var reader = new LargeFileReaderControl
             {
                 Dock = DockStyle.Fill
             };
-            tabPage.Controls.Add(reader);
-            _tabContent.TabPages.Add(tabPage);
-            _tabContent.SelectedTab = tabPage;
-
-            // 添加关闭按钮
-            AddCloseButtonToTab();
             reader.FileClosed += (_, _) => CloseTab(_tabContent.SelectedIndex);
             reader.FileExported += (_, _) =>
             {
@@ -754,9 +950,42 @@ namespace wxd.files.winforms
                     LoadFilesAsync();
             };
 
-            // 立即打开文件
-            Application.DoEvents();
+            // 先同步加载前 50 行并启动索引，再挂到页签上：
+            // 页签首帧直接是可读内容；若先挂页签再 Open，中间态（空玻璃、白头）会被 DoEvents 泵上屏
+            if (!File.Exists(filePath))
+            {
+                AlertForm.Show(this, $"文件不存在: {filePath}", "错误", AlertType.Error);
+                reader.Dispose();
+                return;
+            }
             reader.Open(filePath);
+
+            // 插页签的多轮重绘（页签底、按钮默认白、comctl32 系统灰）冻结后一次上屏
+            RedrawSuspended(() =>
+            {
+                // 如果欢迎页是唯一标签页，移除它
+                if (_tabContent.TabPages.Count == 1 && _tabContent.TabPages[0].Text == "欢迎")
+                {
+                    var welcome = _tabContent.TabPages[0];
+                    _tabContent.TabPages.Clear();
+                    // 只移出集合不够：页签句柄还活着就会在冻结期的同步重绘里再画一帧提示文字
+                    welcome.Dispose();
+                }
+                tabPage.Controls.Add(reader);
+                _tabContent.TabPages.Add(tabPage);
+                _tabContent.SelectedTab = tabPage;
+                // 页签句柄是懒创建的：不先建出来，冻结期的同步重绘会跳过整棵子树，
+                // 合成面上留着欢迎页的旧像素，解冻后露一帧残影
+                tabPage.CreateControl();
+                // 新页签首轮同步重绘仍可能漏掉显示区（原生页签的可见性切换走 posted 消息），
+                // 直接铺一遍皮肤底，保证合成面上没有欢迎页残影
+                using (var g = Graphics.FromHwnd(_tabContent.Handle))
+                using (var br = new SolidBrush(Theme.P.Surface))
+                    g.FillRectangle(br, _tabContent.DisplayRectangle);
+
+                // 添加关闭按钮
+                AddCloseButtonToTab();
+            });
         }
 
         private void AddCloseButtonToTab()

@@ -66,6 +66,20 @@ namespace wxd.files.winforms
 
             // 初值也走令牌：原来这里钉了一套和皮肤无关的默认色，靠调用方记得补一次 ApplyTheme 才对得上
             ApplyTheme();
+            AppBackground.Changed += OnWallpaperChanged;
+        }
+
+        /// <summary>背景图开关/换图后行底画刷要跟着切换半透明或实色</summary>
+        private void OnWallpaperChanged()
+        {
+            if (IsDisposed) return;
+            ApplyTheme();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) AppBackground.Changed -= OnWallpaperChanged;
+            base.Dispose(disposing);
         }
 
         // ==================== 公开 API ====================
@@ -95,7 +109,11 @@ namespace wxd.files.winforms
             UpdateVScroll();
             // 画刷按新底色重建：每行每帧 new 一支 SolidBrush，滚动大文件时是纯 GDI 句柄开销
             _brushNormal?.Dispose(); _brushSelected?.Dispose();
-            _brushNormal = new SolidBrush(BackColor);
+            // 壁纸开启时行底改为半透明遮罩，透出背后的同窗切片；关闭时仍是实色，
+            // 选中行保持实色不透明，文字对比度不受背景影响
+            _brushNormal = new SolidBrush(AppBackground.IsActive
+                ? AppBackground.Veil(BackColor, AppBackground.CardAlphaFor(BackColor))
+                : BackColor);
             _brushSelected = new SolidBrush(_selectionBack);
             Invalidate();
         }
@@ -197,7 +215,10 @@ namespace wxd.files.winforms
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.Clear(BackColor);
+            // 壁纸开启时先铺本窗体位置的切片，行底用半透明遮罩叠上去；
+            // 关闭背景图退回实色清屏，外观与原来一致
+            if (!AppBackground.PaintSlice(this, g))
+                g.Clear(BackColor);
 
             if (_totalLines <= 0) return;
 

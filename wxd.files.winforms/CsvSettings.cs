@@ -79,6 +79,50 @@ namespace wxd.files.winforms
 
         #endregion
 
+        #region 界面设置（设置对话框）
+
+        private const string UiFontSizeKey = "UiFontSize";
+
+        /// <summary>
+        /// 旧版界面字号（磅），8~12，默认 9。仅作迁移源：新设置读 UiFontSizePx。
+        /// </summary>
+        public static int UiFontSize
+        {
+            get => GetIntValue(UiFontSizeKey, 9, 8, 12);
+            set => SetIntValue(UiFontSizeKey, Math.Max(8, Math.Min(12, value)));
+        }
+
+        private const string UiFontSizePxKey = "UiFontSizePx";
+
+        /// <summary>界面字号（px），10~28，0 = 未写入过（迁移时按旧磅值换算）。</summary>
+        public static int UiFontSizePx
+        {
+            get => GetIntValue(UiFontSizePxKey, 0, 0, 99);
+            set => SetIntValue(UiFontSizePxKey, Math.Max(0, Math.Min(99, value)));
+        }
+
+        private const string UiFontFamilyKey = "UiFontFamily";
+
+        /// <summary>界面字体族名，空 = 默认微软雅黑。</summary>
+        public static string UiFontFamily
+        {
+            get => GetStringValue(UiFontFamilyKey, "");
+            set => SetStringValue(UiFontFamilyKey, value ?? "");
+        }
+
+        private const string TrayIconEnabledKey = "TrayIconEnabled";
+
+        /// <summary>
+        /// 是否启用托盘图标，默认 true。关闭后不再建托盘图标，点 × 直接退出。
+        /// </summary>
+        public static bool TrayIconEnabled
+        {
+            get => GetStringValue(TrayIconEnabledKey, "true") == "true";
+            set => SetStringValue(TrayIconEnabledKey, value ? "true" : "false");
+        }
+
+        #endregion
+
         #region 文件夹感知数据（.wxd-work/config.json 文件存储，可随文件夹移植）
 
         private const string WxdWorkDirName = ".wxd-work";

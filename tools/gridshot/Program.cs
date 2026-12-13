@@ -25,6 +25,48 @@ static void Run(string[] args)
     var skinEnum = asm.GetType("wxd.files.winforms.UiSkin")!;
     theme.GetMethod("Set")!.Invoke(null, new object[] { Enum.GetValues(skinEnum).GetValue(skin), dark });
 
+    // THEMELAB_WALLPAPER=图片路径：启用背景图（base64 缓存写到 gridshot 自己的 .wxd-work），
+    // 壁纸铺开的窗口必须带这张图跑才能验玻璃切片；THEMELAB_WALLPAPER_LAYOUT 可覆盖铺放方式（默认 2=拉伸）
+    // Initialize 无条件调用（与生产一致）：不带 THEMELAB_WALLPAPER 也要读持久化设置，
+    // 才能验证「关闭重启后重新启用」这类状态
+    var bg = asm.GetType("wxd.files.winforms.AppBackground")!;
+    bg.GetMethod("Initialize")!.Invoke(null, null);
+    var wallPath = Environment.GetEnvironmentVariable("THEMELAB_WALLPAPER");
+    if (!string.IsNullOrEmpty(wallPath) && File.Exists(wallPath))
+    {
+        var err = bg.GetMethod("TrySetImage")!.Invoke(null, new object[] { wallPath });
+        var layoutEnum = asm.GetType("wxd.files.winforms.WallpaperLayout")!;
+        int layoutIndex = int.TryParse(Environment.GetEnvironmentVariable("THEMELAB_WALLPAPER_LAYOUT"), out var li) ? li : 2;
+        bg.GetMethod("SetLayout")!.Invoke(null, new object[] { Enum.ToObject(layoutEnum, layoutIndex) });
+        bg.GetMethod("SetOpacity")!.Invoke(null, new object[] { 70 });
+        File.WriteAllText(@"D:\work\wxd.files.winforms\tools\restyle-shots\wall-ok.txt",
+            "wall=" + (err ?? "ok") + " layout=" + layoutIndex + " base=" + AppContext.BaseDirectory);
+    }
+
+    if (args.Length > 3 && args[3] == "settings")
+    {
+        // 设置对话框：args[4] = 初始页签（0 界面 / 1 背景图）；THEMELAB_FONT 可预置界面字号
+        var formType = asm.GetType("wxd.files.winforms.SettingsForm")!;
+        if (int.TryParse(Environment.GetEnvironmentVariable("THEMELAB_FONT"), out var fontSize))
+            theme.GetMethod("SetFontSize")!.Invoke(null, new object[] { fontSize });
+        var dlg = (Form)Activator.CreateInstance(formType, true)!;
+        int tab = args.Length > 4 ? int.Parse(args[4]) : 0;
+        if (tab != 0)
+            dlg.Shown += (_, _) => formType.GetMethod("SwitchTab", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(dlg, new object[] { tab });
+        Application.Run(dlg);
+        return;
+    }
+
+    if (args.Length > 3 && args[3] == "compare")
+    {
+        var formType = asm.GetType("wxd.files.winforms.TextCompareForm")!;
+        var dlg = (Form)Activator.CreateInstance(formType, true)!;
+        Application.Run(dlg);
+        return;
+    }
+
+
     var optionsType = asm.GetType("wxd.files.winforms.TableBrowserOptions")!;
     var controlType = asm.GetType("wxd.files.winforms.TableBrowserControl")!;
 

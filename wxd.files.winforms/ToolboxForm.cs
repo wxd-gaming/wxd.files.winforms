@@ -9,7 +9,7 @@ namespace wxd.files.winforms
     /// 工具集窗口：JSON、YAML、时间戳、编码、HTTP、Cron 六个页签。
     /// JSON 页签沿用原来的文本 + 树布局，其余页签都是即用即走的转换工具。
     /// </summary>
-    internal sealed class ToolboxForm : Form
+    internal sealed class ToolboxForm : WallpaperForm
     {
         private readonly ThemeTabControl _tabs = new();
         private readonly JsonToolPanel _json = new();

@@ -111,6 +111,12 @@ namespace wxd.files.winforms
         [DllImport("gdi32.dll", SetLastError = true)]
         private static extern bool DeleteObject(IntPtr hObject);
 
+        [DllImport("gdi32.dll")]
+        private static extern int SaveDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool RestoreDC(IntPtr hdc, int saved);
+
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr SHGetFileInfo(
             string pszPath, uint dwFileAttributes,
@@ -121,6 +127,29 @@ namespace wxd.files.winforms
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NMHDR
+        {
+            public IntPtr hwndFrom;
+            public IntPtr idFrom;
+            public int code;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NMCUSTOMDRAW
+        {
+            public NMHDR hdr;
+            public int dwDrawStage;
+            public IntPtr hdc;
+            public int left;
+            public int top;
+            public int right;
+            public int bottom;
+            public IntPtr dwItemSpec;
+            public int uItemState;
+            public IntPtr lItemlParam;
+        }
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr ILCreateFromPath(string pszPath);
@@ -256,6 +285,16 @@ namespace wxd.files.winforms
         private const uint SEE_MASK_INVOKEIDLIST = 0xC;
         private const uint SEE_MASK_FLAG_NO_UI = 0x400;
         private const uint LVM_ARRANGE = 0x1016;
+        private const uint LVM_SETEXTENDEDLISTVIEWSTYLE = 0x1000 + 54;
+        private const uint LVM_SETBKCOLOR = 0x1000;
+        private const uint LVM_SETTEXTBKCOLOR = 0x1026;
+        // 透明背景模式在 INFOTIP 弹出时会把行抹掉并冻结重绘，只在切换时清除它
+        private const int LVS_EX_TRANSPARENTBKGND = 0x00400000;
+        private const int LVS_EX_DOUBLEBUFFER = 0x00010000;
+        private const int CLR_NONE = unchecked((int)0xFFFFFFFF);
+        private const int WM_NOTIFY = 0x004E;
+        private const int NM_CUSTOMDRAW = -12;
+        private const int CDDS_PREPAINT = 0x00000001;
 
         // 文件操作常量
         private const uint FO_MOVE = 1;
@@ -564,7 +603,7 @@ namespace wxd.files.winforms
             if (_lblFileCount != null)
             {
                 _lblFileCount.ForeColor = _colorTextSecondary;
-                _lblFileCount.BackColor = _colorToolbarBg;
+                _lblFileCount.BackColor = Color.Transparent;
                 _lblFileCount.Font = Theme.Caption;
                 SizeFileCountLabel();
             }
@@ -590,7 +629,169 @@ namespace wxd.files.winforms
                 _menuMoreActions.ForeColor = _colorTextPrimary;
             }
 
+            SyncListViewWallpaper();
             Invalidate();
+        }
+
+        // ==================== 壁纸背景（列表自绘背景） ====================
+
+        // 列表背景预合成缓存：壁纸切片 + 卡片玻璃层，NM_CUSTOMDRAW 的 PREPAINT 阶段画进列表
+        private Bitmap? _listBack;
+        private string _listBackKey = "";
+
+        /// <summary>
+        /// 背景图启用时列表背景改为自绘切片。不用 LVS_EX_TRANSPARENTBKGND（透明背景样式与
+        /// INFOTIP 共存时行会消失且重绘冻结）。切片画在 comctl32 自己的双缓冲绘制管线里，
+        /// 悬停高亮/选中逐帧重绘不闪。
+        /// </summary>
+        private void SyncListViewWallpaper()
+        {
+            if (_lstFiles == null || _lstFiles.IsDisposed) return;
+            InvalidateListBack();
+            if (!_lstFiles.IsHandleCreated) return;
+            // 清掉旧版透明背景样式，恢复原生绘制
+            SendMessage(_lstFiles.Handle, LVM_SETEXTENDEDLISTVIEWSTYLE,
+                (IntPtr)LVS_EX_TRANSPARENTBKGND, IntPtr.Zero);
+            // 原生双缓冲：悬停高亮/滚动逐帧重绘不闪
+            SendMessage(_lstFiles.Handle, LVM_SETEXTENDEDLISTVIEWSTYLE,
+                (IntPtr)LVS_EX_DOUBLEBUFFER, (IntPtr)LVS_EX_DOUBLEBUFFER);
+            RefreshListBack();
+            _lstFiles.Invalidate();
+        }
+
+        private void InvalidateListBack()
+        {
+            _listBack?.Dispose();
+            _listBack = null;
+            _listBackKey = "";
+        }
+
+        /// <summary>列表背景位图：壁纸切片 + 卡片玻璃层，按列表尺寸/位置与背景状态缓存。</summary>
+        private Bitmap? GetListBack()
+        {
+            if (!AppBackground.IsActive) return null;
+            var size = _lstFiles.ClientSize;
+            if (size.Width <= 0 || size.Height <= 0) return null;
+
+            var offset = Point.Empty;
+            for (Control? c = _lstFiles; c != null && c is not Form; c = c.Parent)
+                offset.Offset(c.Left, c.Top);
+            string key = $"{size.Width}x{size.Height}@{offset.X},{offset.Y}:{AppBackground.StateStamp}";
+            if (_listBack != null && _listBackKey == key && _listBack.Size == size)
+                return _listBack;
+
+            InvalidateListBack();
+            var bmp = new Bitmap(size.Width, size.Height);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                if (!AppBackground.PaintSlice(_lstFiles, g))
+                {
+                    bmp.Dispose();
+                    return null;
+                }
+                using var veil = new SolidBrush(AppBackground.Veil(Theme.P.Surface, AppBackground.CardAlphaFor(Theme.P.Surface)));
+                g.FillRectangle(veil, new Rectangle(Point.Empty, size));
+            }
+            _listBack = bmp;
+            _listBackKey = key;
+            return bmp;
+        }
+
+        /// <summary>重建切片并配置列表颜色：有壁纸时底色交给自绘，无壁纸时恢复实色。</summary>
+        private void RefreshListBack()
+        {
+            if (_lstFiles == null || _lstFiles.IsDisposed || !_lstFiles.IsHandleCreated) return;
+            if (GetListBack() != null)
+            {
+                // 列表底/文字底都清空：comctl32 不再自己填，行文字直接压自绘切片上
+                SendMessage(_lstFiles.Handle, LVM_SETBKCOLOR, IntPtr.Zero, (IntPtr)CLR_NONE);
+                SendMessage(_lstFiles.Handle, LVM_SETTEXTBKCOLOR, IntPtr.Zero, (IntPtr)CLR_NONE);
+            }
+            else
+            {
+                // 背景关闭：恢复实色底（LVM_SETBKCOLOR 与 BackColor 同步）
+                var surfaceColor = Theme.P.Surface;
+                int surface = (surfaceColor.B << 16) | (surfaceColor.G << 8) | surfaceColor.R;
+                SendMessage(_lstFiles.Handle, LVM_SETBKCOLOR, IntPtr.Zero, (IntPtr)surface);
+                SendMessage(_lstFiles.Handle, LVM_SETTEXTBKCOLOR, IntPtr.Zero, (IntPtr)surface);
+            }
+        }
+
+        /// <summary>NM_CUSTOMDRAW 的 PREPAINT 阶段：在 comctl32 绘制管线里先把壁纸切片铺满。</summary>
+        private bool HandleListCustomDraw(ref Message m)
+        {
+            if (_listBack == null || _lstFiles == null || !_lstFiles.IsHandleCreated) return false;
+            var nmh = Marshal.PtrToStructure<NMHDR>(m.LParam);
+            if (nmh.hwndFrom != _lstFiles.Handle || nmh.code != NM_CUSTOMDRAW) return false;
+            var cd = Marshal.PtrToStructure<NMCUSTOMDRAW>(m.LParam);
+            if (cd.dwDrawStage != CDDS_PREPAINT) return false;
+            // comctl32 会周期性用空矩形发 PREPAINT（悬停计时器触发），此时 hdc 是
+            // 双缓冲缓存位图：不裁剪地整张贴壁纸会把缓存里的行抹掉，之后重放缓存就满屏空白
+            if (cd.right <= cd.left || cd.bottom <= cd.top) return false;
+            // GDI+ 会改动传入 DC 的映射/裁剪，comctl32 之后复用同一个 DC 画行
+            int saved = SaveDC(cd.hdc);
+            try
+            {
+                using (var g = Graphics.FromHdcInternal(cd.hdc))
+                {
+                    // 局部重绘（悬停行条带）只画更新区，避免覆盖缓存其他部分
+                    g.SetClip(new Rectangle(cd.left, cd.top,
+                        cd.right - cd.left, cd.bottom - cd.top));
+                    g.DrawImageUnscaled(_listBack, 0, 0);
+                }
+            }
+            finally
+            {
+                RestoreDC(cd.hdc, saved);
+            }
+            m.Result = IntPtr.Zero;
+            return true;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_NOTIFY && HandleListCustomDraw(ref m)) return;
+            base.WndProc(ref m);
+        }
+
+        /// <summary>
+        /// 列表滚动监视：comctl32 滚动时做位复制，已画好的壁纸会跟着内容一起平移，
+        /// 滚动后整表重画一次让壁纸重新按视口对齐。
+        /// </summary>
+        private sealed class ListScrollWatcher : NativeWindow
+        {
+            internal Action? Scrolled;
+
+            protected override void WndProc(ref Message m)
+            {
+                base.WndProc(ref m);
+                switch (m.Msg)
+                {
+                    case 0x0115: // WM_VSCROLL
+                    case 0x0114: // WM_HSCROLL
+                    case 0x020A: // WM_MOUSEWHEEL
+                        Scrolled?.Invoke();
+                        break;
+                    case 0x0100: // WM_KEYDOWN：方向键 / PgUp / PgDn / Home / End 也会滚
+                        int vk = (int)m.WParam;
+                        if (vk == 0x26 || vk == 0x28 || vk == 0x21 || vk == 0x22 || vk == 0x24 || vk == 0x23)
+                            Scrolled?.Invoke();
+                        break;
+                }
+            }
+        }
+
+        private readonly ListScrollWatcher _listScrollWatcher = new();
+
+        private void OnAppBackgroundChanged()
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(OnAppBackgroundChanged)); } catch { }
+                return;
+            }
+            SyncListViewWallpaper();
         }
 
         private void InitializeComponent()
@@ -615,7 +816,8 @@ namespace wxd.files.winforms
             Padding = new Padding(1);
 
             // ===== 工具栏面板（顶部）=====
-            _pnlToolbar = new Panel
+            // 玻璃面板：背景图开启时按固定透明度透出壁纸，关闭时与原实色完全一致
+            _pnlToolbar = new GlassPanel
             {
                 Dock = DockStyle.Top,
                 Height = ThemeMetrics.BarHeight + 34,   // 创建后再按字体高度重算
@@ -670,7 +872,7 @@ namespace wxd.files.winforms
             _breadcrumbHeight = Math.Max(26, Theme.Caption.Height + 8);
             _pnlToolbar.Height = _pnlToolbar.Padding.Vertical + 2 + ThemeMetrics.RowH
                 + 4 + _breadcrumbHeight;
-            _pnlBreadcrumb = new FlowLayoutPanel
+            _pnlBreadcrumb = new GlassFlowPanel
             {
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 Height = _breadcrumbHeight,
@@ -738,7 +940,7 @@ namespace wxd.files.winforms
 
             // ===== 底部面板（包含过滤框和打开资源管理器按钮）=====
             // 高度和顶部工具栏同一条公式，皮肤换了行高两个条一起变
-            _pnlBottom = new Panel
+            _pnlBottom = new GlassPanel
             {
                 Height = ThemeMetrics.BarHeight,
                 Dock = DockStyle.Bottom,
@@ -905,7 +1107,7 @@ namespace wxd.files.winforms
                 TextAlign = ContentAlignment.MiddleLeft,
                 Font = Theme.Caption,
                 ForeColor = _colorTextSecondary,
-                BackColor = _colorToolbarBg,
+                BackColor = Color.Transparent,   // 父面板是玻璃条，透明才能透出壁纸
                 Anchor = AnchorStyles.Top | AnchorStyles.Left
             };
             SizeFileCountLabel();
@@ -965,6 +1167,21 @@ namespace wxd.files.winforms
             Controls.Add(_lstFiles);
             Controls.Add(_pnlBottom);
             Controls.Add(_pnlToolbar);
+
+            // 壁纸开启时列表空区透出背景图（详见 SyncListViewWallpaper）
+            AppBackground.Changed += OnAppBackgroundChanged;
+            _lstFiles.HandleCreated += (_, _) =>
+            {
+                // 滚动后壁纸要重画对齐视口
+                _listScrollWatcher.Scrolled = () =>
+                {
+                    if (_listBack != null && _lstFiles.IsHandleCreated && !_lstFiles.IsDisposed)
+                        _lstFiles.Invalidate();
+                };
+                _listScrollWatcher.AssignHandle(_lstFiles.Handle);
+                SyncListViewWallpaper();
+            };
+            SyncListViewWallpaper();
 
             // 初始化图片悬停预览
             _imagePreviewTip = new ImagePreviewToolTip(_lstFiles);
@@ -1414,6 +1631,7 @@ namespace wxd.files.winforms
                 TextAlign = ContentAlignment.MiddleLeft,
                 Font = Theme.Caption,
                 ForeColor = _colorTextSecondary,
+                BackColor = Color.Transparent,
                 Margin = new Padding(1, 2, 3, 0)
             });
         }
@@ -1472,6 +1690,7 @@ namespace wxd.files.winforms
                 TextAlign = ContentAlignment.MiddleCenter,
                 Font = Theme.Caption,
                 ForeColor = _colorTextSecondary,
+                BackColor = Color.Transparent,
                 Margin = new Padding(0, 2, 0, 0)
             });
         }
@@ -1522,6 +1741,7 @@ namespace wxd.files.winforms
                 Text = "›",
                 AutoSize = true,
                 ForeColor = _colorTextSecondary,
+                BackColor = Color.Transparent,
                 Font = Theme.Caption,
                 Margin = new Padding(2, 3, 2, 0)
             });
@@ -2078,6 +2298,9 @@ namespace wxd.files.winforms
 
             // ===== 更新列头排序标记（仅 Details 模式可见列头）=====
             UpdateColumnHeaderSortIndicator();
+
+            // 切换视图模式后原生控件可能重置扩展样式，补一次透明背景
+            SyncListViewWallpaper();
         }
 
         private void ApplyFilter()
@@ -2510,6 +2733,9 @@ namespace wxd.files.winforms
             if (newWidth < 100) newWidth = 100; // 最小宽度
 
             _lstFiles.Columns[0].Width = newWidth;
+
+            // 尺寸变了要换一张同尺寸的壁纸切片
+            RefreshListBack();
         }
 
         /// <summary>处理列宽手动调整，保持名称列自适应</summary>
@@ -3589,6 +3815,8 @@ namespace wxd.files.winforms
             // 取消 VCS 状态与传输队列事件订阅
             VcsStatusCache.RemoveListener(OnVcsStatusRefreshed);
             FileOperationQueue.Shared.JobChanged -= OnSharedJobChanged;
+            AppBackground.Changed -= OnAppBackgroundChanged;
+            _listScrollWatcher.ReleaseHandle();
 
             // 停止定时器并立即保存
             _saveDebounceTimer?.Stop();
@@ -3609,6 +3837,7 @@ namespace wxd.files.winforms
                 _imgList?.Dispose();
                 _imgListLarge?.Dispose();
                 _lstFiles?.Dispose();
+                InvalidateListBack();
             }
             base.Dispose(disposing);
         }
