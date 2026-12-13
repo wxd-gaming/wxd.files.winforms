@@ -3177,6 +3177,66 @@ namespace wxd.files.winforms
             // 后台过滤是独立的重绑路径：冻结列要补套，标记要按行号映射到新的显示行索引
             ApplyFrozenColumns();
             RebuildSelectedRowIndices();
+
+            // ★ 高亮匹配后把首个匹配行拉到屏幕中间，重绑会把滚动位置重置到顶部
+            ScrollFirstContentMatchToCenter(result);
+        }
+
+        /// <summary>
+        /// 内容搜索（高亮匹配）后把正文区首个匹配行滚到可视区域中间。
+        /// 冻结区的匹配行永远常显，不需要滚；被高级过滤滤掉的匹配也滚不过去。
+        /// </summary>
+        private void ScrollFirstContentMatchToCenter(FilterResult result)
+        {
+            if (result.ContentSearchMatchCells.Count == 0) return;
+
+            if (_frozenRows > 0)
+            {
+                foreach (var origRow in result.ContentSearchMatchCells.Keys)
+                    if (origRow < _frozenRows) return;
+            }
+
+            for (int displayRow = 0; displayRow < result.VisibleRowIndices.Count; displayRow++)
+            {
+                if (!result.ContentSearchMatchCells.ContainsKey(result.VisibleRowIndices[displayRow])) continue;
+
+                int version = _filterVersion;
+                if (!IsHandleCreated) return;
+                try
+                {
+                    // 等重绑后的布局落定再滚；期间若又发起新过滤，按版本号丢弃本次滚动
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (version != _filterVersion || IsDisposed || _dataGrid.IsDisposed) return;
+                        CenterGridRow(_dataGrid, displayRow);
+                    }));
+                }
+                catch (InvalidOperationException) { }
+                return;
+            }
+        }
+
+        /// <summary>把指定显示行滚到网格可视区域中间</summary>
+        private static void CenterGridRow(DataGridView grid, int rowIndex)
+        {
+            if (rowIndex < 0 || rowIndex >= grid.Rows.Count) return;
+            int visibleRows = grid.DisplayedRowCount(includePartialRow: false);
+            if (visibleRows <= 0)
+            {
+                int rowH = grid.RowTemplate.Height;
+                visibleRows = rowH > 0 ? Math.Max(1, grid.ClientSize.Height / rowH) : 20;
+            }
+            int first = ComputeCenteredTopRow(rowIndex, visibleRows);
+            try { grid.FirstDisplayedScrollingRowIndex = first; }
+            catch (ArgumentOutOfRangeException) { }
+        }
+
+        /// <summary>让 rowIndex 落在视口中间时的首行索引</summary>
+        internal static int ComputeCenteredTopRow(int rowIndex, int visibleRows)
+        {
+            if (rowIndex < 0) return 0;
+            if (visibleRows < 1) visibleRows = 1;
+            return Math.Max(0, rowIndex - visibleRows / 2);
         }
 
         /// <summary>后台过滤结果数据容器</summary>

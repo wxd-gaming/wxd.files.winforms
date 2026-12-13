@@ -126,6 +126,31 @@ namespace wxd.files.winforms
             return hi >= 0 ? hi : 0;
         }
 
+        /// <summary>
+        /// 二分定位真正离 line 最近的匹配，等距时偏好下方（下一个）；空集返回 -1。
+        /// 搜索初始落点用它而不是 IndexOfNearest：at-or-below 语义在锚点略高于
+        /// 最近匹配时会跳过它，落到几十万行外的上一个匹配（视口中心 499985、
+        /// 匹配 499990 时直接跳回 200000）。
+        /// </summary>
+        public long IndexOfClosest(long line)
+        {
+            var v = Volatile.Read(ref _view);
+            if (v.Total == 0) return -1;
+            // lo = 第一个 >= line 的下标
+            long lo = 0, hi = v.Total;
+            while (lo < hi)
+            {
+                long mid = lo + ((hi - lo) >> 1);
+                if (GetAt(v, mid) < line) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo == 0) return 0;
+            if (lo == v.Total) return v.Total - 1;
+            long below = GetAt(v, lo - 1); // < line
+            long above = GetAt(v, lo);     // >= line
+            return line - below < above - line ? lo - 1 : lo;
+        }
+
         private static long GetAt(View v, long index)
         {
             // 找最大的 k 使 Starts[k] <= index

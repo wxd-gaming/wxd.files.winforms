@@ -120,6 +120,9 @@ namespace wxd.files.winforms
         // 进度回投单飞闸（1=已有一个委托在 UI 队列里排队）与首次自动跳转标记，每次新搜索重置
         private int _searchProgressQueued;
         private int _autoJumpTried;
+        // 首次自动跳转只跟随锚点附近的结果：并行搜索各块完成顺序不定，先到的远处块
+        // 不能把用户从当前位置带走（典型表现：在文件中部搜索却一下跳回顶部）
+        private const long AutoJumpProximityLines = 1_000;
 
         /// <summary>单块索引构建结果</summary>
         private sealed class BlockIndexResult
@@ -2461,16 +2464,37 @@ namespace wxd.files.winforms
 
         // ==================== 搜索功能 ====================
 
+        /// <summary>
+        /// 搜索/导航的定位锚点。选中行只有还在视口内才算"当前位置"：用户滚走后
+        /// 它只是上一次跳转的残留，继续用它做锚会锚回旧匹配处，新搜索看起来就像直接跳回顶部。
+        /// 选中行在视口外时取视口中心。
+        /// </summary>
         private long GetCurrentLine()
         {
             try
             {
-                if (_lstContent.SelectedIndices.Count > 0)
-                    return (new List<long>(_lstContent.SelectedIndices))[0];
-                return _lstContent.TopIndex;
+                int visible = Math.Max(1, _lstContent.ClientRectangle.Height / Math.Max(1, _lstContent.RowHeight));
+                long firstSelected = -1;
+                foreach (var s in _lstContent.SelectedIndices)
+                    if (firstSelected < 0 || s < firstSelected) firstSelected = s;
+                return ResolveSearchAnchor(_lstContent.TopIndex, visible, firstSelected);
             }
             catch { return 0; }
         }
+
+        /// <summary>锚点决策的纯函数版本：选中行在视口内用它，否则用视口中心。firstSelected&lt;0 表示无选中。</summary>
+        internal static long ResolveSearchAnchor(long topLine, int visibleRows, long firstSelected)
+        {
+            if (visibleRows < 1) visibleRows = 1;
+            if (topLine < 0) topLine = 0;
+            if (firstSelected >= topLine && firstSelected < topLine + visibleRows)
+                return firstSelected;
+            return topLine + visibleRows / 2;
+        }
+
+        /// <summary>并行搜索中先到的匹配是否离锚点足够近、可以立即自动跳转</summary>
+        internal static bool IsAutoJumpNear(long matchLine, long anchorLine)
+            => Math.Abs(matchLine - anchorLine) <= AutoJumpProximityLines;
 
         /// <summary>根据搜索框和选项计算当前搜索 key</summary>
         private string CurrentSearchKey()
@@ -2568,16 +2592,21 @@ namespace wxd.files.winforms
             });
         }
 
-        /// <summary>扫出第一个匹配时自动跳过去；用户已手动跳转或已跳过则不再打扰</summary>
+        /// <summary>扫出锚点附近的第一个匹配时自动跳过去；用户已手动跳转或已跳过则不再打扰</summary>
         private void TryAutoJump(SearchResultSet results, string currentKey, long curLine)
         {
-            if (_hasuserNavigated || results.Count == 0) return;
+            if (_hasuserNavigated || results.Count == 0 || curLine < 0) return;
+            long idx = results.IndexOfClosest(curLine);
+            if (idx < 0) return;
+            // 并行搜索先到的块可能远在文件另一头：结果离锚点太远就不跳，
+            // 等扫描完在 OnSearchComplete 里再按锚点定位，避免把用户甩到顶部/底部
+            if (!IsAutoJumpNear(results[idx], curLine)) return;
             if (Interlocked.CompareExchange(ref _autoJumpTried, 1, 0) != 0) return;
             SafeBeginInvoke(() =>
             {
                 if (_lastSearch != currentKey || _hasuserNavigated) return;
-                long idx = results.IndexOfNearest(curLine);
-                if (idx >= 0) NavigateTo(results, idx);
+                // idx 取自已发布的段，搜索结果只增不减，UI 线程这里直接用仍然有效
+                NavigateTo(results, idx);
             });
         }
 
@@ -2638,7 +2667,7 @@ namespace wxd.files.winforms
 
                 if (recent.Count > 0)
                 {
-                    NavigateTo(recent, recent.IndexOfNearest(GetCurrentLine()));
+                    NavigateTo(recent, recent.IndexOfClosest(GetCurrentLine()));
                 }
                 else
                 {
@@ -2666,7 +2695,7 @@ namespace wxd.files.winforms
 
                 if (cached.Count > 0)
                 {
-                    NavigateTo(cached, cached.IndexOfNearest(GetCurrentLine()));
+                    NavigateTo(cached, cached.IndexOfClosest(GetCurrentLine()));
                 }
                 else
                 {
@@ -2906,7 +2935,7 @@ namespace wxd.files.winforms
                 // ★ 如果用户已经手动跳转过，不再强制跳转
                 if (!_hasuserNavigated)
                 {
-                    NavigateTo(results, results.IndexOfNearest(GetCurrentLine()));
+                    NavigateTo(results, results.IndexOfClosest(GetCurrentLine()));
                 }
                 else
                 {
@@ -2983,7 +3012,8 @@ namespace wxd.files.winforms
             if (sel != _lastNavigatedMatchLine)
                 return true;
             int top = _lstContent.TopIndex;
-            if (Math.Abs((long)top - _lastNavigatedMatchLine) > (_lstContent.ClientRectangle.Height / (_lstContent.Font.Height + 6)))
+            int visibleRows = Math.Max(1, _lstContent.ClientRectangle.Height / Math.Max(1, _lstContent.RowHeight));
+            if (Math.Abs((long)top - _lastNavigatedMatchLine) > visibleRows)
                 return true;
             return false;
         }
@@ -3278,7 +3308,7 @@ namespace wxd.files.winforms
                     _ = FileCacheStore.PutSearchResultAsync(_filePath!, currentKey, results);
                     if (results.Count > 0)
                     {
-                        NavigateTo(results, results.IndexOfNearest(GetCurrentLine()));
+                        NavigateTo(results, results.IndexOfClosest(GetCurrentLine()));
                         // "正在搜索"是过程消息，命中后底部状态栏已经报了几处/第几处，这里收掉别让它常驻
                         Status("");
                         DoReverseExport(results);
@@ -3451,7 +3481,7 @@ namespace wxd.files.winforms
                     _ = FileCacheStore.PutSearchResultAsync(_filePath!, currentKey, results);
                     if (results.Count > 0)
                     {
-                        NavigateTo(results, results.IndexOfNearest(GetCurrentLine()));
+                        NavigateTo(results, results.IndexOfClosest(GetCurrentLine()));
                         DoExport(results);
                     }
                     else

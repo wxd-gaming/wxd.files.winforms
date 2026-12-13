@@ -129,6 +129,9 @@ namespace wxd.files.winforms.RegressionTests
             // 日志分析行索引（跨块边界 / 反向查找 / 合并）
             RunLargeFileIndexTests();
 
+            // 搜索定位（视口锚点 / 自动跳转邻近 / 表格首个匹配居中）
+            RunSearchNavigationTests();
+
             // 主题选中行可读性（16 套配色对比度 + 日志列表取色）
             RunThemeContrastTests();
 
