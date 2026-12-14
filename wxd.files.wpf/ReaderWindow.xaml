@@ -21,7 +21,7 @@
                 <TextBlock Grid.Column="2" x:Name="txtRoot" Style="{StaticResource TkMutedText}"
                            Margin="14,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Column="3" x:Name="txtHint" Style="{StaticResource TkMutedText}"
-                           VerticalAlignment="Center" Text="双击文件打开页签 · Ctrl+C 复制选中行" />
+                           VerticalAlignment="Center" Text="双击文件打开页签 · Ctrl+C 复制选中行 · Ctrl+G 跳转行号" />
             </Grid>
         </Border>
 
