@@ -22,6 +22,7 @@ namespace wxd.files.wpf
         private readonly List<Button> _cmdActionButtons = new();
         private TrayIcon? _trayIcon;
         private NoteWindow? _noteWindow;
+        private ToolboxWindow? _toolboxWindow;
         private bool _allowExit;
         private bool _trayHintShown;
 
@@ -311,7 +312,21 @@ namespace wxd.files.wpf
             => Toast.ShowToast("文本比对窗口（WPF 版）待接入", ToastKind.Info, 1600);
 
         private void OnOpenToolbox(object sender, RoutedEventArgs e)
-            => Toast.ShowToast("工具箱（WPF 版）待接入", ToastKind.Info, 1600);
+        {
+            if (_toolboxWindow != null)
+            {
+                if (_toolboxWindow.WindowState == WindowState.Minimized)
+                    _toolboxWindow.WindowState = WindowState.Normal;
+                _toolboxWindow.Activate();
+                return;
+            }
+            var win = new ToolboxWindow();
+            win.Closed += (_, _) => { if (ReferenceEquals(_toolboxWindow, win)) _toolboxWindow = null; };
+            _toolboxWindow = win;
+            // 主窗收起到托盘时不能当 Owner，否则从托盘菜单打开的工具箱会跟着被隐藏
+            if (IsVisible) win.Owner = this;
+            win.Show();
+        }
 
         private void OnOpenNotes(object sender, RoutedEventArgs e)
         {
