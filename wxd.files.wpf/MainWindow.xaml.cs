@@ -21,6 +21,7 @@ namespace wxd.files.wpf
         private readonly List<FilePane> _panes = new();
         private readonly List<Button> _cmdActionButtons = new();
         private TrayIcon? _trayIcon;
+        private NoteWindow? _noteWindow;
         private bool _allowExit;
         private bool _trayHintShown;
 
@@ -313,7 +314,19 @@ namespace wxd.files.wpf
             => Toast.ShowToast("工具箱（WPF 版）待接入", ToastKind.Info, 1600);
 
         private void OnOpenNotes(object sender, RoutedEventArgs e)
-            => Toast.ShowToast("笔记窗口（WPF 版）待接入", ToastKind.Info, 1600);
+        {
+            if (_noteWindow != null)
+            {
+                if (_noteWindow.WindowState == WindowState.Minimized)
+                    _noteWindow.WindowState = WindowState.Normal;
+                _noteWindow.Activate();
+                return;
+            }
+            var win = new NoteWindow();
+            win.Closed += (_, _) => { if (ReferenceEquals(_noteWindow, win)) _noteWindow = null; };
+            _noteWindow = win;
+            win.Show();
+        }
 
         private void OnOpenSettings(object sender, RoutedEventArgs e)
         {

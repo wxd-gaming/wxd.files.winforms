@@ -1,0 +1,200 @@
+﻿<Window x:Class="wxd.files.wpf.NoteWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Style="{StaticResource TkWindow}"
+        Title="笔记"
+        Width="900" Height="580"
+        MinWidth="640" MinHeight="420"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <Style x:Key="NoteListItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Height" Value="44" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="Background" Value="{DynamicResource Tk.Surface}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" Padding="8,5,8,3">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Selection}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="NoteTitleText" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{DynamicResource Tk.FontHead}" />
+            <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="NoteTimeText" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+            <Setter Property="FontSize" Value="{DynamicResource Tk.FontSizeCaption}" />
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+            <Setter Property="Height" Value="14" />
+            <Setter Property="Margin" Value="0,2,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="280" MinWidth="25" />
+            <ColumnDefinition Width="4" />
+            <ColumnDefinition Width="*" MinWidth="25" />
+        </Grid.ColumnDefinitions>
+
+        <!-- 左侧：新建/删除工具行 + 搜索行 + 笔记列表 -->
+        <DockPanel Grid.Column="0">
+            <Border x:Name="leftToolBar" DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}">
+                <StackPanel Orientation="Horizontal" Margin="10,8,10,8">
+                    <Button x:Name="btnNew" Content="新建" Style="{StaticResource TkGhostButton}" Click="OnNewClick" />
+                    <Button x:Name="btnDelete" Content="删除" Style="{StaticResource TkGhostButton}" Margin="6,0,0,0" Click="OnDeleteClick" />
+                </StackPanel>
+            </Border>
+            <Border x:Name="searchRow" DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}">
+                <Grid Margin="10,8,10,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid Grid.Column="0">
+                        <TextBox x:Name="txtSearch" Style="{StaticResource TkInput}"
+                                 VerticalContentAlignment="Center"
+                                 TextChanged="OnSearchTextChanged" KeyDown="OnSearchKeyDown" />
+                        <TextBlock x:Name="searchPlaceholder" Text="搜索标题或内容..." IsHitTestVisible="False"
+                                   Margin="8,0,0,0" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Tk.Muted}" />
+                    </Grid>
+                    <Button Grid.Column="1" x:Name="btnSearch" Content="搜索"
+                            Style="{StaticResource TkGhostButton}" Margin="6,0,0,0" Click="OnSearchClick" />
+                </Grid>
+            </Border>
+            <ListBox x:Name="listNotes" Background="{DynamicResource Tk.Surface}"
+                     Foreground="{DynamicResource Tk.Text}"
+                     BorderThickness="0"
+                     FontFamily="{DynamicResource Tk.Font}"
+                     FontSize="{DynamicResource Tk.FontSize}"
+                     SelectionMode="Single"
+                     ItemContainerStyle="{StaticResource NoteListItemStyle}"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     SelectionChanged="OnListSelectionChanged">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel>
+                            <TextBlock Text="{Binding TitleText}" Style="{StaticResource NoteTitleText}" />
+                            <TextBlock Text="{Binding TimeText}" Style="{StaticResource NoteTimeText}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </DockPanel>
+
+        <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                      Background="{DynamicResource Tk.Window}" ResizeBehavior="PreviousAndNext"
+                      ResizeDirection="Columns" Cursor="SizeWE" />
+
+        <!-- 右侧：正文卡片 + 底部状态行 -->
+        <Grid Grid.Column="2" Margin="14,14,14,8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Border x:Name="card" Grid.Row="0"
+                    Background="{DynamicResource Tk.Surface}"
+                    BorderBrush="{DynamicResource Tk.Border}"
+                    BorderThickness="1"
+                    CornerRadius="{DynamicResource Tk.Radius}"
+                    Padding="10,6,10,6">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="38" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,0,0,1"
+                            Padding="0,4,0,3">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="lblTitleHint" Grid.Column="0" Text="标题："
+                                       Foreground="{DynamicResource Tk.Muted}" VerticalAlignment="Center" />
+                            <Grid Grid.Column="1">
+                                <TextBox x:Name="txtTitle" BorderThickness="0" Background="Transparent"
+                                         Foreground="{DynamicResource Tk.Text}"
+                                         CaretBrush="{DynamicResource Tk.Text}"
+                                         SelectionBrush="{DynamicResource Tk.Selection}"
+                                         SelectionTextBrush="{DynamicResource Tk.SelectionText}"
+                                         FontFamily="{DynamicResource Tk.Font}"
+                                         FontSize="{DynamicResource Tk.FontSize}"
+                                         Padding="0" VerticalContentAlignment="Center"
+                                         TextChanged="OnTitleChanged" PreviewKeyDown="OnTitleKeyDown" />
+                                <TextBlock x:Name="titlePlaceholder" Text="输入标题..." IsHitTestVisible="False"
+                                           VerticalAlignment="Center" Foreground="{DynamicResource Tk.Muted}" />
+                            </Grid>
+                        </Grid>
+                    </Border>
+                    <RichTextBox x:Name="rtbContent" Grid.Row="1"
+                                 BorderThickness="0"
+                                 Background="{DynamicResource Tk.Surface}"
+                                 Foreground="{DynamicResource Tk.Text}"
+                                 FontFamily="{DynamicResource Tk.Font}"
+                                 FontSize="{DynamicResource Tk.FontSize}"
+                                 VerticalScrollBarVisibility="Auto"
+                                 HorizontalScrollBarVisibility="Disabled"
+                                 AcceptsReturn="True"
+                                 AcceptsTab="False"
+                                 IsDocumentEnabled="True"
+                                 TextChanged="OnContentChanged" />
+                </Grid>
+            </Border>
+            <Border x:Name="statusBar" Grid.Row="1"
+                    BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,1,0,0"
+                    Background="Transparent">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="130" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="lblCount" Grid.Column="0" Margin="2,0,0,0"
+                               Foreground="{DynamicResource Tk.Muted}"
+                               FontFamily="{DynamicResource Tk.Font}"
+                               FontSize="{DynamicResource Tk.FontSize}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="lblStatus" Grid.Column="1" Margin="0,0,6,0"
+                               Foreground="{DynamicResource Tk.Muted}"
+                               FontFamily="{DynamicResource Tk.Font}"
+                               FontSize="{DynamicResource Tk.FontSize}"
+                               HorizontalAlignment="Right" VerticalAlignment="Center" TextAlignment="Right" />
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>
