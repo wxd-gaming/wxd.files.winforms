@@ -112,7 +112,16 @@ namespace wxd.files.wpf
                 _searchCts?.Cancel();
                 VcsStatusCache.RemoveListener(OnVcsStatusRefreshed);
                 Theme.Changed -= OnReaderThemeChanged;
+                // 关闭阅读器时主动断开各表格的数据引用，再释放窗口级缓存并回收内存
+                try
+                {
+                    foreach (var obj in tabs.Items.Cast<object>().ToList())
+                        if (obj is TabItem ti) CleanupContent(ti.Content);
+                    tabs.Items.Clear();
+                }
+                catch { }
                 _cache.Dispose();
+                ReleaseMemorySoon();
             };
             CsvSettings.CsvReaderLastDirectory = rootDir;
 
@@ -1071,6 +1080,7 @@ namespace wxd.files.wpf
         private void CloseTab(TabItem tab)
         {
             if (tab.Content is TablePane pane && !pane.ForceFlushBeforeClose()) return;
+            CleanupContent(tab.Content);
             tabs.Items.Remove(tab);
         }
 
@@ -1080,6 +1090,7 @@ namespace wxd.files.wpf
             {
                 if (obj is not TabItem t || ReferenceEquals(t, keep)) continue;
                 if (t.Content is TablePane pane && !pane.ForceFlushBeforeClose()) return; // 遇到拒绝即停
+                CleanupContent(t.Content);
                 tabs.Items.Remove(t);
             }
         }
@@ -1090,8 +1101,50 @@ namespace wxd.files.wpf
             {
                 if (obj is not TabItem t) continue;
                 if (t.Content is TablePane pane && !pane.ForceFlushBeforeClose()) return; // 遇到拒绝即停
+                CleanupContent(t.Content);
                 tabs.Items.Remove(t);
             }
+        }
+
+        private static void CleanupContent(object? content)
+        {
+            if (content == null) return;
+            if (content is TablePane pane)
+            {
+                pane.Cleanup();
+                return;
+            }
+            if (content is DependencyObject d)
+            {
+                try
+                {
+                    foreach (var child in LogicalTreeHelper.GetChildren(d))
+                        if (child is DependencyObject cd) CleanupContent(cd);
+                }
+                catch { }
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr min, IntPtr max);
+
+        private static void ReleaseMemorySoon()
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                    SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+                }
+                catch { }
+            });
         }
 
         /// <summary>页签右键菜单（顺序同 WinForms：复制文件名/路径、编辑文件、关闭当前/其它/全部）。</summary>

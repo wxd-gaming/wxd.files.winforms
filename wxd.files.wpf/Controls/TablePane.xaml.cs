@@ -178,6 +178,14 @@ namespace wxd.files.wpf
         private int _tipCol = -1;
         private RowVm? _tipRow;
         private bool _tipIsBand;
+        private CancellationTokenSource? _loadCts;
+        private bool _loadRunning;
+        private bool _loadCompleted;
+        private int _themeRevision = Theme.Revision;
+        private int _lastBandRows;
+        private bool _hadMatchCells;
+        private bool _hadHighlights;
+        private bool _allVisibleLines = true;
 
         // ===== 编辑与保存链（§C.6）=====
         private System.Data.DataTable? _dt;              // 保存源真相，与 _data.Rows 一一对应
@@ -194,6 +202,8 @@ namespace wxd.files.wpf
         private DispatcherTimer? _retrySave;               // 3s 防抖重试（C6.16）
         private Brush? _brushEdit;   // 编辑/未保存未改格：CellTint(255,253,210)
         private Brush? _brushChanged; // 改过的格：CellTint(255,180,180)
+        private TextBox? _inlineEditBox;
+        private bool _syncingInlineEditor;
 
         // ===== 嵌入模式（版本对比等宿主注入数据，C6.20）=====
         private bool[]? _externalColumnStates;
@@ -221,12 +231,12 @@ namespace wxd.files.wpf
         private TablePane(FileDataCache cache, string filePath, string rootDir, bool skipAutoLoad)
         {
             InitializeComponent();
+            InitInlineEditor();
             _cache = cache;
             _filePath = filePath;
             _rootDir = rootDir;
             _debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
             _debounce.Tick += (_, _) => { _debounce.Stop(); Rebuild(); };
-            Theme.Changed += OnThemeChanged;
             AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(OnGridScroll));
             gridRight.ContextMenu = BuildContextMenu();
             gridLeft.ContextMenu = BuildContextMenu();
@@ -242,13 +252,8 @@ namespace wxd.files.wpf
             bandRight.MouseDoubleClick += OnBandDoubleClick;
             // 列头栏左半宽跟随冻结栏（行号+冻结列）实际宽度，保证右侧列头与内容列像素对齐
             frozenPane.SizeChanged += (_, _) => { if (frozenPane.ActualWidth > 0) hdrLeftHost.Width = frozenPane.ActualWidth - 6; };
-            Unloaded += (_, _) =>
-            {
-                Theme.Changed -= OnThemeChanged;
-                _debounce.Stop();
-                _tipTimer.Stop();
-                HideTip();
-            };
+            Loaded += OnPaneLoaded;
+            Unloaded += OnPaneUnloaded;
             _tipTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
             _tipTimer.Tick += (_, _) => { _tipTimer.Stop(); ShowTip(); };
             gridRight.PreviewMouseMove += OnCellHover;
@@ -268,23 +273,152 @@ namespace wxd.files.wpf
             _retrySave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(3000) };
             _retrySave.Tick += (_, _) => { _retrySave!.Stop(); TryFlushToDisk(); };
             Unloaded += (_, _) => _retrySave?.Stop();
-            Loaded += (_, _) => RefreshLinkLookups();
             ApplyZebra();
-            if (!skipAutoLoad)
+            if (!skipAutoLoad) _loadPending = true;
+        }
+
+        private void InitInlineEditor()
+        {
+            _inlineEditBox = new TextBox
             {
-                _loadPending = true;
-                Loaded += OnPaneLoadedOnce;
-            }
+                Visibility = Visibility.Collapsed,
+                Tag = -1,
+                BorderThickness = new Thickness(0),
+                Margin = new Thickness(0),
+                Padding = new Thickness(1, 0, 1, 0),
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            _inlineEditBox.SetResourceReference(Control.FontFamilyProperty, "Tk.Font");
+            _inlineEditBox.SetResourceReference(Control.FontSizeProperty, "Tk.FontSize");
+            _inlineEditBox.SetResourceReference(Control.BackgroundProperty, "Tk.DataSurface");
+            _inlineEditBox.SetResourceReference(Control.ForegroundProperty, "Tk.Text");
+            _inlineEditBox.SetResourceReference(TextBoxBase.CaretBrushProperty, "Tk.Text");
+            _inlineEditBox.SetResourceReference(TextBoxBase.SelectionBrushProperty, "Tk.Selection");
+            _inlineEditBox.SetResourceReference(TextBoxBase.SelectionTextBrushProperty, "Tk.SelectionText");
+            _inlineEditBox.AddHandler(UIElement.LostFocusEvent, new RoutedEventHandler(OnEditCellLostFocus));
+            _inlineEditBox.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(OnEditCellKeyDown));
+            _inlineEditBox.TextChanged += (_, _) =>
+            {
+                if (_syncingInlineEditor || _editOrigRow < 0 || _editCol < 0 || _editOrigRow >= _all.Length) return;
+                var vm = _all[_editOrigRow];
+                var cells = vm.Data.Cells;
+                while (cells.Count <= _editCol) cells.Add("");
+                string txt = _inlineEditBox!.Text ?? "";
+                if (cells[_editCol] == txt) return;
+                cells[_editCol] = txt;
+                _changedCells(vm, _editSnapshot);
+            };
+            editLayer.Children.Add(_inlineEditBox);
         }
 
         private bool _loadPending;
 
-        private async void OnPaneLoadedOnce(object sender, RoutedEventArgs e)
+        private void OnPaneLoaded(object sender, RoutedEventArgs e)
         {
-            if (!_loadPending) return;
+            Theme.Changed -= OnThemeChanged;
+            Theme.Changed += OnThemeChanged;
+            if (_themeRevision != Theme.Revision)
+            {
+                _themeRevision = Theme.Revision;
+                OnThemeChanged();
+            }
+            if (_loadPending && !_loadRunning && !_loadCompleted)
+                _ = StartLoadAsync();
+        }
+
+        private void OnPaneUnloaded(object sender, RoutedEventArgs e)
+        {
+            Theme.Changed -= OnThemeChanged;
+            _debounce.Stop();
+            _tipTimer.Stop();
+            HideTip();
+            _retrySave?.Stop();
+            if (_loadRunning)
+            {
+                _loadPending = true;
+                try { _loadCts?.Cancel(); } catch { }
+            }
+        }
+
+        /// <summary>关闭页签/阅读器时释放表格数据引用，避免整个表格缓存随页签或事件订阅滞留内存。</summary>
+        internal void Cleanup()
+        {
             _loadPending = false;
-            Loaded -= OnPaneLoadedOnce;
-            await LoadWithOverlayAsync();
+            _loadCompleted = true;
+            if (_inlineEditBox != null) { _inlineEditBox.Visibility = Visibility.Collapsed; _inlineEditBox.Tag = -1; }
+            try { _loadCts?.Cancel(); } catch { }
+            _loadCts = null;
+            try { _debounce.Stop(); _tipTimer.Stop(); _retrySave?.Stop(); } catch { }
+            HideTip();
+            Theme.Changed -= OnThemeChanged;
+            try
+            {
+                gridLeft.ItemsSource = null;
+                gridRight.ItemsSource = null;
+                bandLeft.ItemsSource = null;
+                bandRight.ItemsSource = null;
+            }
+            catch { }
+            _dt = null;
+            _data = null;
+            _all = Array.Empty<RowVm>();
+            _order = Array.Empty<int>();
+            _visibleLines = new HashSet<int>();
+            _selectedVms.Clear();
+            _markedVms.Clear();
+            _matchedRows.Clear();
+            _duplicateGroups.Clear();
+            _markedLines.Clear();
+            _allVisibleLines = true;
+            _hadHighlights = false;
+            _hadMatchCells = false;
+            _fileEntries.Clear();
+            _columnLinks = new List<ColumnLinkConfig>();
+            _linkPlan = new ColumnLinkPlan();
+            _fileRemarks = new Dictionary<string, string>();
+            _badBrush = null;
+            _brushEdit = null;
+            _brushChanged = null;
+            _matchBrush = null;
+            _dirtyBrush = null;
+            _cellTextBrush = null;
+            _cellSelectionTextBrush = null;
+        }
+
+        /// <summary>启动或重启当前页签的加载；页签被快速切走时取消应用阶段，避免后台多个表格同时压 UI 线程。</summary>
+        private async Task StartLoadAsync()
+        {
+            if (_loadRunning) return;
+            _loadRunning = true;
+            _loadPending = false;
+            var cts = new CancellationTokenSource();
+            _loadCts = cts;
+            try
+            {
+                await LoadWithOverlayAsync(cts.Token);
+                if (!cts.IsCancellationRequested) _loadCompleted = true;
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (!cts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        txtStatus.Text = "读取失败";
+                        Toast.ShowToast("读取表格失败: " + Toast.Shorten(ex.Message), ToastKind.Error);
+                    }
+                    catch { }
+                }
+            }
+            finally
+            {
+                if (ReferenceEquals(_loadCts, cts)) _loadCts = null;
+                _loadRunning = false;
+                try { cts.Dispose(); } catch { }
+                if (_loadPending && !_loadCompleted && IsLoaded)
+                    _ = StartLoadAsync();
+            }
         }
 
         /// <summary>嵌入模式工厂（对齐 WinForms TableBrowserOptions.SkipAutoLoad）：由宿主注入数据，禁用编辑/列管理/重载/历史。</summary>
@@ -498,60 +632,54 @@ namespace wxd.files.wpf
             loadingOverlay.Visibility = Visibility.Collapsed;
         }
 
-        /// <summary>加载文件（口径同 WinForms LoadCsvAsync/LoadExcelAsync）：遮罩 + 后台解析 + 分批进度 + 200ms 最短显示 + 400ms 渲染尾延。</summary>
-        private async Task LoadWithOverlayAsync()
+        /// <summary>加载文件（口径同 WinForms LoadCsvAsync/LoadExcelAsync）：遮罩 + 后台解析/建行 + 200ms 最短显示 + 400ms 渲染尾延；可取消。</summary>
+        private async Task LoadWithOverlayAsync(CancellationToken ct = default)
         {
             var loadingStart = DateTime.UtcNow;
             ShowLoadingOverlay();
-            await Task.Delay(50);
             try
             {
+                UpdateLoadingProgress(5, "正在准备数据...");
+                await Task.Delay(50, ct);
                 FileTableData? data = null;
                 System.Data.DataTable? dt = null;
+                RowVm[]? built = null;
                 string? err = null;
                 await Task.Run(() =>
                 {
-                    try { (dt, data) = _cache.LoadFile(_filePath); }
+                    try
+                    {
+                        (dt, data) = _cache.LoadFile(_filePath);
+                        if (data != null)
+                        {
+                            // RowVm 建行放到后台，避免大表在 UI 线程逐批分配对象造成卡顿
+                            var rows = data.Rows;
+                            var all = new RowVm[rows.Count];
+                            for (int i = 0; i < rows.Count; i++)
+                                all[i] = new RowVm { Data = rows[i], Index = i, Orig = rows[i].OriginalRowIndex };
+                            built = all;
+                        }
+                    }
                     catch (Exception ex) { err = ex.Message; }
                 });
-                if (err != null || data == null || dt == null)
+                ct.ThrowIfCancellationRequested();
+                if (err != null || data == null || dt == null || built == null)
                 {
                     txtStatus.Text = "读取失败";
                     Toast.ShowToast("读取表格失败: " + Toast.Shorten(err ?? ""), ToastKind.Error);
                     return;
                 }
 
-                var rows = data.Rows;
-                _all = new RowVm[rows.Count];
-                int totalRows = rows.Count;
-                if (totalRows > 500)
-                {
-                    // 大表分批建行并刷新进度（5%~80%）；WPF 列表虚拟化，行对象建完一次性绑定
-                    UpdateLoadingProgress(5, "正在准备数据...");
-                    const int batchSize = 2000;
-                    for (int start = 0; start < totalRows; start += batchSize)
-                    {
-                        int end = Math.Min(start + batchSize, totalRows);
-                        for (int i = start; i < end; i++)
-                            _all[i] = new RowVm { Data = rows[i], Index = i, Orig = rows[i].OriginalRowIndex };
-                        int percent = 5 + (int)((end / (double)totalRows) * 75);
-                        UpdateLoadingProgress(percent, $"正在加载行数据... {end}/{totalRows}");
-                        await Dispatcher.Yield(DispatcherPriority.Background);
-                    }
-                }
-                else
-                {
-                    for (int i = 0; i < totalRows; i++)
-                        _all[i] = new RowVm { Data = rows[i], Index = i, Orig = rows[i].OriginalRowIndex };
-                }
-
+                _all = built;
                 UpdateLoadingProgress(85, "正在渲染表格（可能需要数秒，请稍候）...");
+                ct.ThrowIfCancellationRequested();
                 ApplyLoadedData(dt, data);
                 UpdateLoadingProgress(100, "完成");
 
                 var elapsed = (DateTime.UtcNow - loadingStart).TotalMilliseconds;
-                if (elapsed < 200) await Task.Delay((int)(200 - elapsed));
-                await Task.Delay(400);
+                if (elapsed < 200) await Task.Delay((int)(200 - elapsed), ct);
+                // 让布局/首帧渲染先跑一轮再收起遮罩，不再固定空等 400ms
+                await Dispatcher.Yield(DispatcherPriority.Background);
             }
             finally
             {
@@ -625,7 +753,8 @@ namespace wxd.files.wpf
         /// <summary>lookup 是后台建的，构建完成后重跑一次判定，红底才不会停在旧数据上。</summary>
         private void RefreshLinkLookups()
         {
-            if (!_linkPlan.Any && _columnLinks.Count == 0) return;
+            // 当前表没有配置关联列时不必后台建 lookup，也不刷新大表（否则 120k 行 Items.Refresh 卡近 1 秒）
+            if (!_linkPlan.Any) return;
             _ = Task.Run(async () =>
             {
                 try { await _cache.BuildLinkLookupsAsync(_rootDir, _columnLinks, _filePath); }
@@ -657,68 +786,33 @@ namespace wxd.files.wpf
         /// </summary>
         private DataTemplate CellTemplate(int col)
         {
-            var root = new FrameworkElementFactory(typeof(Grid));
-            // GridViewRowPresenter 给每个单元格硬加 6px 左右边距（实测 m=6,0,6,0），
-            // 用负边距把根 Grid 撑回整列宽，网格线/文字才落在真实列边界上（WinForms 无此间隙）
+            // 每格只剩 1 个 Border（底色 + 网格线）+ 1 个 TextBlock，编辑框用整表唯一浮层；
+            // 120k 行大表首屏不再为每个可见格实例化隐藏 TextBox（原先 900ms 卡顿的主因）
+            var root = new FrameworkElementFactory(typeof(Border));
+            // GridViewRowPresenter 给每个单元格硬加 6px 左右边距，用负边距把根 Border 撑回整列宽
             root.SetValue(FrameworkElement.MarginProperty, new Thickness(-6, 0, -6, 0));
-
-            // 底色单独铺满整格（关联染色/变更红底），文字才能垂直居中而不把底色缩成一条
-            var bg = new FrameworkElementFactory(typeof(Border));
-            bg.SetBinding(Border.BackgroundProperty, new Binding(".")
+            root.SetBinding(Border.BackgroundProperty, new Binding(".")
             { Converter = new CellBgConverter(this), ConverterParameter = col });
-            root.AppendChild(bg);
+            root.SetValue(Border.BorderThicknessProperty, new Thickness(0, 0, 1, 1));
+            root.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
 
             var text = new FrameworkElementFactory(typeof(TextBlock));
-            text.SetBinding(TextBlock.TextProperty, new Binding("Cells[" + col + "]"));
+            text.SetBinding(TextBlock.TextProperty, new Binding(".")
+            { Converter = new CellTextConverter(), ConverterParameter = col });
             text.SetValue(TextBlock.TagProperty, col);
             text.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+            text.SetValue(TextOptions.TextFormattingModeProperty, TextFormattingMode.Display);
             text.SetValue(TextBlock.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
             // WinForms DataGridView 默认 MiddleLeft：数据文字垂直居中（行号列 likewise）
             text.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
             text.SetValue(TextBlock.PaddingProperty, new Thickness(2, 0, 2, 0));
-            text.SetBinding(UIElement.VisibilityProperty, new Binding("EditRow")
-            { Converter = new InverseBoolToVisibilityConverter() });
-            // 前景必须显式给主题正文色：单靠 Binding.DoNothing 回落到继承值会落到系统的
-            // 灰蓝文字色，和表头/主题正文不一致；同时把选中/标记行的文字切到 SelectionText。
-            var fg = new MultiBinding { Converter = new CellForegroundConverter(this), ConverterParameter = col };
-            fg.Bindings.Add(new Binding("."));
-            fg.Bindings.Add(new Binding(nameof(RowVm.Marked)));
-            fg.Bindings.Add(new Binding("IsSelected")
-            {
-                RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(ListViewItem), 1)
-            });
-            text.SetBinding(TextBlock.ForegroundProperty, fg);
+            // 普通/选中/标记前景直接继承 ListViewItem.Foreground（样式触发器切 SelectionText）；
+            // 仅过滤命中的格子用单绑定覆盖成红字，避免每格多挂 3 个前景绑定拖慢大表首屏
+            text.SetBinding(TextBlock.ForegroundProperty, new Binding(nameof(RowVm.MatchCols))
+            { Converter = new MatchColorConverter(this), ConverterParameter = col });
             text.SetBinding(TextBlock.FontWeightProperty, new Binding(".")
             { Converter = new MatchCellConverter(this), ConverterParameter = col });
             root.AppendChild(text);
-
-            var edit = new FrameworkElementFactory(typeof(TextBox));
-            edit.SetBinding(TextBox.TextProperty, new Binding("Cells[" + col + "]")
-            { Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged });
-            edit.SetValue(FrameworkElement.TagProperty, col);
-            edit.SetValue(TextBoxBase.IsTabStopProperty, true);
-            edit.SetValue(Control.BorderThicknessProperty, new Thickness(0));
-            edit.SetValue(FrameworkElement.MarginProperty, new Thickness(0));
-            edit.SetValue(Control.PaddingProperty, new Thickness(1, 0, 1, 0));
-            edit.SetBinding(UIElement.VisibilityProperty, new Binding("EditRow")
-            { Converter = new BooleanToVisibilityConverter() });
-            edit.SetResourceReference(Control.FontFamilyProperty, "Tk.Font");
-            edit.SetResourceReference(Control.FontSizeProperty, "Tk.FontSize");
-            edit.SetResourceReference(Control.BackgroundProperty, "Tk.DataSurface");
-            edit.SetResourceReference(Control.ForegroundProperty, "Tk.Text");
-            edit.SetResourceReference(TextBoxBase.CaretBrushProperty, "Tk.Text");
-            edit.SetResourceReference(TextBoxBase.SelectionBrushProperty, "Tk.Selection");
-            edit.SetResourceReference(TextBoxBase.SelectionTextBrushProperty, "Tk.SelectionText");
-            edit.AddHandler(UIElement.LostFocusEvent, new RoutedEventHandler(OnEditCellLostFocus));
-            edit.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(OnEditCellKeyDown));
-            root.AppendChild(edit);
-
-            // 网格线叠在最上层（只画右/下 1px 边，不挡点击），保证着色格也看得到分隔线
-            var gl = new FrameworkElementFactory(typeof(Border));
-            gl.SetValue(Border.BorderThicknessProperty, new Thickness(0, 0, 1, 1));
-            gl.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
-            gl.SetValue(UIElement.IsHitTestVisibleProperty, false);
-            root.AppendChild(gl);
 
             var template = new DataTemplate { VisualTree = root };
             template.Seal();
@@ -788,23 +882,35 @@ namespace wxd.files.wpf
         }
 
         /// <summary>单元格文字色：过滤命中红 > 选中/标记 SelectionText > 主题正文色。</summary>
-        private sealed class CellForegroundConverter : IMultiValueConverter
+        private sealed class CellTextConverter : IValueConverter
         {
-            private readonly TablePane _owner;
-            public CellForegroundConverter(TablePane owner) => _owner = owner;
-
-            public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
+            public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
             {
-                if (parameter is not int col) return _owner.TextBrush();
-                if (values.Length > 0 && values[0] is RowVm row
-                    && row.MatchCols != null && row.MatchCols.Contains(col))
-                    return _owner.MatchBrush();
-                bool marked = values.Length > 1 && values[1] is true;
-                bool selected = values.Length > 2 && values[2] is true;
-                return marked || selected ? _owner.SelectionTextBrush() : _owner.TextBrush();
+                if (value is RowVm row && parameter is int col)
+                {
+                    var cells = row.Data.Cells;
+                    return col < cells.Count ? cells[col] ?? "" : "";
+                }
+                return "";
             }
 
-            public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture)
+            public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+                => throw new NotSupportedException();
+        }
+
+        private sealed class MatchColorConverter : IValueConverter
+        {
+            private readonly TablePane _owner;
+            public MatchColorConverter(TablePane owner) => _owner = owner;
+
+            public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+            {
+                if (parameter is int col && value is HashSet<int> set && set.Contains(col))
+                    return _owner.MatchBrush();
+                return Binding.DoNothing;
+            }
+
+            public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
                 => throw new NotSupportedException();
         }
 
@@ -907,6 +1013,14 @@ namespace wxd.files.wpf
                 if (found != null) return found;
             }
             return null;
+        }
+
+        private void RepositionInlineEditorIfOpen()
+        {
+            if (_inlineEditBox == null || _inlineEditBox.Visibility != Visibility.Visible) return;
+            if (_editOrigRow < 0 || _editOrigRow >= _all.Length) return;
+            if (!PositionInlineEditor(_all[_editOrigRow], _editOrigRow >= 0 ? (_inlineEditBox.Tag is int t ? t : _editCol) : _editCol))
+                _inlineEditBox.Visibility = Visibility.Collapsed;
         }
 
         private void OnCellHover(object sender, MouseEventArgs e)
@@ -1418,7 +1532,10 @@ namespace wxd.files.wpf
             if (_editOrigRow >= 0) ExitRowEditMode(commit: true);
             if (_hasUnsavedChanges) TryFlushToDisk();
             _cache.InvalidateFile(_filePath);
-            _ = LoadWithOverlayAsync();
+            _loadCompleted = false;
+            _loadPending = true;
+            try { _loadCts?.Cancel(); } catch { }
+            if (!_loadRunning) _ = StartLoadAsync();
         }
 
         private void OnHistoryClick(object sender, RoutedEventArgs e)
@@ -1474,16 +1591,19 @@ namespace wxd.files.wpf
             if (data.Rows.Count <= _frozenRows) return;
 
             string colDisplay = UniqueDisplayName(_uniqueColumnIndex);
+            // 只为真正重复的值分配 List，避免 120k 行唯一值时堆出 120k 个空 List
             var groups = new Dictionary<string, List<int>>();
+            var firstSeen = new Dictionary<string, int>();
             for (int i = _frozenRows; i < data.Rows.Count; i++)
             {
                 var cells = data.Rows[i].Cells;
                 string key = _uniqueColumnIndex < cells.Count ? (cells[_uniqueColumnIndex] ?? "").Trim() : "";
                 if (key.Length == 0) continue;
-                if (!groups.TryGetValue(key, out var list)) { list = new List<int>(); groups[key] = list; }
-                list.Add(i);
+                if (groups.TryGetValue(key, out var list)) { list.Add(i); continue; }
+                if (firstSeen.Remove(key, out int first)) groups[key] = new List<int> { first, i };
+                else firstSeen[key] = i;
             }
-            var dups = groups.Where(kv => kv.Value.Count > 1).OrderByDescending(kv => kv.Value.Count).ToList();
+            var dups = groups.OrderByDescending(kv => kv.Value.Count).ToList();
             if (dups.Count == 0) return;
 
             foreach (var kv in dups) _duplicateGroups.Add((kv.Key, kv.Value.Count, kv.Value));
@@ -1614,7 +1734,8 @@ namespace wxd.files.wpf
             else
             {
                 // 普通点选是整行替换：可见的旧标记让位，隐藏的仍留在账上
-                _markedLines.RemoveWhere(_visibleLines.Contains);
+                if (_allVisibleLines) _markedLines.Clear();
+                else _markedLines.RemoveWhere(_visibleLines.Contains);
                 _markedLines.UnionWith(chosen);
             }
             ApplyMarks();
@@ -1675,7 +1796,10 @@ namespace wxd.files.wpf
         private void BuildFrozenRows()
         {
             // 冻结行带复用同一批列模板，靠 IsBand 跳过关联判定（字段名/类型行不该染红）
-            for (int i = 0; i < _all.Length; i++) _all[i].IsBand = i < _frozenRows;
+            // 只碰前后两次冻结区（≤10 行），不在大表上整表扫一遍
+            int clearEnd = Math.Min(Math.Max(_lastBandRows, _frozenRows), _all.Length);
+            for (int i = 0; i < clearEnd; i++) _all[i].IsBand = i < _frozenRows;
+            _lastBandRows = Math.Min(_frozenRows, _all.Length);
 
             if (_frozenRows <= 0)
             {
@@ -1839,11 +1963,18 @@ namespace wxd.files.wpf
             var searchCols = VisibleColumnIndices();
             int body = data.Rows.Count - _frozenRows;
             var kept = new List<int>(Math.Max(0, body));
-            var visibleLines = new HashSet<int>();
+            // 没有高级过滤时所有行都可见，不必为 120k 行建行号 HashSet；用标志位覆盖清除逻辑
+            bool allVisible = !advActive || _filterKeepAllRows;
+            var visibleLines = allVisible ? new HashSet<int>() : new HashSet<int>(Math.Max(0, body));
             ClearMatchCells();
-            for (int i = 0; i < _all.Length; i++) _all[i].Highlight = false;
+            if (_hadHighlights)
+            {
+                for (int i = 0; i < _all.Length; i++) _all[i].Highlight = false;
+                _hadHighlights = false;
+            }
 
             int contentHits = 0, advHits = 0;
+            bool highlightedAny = false;
             for (int i = _frozenRows; i < data.Rows.Count; i++)
             {
                 var row = data.Rows[i];
@@ -1857,11 +1988,16 @@ namespace wxd.files.wpf
                     contentHits++;
                     MarkMatches(_all[i], matcher, null, null, searchCols);
                 }
-                if (advMatch) { advHits++; if (_filterKeepAllRows) _all[i].Highlight = true; }
+                if (advMatch)
+                {
+                    advHits++;
+                    if (_filterKeepAllRows) { _all[i].Highlight = true; highlightedAny = true; }
+                }
 
-                if (row.DisplayLineNumber is int line) visibleLines.Add(line);
+                if (!allVisible && row.DisplayLineNumber is int line) visibleLines.Add(line);
                 kept.Add(i);
             }
+            _hadHighlights = highlightedAny;
 
             // 内容高亮也覆盖冻结行（仅高亮，不参与隐藏）
             if (contentHighlight)
@@ -1869,6 +2005,9 @@ namespace wxd.files.wpf
                     if (MatchContent(matcher, _all[i].Data.Cells)) MarkMatches(_all[i], matcher, null, null, searchCols);
 
             _visibleLines = visibleLines;
+            _allVisibleLines = allVisible;
+            bool needRefresh = contentHighlight || advActive || _sortColumn >= 0 || _markedLines.Count > 0 || _hadMatchCells || contentHits > 0;
+            _hadMatchCells = contentHits > 0;
             if (_sortColumn >= 0) SortIndices(kept, _sortColumn, _sortAscending);
             _order = kept.ToArray();
 
@@ -1886,9 +2025,12 @@ namespace wxd.files.wpf
                 _selectedVms.Clear();
                 gridLeft.ItemsSource = shown;
                 gridRight.ItemsSource = shown;
-                // MatchCols 是普通属性，容器复用时要显式刷新才重取颜色
-                gridLeft.Items.Refresh();
-                gridRight.Items.Refresh();
+                // MatchCols 是普通属性，过滤/排序/标记/改主题重绑时显式刷新重取颜色；首次空表加载免刷新
+                if (needRefresh)
+                {
+                    gridLeft.Items.Refresh();
+                    gridRight.Items.Refresh();
+                }
                 ApplyMarks();
             }
             finally { _applyingSelection = false; }
@@ -2082,6 +2224,7 @@ namespace wxd.files.wpf
         /// <summary>主表滚动时：冻结列栏跟纵向，冻结行带跟横向，列才能一直对齐。</summary>
         private void OnGridScroll(object sender, ScrollChangedEventArgs e)
         {
+            RepositionInlineEditorIfOpen();
             if (_syncingScroll || e.OriginalSource is not ScrollViewer sv) return;
             bool right = IsInside(sv, gridRight);
             if (!right && !IsInside(sv, gridLeft)) return;
@@ -2241,6 +2384,7 @@ namespace wxd.files.wpf
 
         private void OnThemeChanged()
         {
+            _themeRevision = Theme.Revision;
             // 画刷走 DynamicResource，这里只需要让列头重新取一次字号；染色画刷是按主题算的，得重做
             ApplyZebra();
             _badBrush = null;
@@ -2564,6 +2708,11 @@ namespace wxd.files.wpf
         private void ExitRowEditMode(bool commit)
         {
             if (_editOrigRow < 0) { HideTip(); return; }
+            if (_inlineEditBox != null)
+            {
+                _inlineEditBox.Visibility = Visibility.Collapsed;
+                _inlineEditBox.Tag = -1;
+            }
             var origRow = _editOrigRow;
             var vm = origRow >= 0 && origRow < _all.Length ? _all[origRow] : null;
             var snapshot = _editSnapshot;
@@ -2787,35 +2936,60 @@ namespace wxd.files.wpf
         {
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                var box = FindEditBox(vm, col);
-                box?.Focus();
-                box?.SelectAll();
+                if (_inlineEditBox == null || _editOrigRow < 0 || _editOrigRow >= _all.Length) return;
+                if (!ReferenceEquals(_all[_editOrigRow], vm)) return;
+                if (!PositionInlineEditor(vm, col)) return;
+                _inlineEditBox.Tag = col;
+                _inlineEditBox.Focus();
+                _inlineEditBox.SelectAll();
             }), System.Windows.Threading.DispatcherPriority.Input);
         }
 
-        private TextBox? FindEditBox(RowVm vm, int col)
+        private TextBlock? FindCellTextByTag(DependencyObject node, int col)
         {
-            foreach (var list in new[] { gridRight, gridLeft })
+            if (node is TextBlock tb && tb.Tag is int c && c == col) return tb;
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
             {
-                var container = list.ItemContainerGenerator.ContainerFromItem(vm) as ListViewItem;
-                if (container == null) continue;
-                var box = FindEditBoxIn(container, col);
-                if (box != null) return box;
+                var hit = FindCellTextByTag(VisualTreeHelper.GetChild(node, i), col);
+                if (hit != null) return hit;
             }
             return null;
         }
 
-        private static TextBox? FindEditBoxIn(DependencyObject node, int col)
+        /// <summary>把唯一的行内编辑框覆盖到目标单元格上；行被滚出视口时隐藏。</summary>
+        private bool PositionInlineEditor(RowVm vm, int col)
         {
-            int n = VisualTreeHelper.GetChildrenCount(node);
-            for (int i = 0; i < n; i++)
+            var box = _inlineEditBox;
+            if (box == null) return false;
+            ListViewItem? container = null;
+            foreach (var list in new[] { gridRight, gridLeft })
             {
-                var child = VisualTreeHelper.GetChild(node, i);
-                if (child is TextBox tb && tb.Tag is int c && c == col) return tb;
-                var hit = FindEditBoxIn(child, col);
-                if (hit != null) return hit;
+                var c = list.ItemContainerGenerator.ContainerFromItem(vm) as ListViewItem;
+                if (c != null && c.IsVisible) { container = c; break; }
             }
-            return null;
+            var text = container == null ? null : FindCellTextByTag(container, col);
+            var cellRoot = text == null ? null : VisualTreeHelper.GetParent(text) as FrameworkElement;
+            if (cellRoot == null || cellRoot.ActualWidth <= 0)
+            {
+                box.Visibility = Visibility.Collapsed;
+                return false;
+            }
+            var pt = cellRoot.TranslatePoint(new Point(0, 0), editLayer);
+            box.Width = cellRoot.ActualWidth;
+            box.Height = cellRoot.ActualHeight;
+            Canvas.SetLeft(box, pt.X);
+            Canvas.SetTop(box, pt.Y);
+
+            _syncingInlineEditor = true;
+            try
+            {
+                var cells = vm.Data.Cells;
+                box.Text = col < cells.Count ? cells[col] ?? "" : "";
+            }
+            finally { _syncingInlineEditor = false; }
+            box.Visibility = Visibility.Visible;
+            return true;
         }
 
         private int NextVisibleCol(int cur, bool back)

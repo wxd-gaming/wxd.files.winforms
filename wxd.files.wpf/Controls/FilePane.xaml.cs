@@ -91,6 +91,7 @@ namespace wxd.files.wpf
         private System.Windows.Threading.DispatcherTimer? _filterTimer;
         private System.Windows.Threading.DispatcherTimer? _saveTimer;
         private CancellationTokenSource? _loadCts;
+        private Task _loadTask = Task.CompletedTask;
         private Style? _detailsContainerStyle;
         private bool _suppressPathEvents;
         private bool _hasUnsavedChanges;
@@ -288,7 +289,7 @@ namespace wxd.files.wpf
             _suppressPathEvents = false;
             RefreshCrumbs(trimmed);
             MarkUnsaved(); // M2.11 导航即待保存
-            _ = LoadFileListAsync();
+            _loadTask = LoadFileListAsync();
             UpdateColumnHeaders();
         }
 
@@ -324,6 +325,9 @@ namespace wxd.files.wpf
             }
             catch { }
         }
+
+        /// <summary>启动首屏等待当前导航的目录列表加载完成（WinForms InitializeDeferredAsync 对齐）。</summary>
+        public Task WaitForLoadAsync() => _loadTask;
 
         private void ClearList()
         {

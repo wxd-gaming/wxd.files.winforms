@@ -33,6 +33,9 @@
             <Setter Property="SelectionMode" Value="Extended" />
             <Setter Property="VirtualizingStackPanel.IsVirtualizing" Value="True" />
             <Setter Property="VirtualizingStackPanel.VirtualizationMode" Value="Recycling" />
+            <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+            <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+            <Setter Property="VirtualizingPanel.ScrollUnit" Value="Item" />
             <Setter Property="ScrollViewer.CanContentScroll" Value="True" />
             <Setter Property="ItemContainerStyle">
                 <Setter.Value>
@@ -338,5 +341,7 @@
                         Background="{DynamicResource Tk.Accent}" CornerRadius="3" />
             </Border>
         </Grid>
+        <!-- 行内编辑单框浮层：避免每个单元格都实例化隐藏 TextBox 拖慢大表首屏 -->
+        <Canvas x:Name="editLayer" Panel.ZIndex="20" ClipToBounds="True" />
     </Grid>
 </UserControl>

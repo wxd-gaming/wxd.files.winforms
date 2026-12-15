@@ -35,9 +35,32 @@ namespace wxd.files.wpf
                 CsvSettings.FlushSettings();
                 CsvSettings.FlushRecentPaths();
             };
-            BuildPanes();
             RebuildCmdActionButtons();
             EqualizeActionWidths();
+        }
+
+        /// <summary>启动首屏异步初始化窗格：逐个创建并等待目录列表加载完成，中间让出 UI 线程驱动启动动画。</summary>
+        internal async Task InitializePanesAsync(Action<int, string>? progress)
+        {
+            int count = Math.Clamp(CsvSettings.PaneCount, 1, 10);
+            host.LayoutIndex = CsvSettings.LayoutIndex;
+            host.Children.Clear();
+            _panes.Clear();
+            string fallback = CsvSettings.CsvReaderLastDirectory;
+            if (string.IsNullOrEmpty(fallback) || !System.IO.Directory.Exists(fallback)) fallback = @"C:\";
+            for (int i = 0; i < count; i++)
+            {
+                progress?.Invoke((int)(i * 100.0 / count), $"正在加载窗格 {i + 1}/{count}...");
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                var pane = new FilePane();
+                host.Children.Add(pane);
+                _panes.Add(pane);
+                pane.Restore(i, i == 0 ? fallback : @"C:\");
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                try { await pane.WaitForLoadAsync(); } catch { }
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            }
+            progress?.Invoke(100, "初始化完成！");
         }
 
         /// <summary>标题栏：基础名 + 程序集版本 + 低权限提示，和 WinForms 版一致。</summary>

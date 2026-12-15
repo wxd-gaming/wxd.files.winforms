@@ -62,6 +62,8 @@ namespace wxd.files.winforms
     {
         public static UiSkin Skin { get; private set; } = UiSkin.Sky;
         public static bool Dark { get; private set; }
+        /// <summary>主题发布代次：隐藏页签重新显示时据此判断是否需要刷新缓存画刷。</summary>
+        public static int Revision { get; private set; }
         public static UiTheme P { get; private set; } = Build(UiSkin.Sky, false);
 
         private static int _uiFontSize = LoadUiFontSize();
@@ -131,6 +133,7 @@ namespace wxd.files.winforms
             Dark = dark;
             P = Build(skin, dark);
             ApplyFontSize();
+            Revision++;
             Publish();
             ApplyCaptions();
             Broadcast();

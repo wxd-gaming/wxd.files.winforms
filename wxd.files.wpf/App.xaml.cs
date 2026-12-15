@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Threading;
 using System.Windows;
@@ -15,7 +15,7 @@ namespace wxd.files.wpf
     {
         private int _handlingFatal;
 
-        protected override void OnStartup(StartupEventArgs e)
+        protected override async void OnStartup(StartupEventArgs e)
         {
             // 所有 Window（含之后新建的对话框）在 Loaded 后统一下发深色标题栏，避免漏调 Theme.ApplyCaption
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
@@ -53,9 +53,35 @@ namespace wxd.files.wpf
             // 与 WinForms Form1 一致：启动前加载已保存的窗格页签/目录状态，否则每次重启都回落默认目录
             AppStateStore.Load();
 
+            // 先显示启动加载动画窗（独立顶层半透明窗），再创建主窗与异步初始化窗格，避免首屏白屏卡顿
+            StartupLoadingWindow? loading = null;
+            try
+            {
+                loading = new StartupLoadingWindow();
+                loading.Show();
+            }
+            catch { loading = null; }
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+
             var window = new MainWindow();
             MainWindow = window;
+            // 主窗先不显示：在隐藏状态初始化完全部窗格再一次性显示，避免启动期间看到窗格逐个加载闪烁
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            try
+            {
+                await window.InitializePanesAsync((percent, detail) => loading?.UpdateProgress(percent, detail));
+                loading?.UpdateProgress(100, "初始化完成！");
+                await Task.Delay(180);
+            }
+            catch { }
             window.Show();
+            window.Activate();
+            if (loading != null)
+            {
+                try { await loading.FadeOutAsync(); }
+                catch { try { loading.Close(); } catch { } }
+            }
+            window.Activate();
         }
 
         /// <summary>UI 线程异常：记录并提示后继续运行，不直接杀进程（和 WinForms 版语义一致）。</summary>
