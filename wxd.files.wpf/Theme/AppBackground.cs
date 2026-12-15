@@ -419,7 +419,7 @@ internal static class AppBackground
     /// </summary>
     public static void AttachWindow(Window window)
     {
-        var binding = new WindowBinding { Window = window, Active = IsActive };
+        var binding = new WindowBinding { Window = window, Active = IsActive && Theme.Skin != UiSkin.Solid };
         _bindings.Add(binding);
         Action onChanged = () => UpdateWindow(binding);
         window.SizeChanged += (_, _) => UpdateWindow(binding);
@@ -442,7 +442,9 @@ internal static class AppBackground
             return;
         }
 
-        if (!IsActive)
+        // 纯色皮肤要求整窗纯白/纯黑，不叠壁纸；壁纸设置保留，切回其它皮肤时恢复
+        bool apply = IsActive && Theme.Skin != UiSkin.Solid;
+        if (!apply)
         {
             if (b.Active)
             {

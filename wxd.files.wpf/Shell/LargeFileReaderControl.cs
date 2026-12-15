@@ -220,7 +220,6 @@ namespace wxd.files.wpf
             _detailHost.SetResourceReference(Border.BackgroundProperty, "Tk.DataSurface");
             _detailHost.SetResourceReference(Border.BorderBrushProperty, "Tk.Divider");
             DockPanel.SetDock(_detailHost, Dock.Bottom);
-            root.Children.Add(_detailHost);
 
             // ===== 工具区 =====
             _toolPanel = new Canvas { ClipToBounds = true };
@@ -230,6 +229,9 @@ namespace wxd.files.wpf
             _toolHost.SizeChanged += (_, _) => LayoutToolbar();
             DockPanel.SetDock(_toolHost, Dock.Bottom);
             root.Children.Add(_toolHost);
+
+            // 停靠顺序（对齐 WinForms）：状态栏最底 → 工具区 → 详情框 → 列表填满剩余
+            root.Children.Add(_detailHost);
 
             CreateToolbarControls();
 

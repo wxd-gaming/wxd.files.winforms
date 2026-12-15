@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Data;
 using System.IO;
@@ -246,7 +246,7 @@ namespace wxd.files.wpf
                 VerticalAlignment = VerticalAlignment.Center
             };
             mergedHeaderText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
-            mergedHeaderText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Accent");
+            mergedHeaderText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.AccentFg");
             var mergedHeader = new Border
             {
                 Height = 30,
@@ -320,10 +320,12 @@ namespace wxd.files.wpf
         private void ApplyTheme()
         {
             _brushCache.Clear();
-            _remoteHeaderBorder.Background = Brush(Theme.CellTint(Color.FromRgb(255, 245, 245)));
-            _txtRemoteHeader.Foreground = Brush(Theme.Signal(Color.FromRgb(200, 50, 50)));
-            _localHeaderBorder.Background = Brush(Theme.CellTint(Color.FromRgb(245, 255, 245)));
-            _txtLocalHeader.Foreground = Brush(Theme.Signal(Color.FromRgb(50, 160, 50)));
+            var remoteBg = Theme.CellTint(Color.FromRgb(255, 245, 245));
+            var localBg = Theme.CellTint(Color.FromRgb(245, 255, 245));
+            _remoteHeaderBorder.Background = Brush(remoteBg);
+            _txtRemoteHeader.Foreground = Brush(Theme.EnsureContrast(Theme.Signal(Color.FromRgb(200, 50, 50)), remoteBg));
+            _localHeaderBorder.Background = Brush(localBg);
+            _txtLocalHeader.Foreground = Brush(Theme.EnsureContrast(Theme.Signal(Color.FromRgb(50, 160, 50)), localBg));
             _remoteView?.RefreshDiffColors();
             _localView?.RefreshDiffColors();
             _mergedView.RefreshDiffColors();
@@ -932,7 +934,7 @@ namespace wxd.files.wpf
             cms.Items.Add(new Separator());
 
             var deleteRowItem = new MenuItem { Header = "删除此行" };
-            deleteRowItem.SetResourceReference(Control.ForegroundProperty, "Tk.Danger");
+            deleteRowItem.SetResourceReference(Control.ForegroundProperty, "Tk.DangerFg");
             deleteRowItem.Click += (_, _) => DeleteMergedRow(originalRow, isRemote);
             cms.Items.Add(deleteRowItem);
         }

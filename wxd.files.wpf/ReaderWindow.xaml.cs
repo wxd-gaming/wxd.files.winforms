@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -328,7 +328,7 @@ namespace wxd.files.wpf
         {
             if (status == FileVcsStatus.Normal) return BrushOf(Theme.P.Text);
             var c = VcsStatusCache.GetStatusColor(status);
-            return BrushOf(Theme.Signal(Color.FromArgb(c.A, c.R, c.G, c.B)));
+            return BrushOf(Theme.ReadableOnSurfaces(Theme.Signal(Color.FromArgb(c.A, c.R, c.G, c.B))));
         }
 
         private void OnReaderThemeChanged() => RefreshTreeVcsStatus(null);

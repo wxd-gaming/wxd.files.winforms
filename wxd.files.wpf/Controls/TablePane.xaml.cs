@@ -177,6 +177,7 @@ namespace wxd.files.wpf
         private TextBlock? _tipCell;
         private int _tipCol = -1;
         private RowVm? _tipRow;
+        private bool _tipIsBand;
 
         // ===== 编辑与保存链（§C.6）=====
         private System.Data.DataTable? _dt;              // 保存源真相，与 _data.Rows 一一对应
@@ -234,8 +235,8 @@ namespace wxd.files.wpf
             gridLeft.SelectionChanged += (_, _) => OnSelectionChanged(gridLeft, gridRight);
             gridRight.SelectionChanged += (_, _) => OnSelectionChanged(gridRight, gridLeft);
             // 冻结行带本身不能标记：点它等于 WinForms 里的「清掉内容区标记」
-            bandLeftHost.MouseLeftButtonDown += (_, _) => ClearMarks();
-            bandRightHost.MouseLeftButtonDown += (_, _) => ClearMarks();
+            bandLeftHost.MouseLeftButtonDown += (_, _) => { HideTip(); ClearMarks(); };
+            bandRightHost.MouseLeftButtonDown += (_, _) => { HideTip(); ClearMarks(); };
             // 冻结行双击 → 弹窗编辑（口径同 WinForms OnFrozenCellDoubleClick）
             bandLeft.MouseDoubleClick += OnBandDoubleClick;
             bandRight.MouseDoubleClick += OnBandDoubleClick;
@@ -252,10 +253,16 @@ namespace wxd.files.wpf
             _tipTimer.Tick += (_, _) => { _tipTimer.Stop(); ShowTip(); };
             gridRight.PreviewMouseMove += OnCellHover;
             gridLeft.PreviewMouseMove += OnCellHover;
+            bandLeft.PreviewMouseMove += OnBandCellHover;
+            bandRight.PreviewMouseMove += OnBandCellHover;
+            bandLeft.PreviewMouseRightButtonDown += OnBandRightButtonDown;
+            bandRight.PreviewMouseRightButtonDown += OnBandRightButtonDown;
             gridRight.PreviewMouseLeftButtonDown += OnCellMouseDown;
             gridLeft.PreviewMouseLeftButtonDown += OnCellMouseDown;
             gridRight.MouseLeave += (_, _) => HideTip();
             gridLeft.MouseLeave += (_, _) => HideTip();
+            bandLeft.MouseLeave += (_, _) => HideTip();
+            bandRight.MouseLeave += (_, _) => HideTip();
             // 行编辑态键盘：F2 进入当前格编辑；非编辑态 Ctrl+D 复制行、Delete 删行（C6.7/C11.1）
             PreviewKeyDown += OnTablePreviewKeyDown;
             _retrySave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(3000) };
@@ -600,6 +607,8 @@ namespace wxd.files.wpf
             InitOptionCombos();
             UpdateColumnManagerLabel();
             CheckUniqueColumnDuplicates(false);
+            // 正常加载路径 Loaded 事件早于数据加载已经触发过，关联 lookup 要在这里补建
+            RefreshLinkLookups();
         }
 
         // ==================== 列关联（染色 + 悬停提示） ====================
@@ -637,7 +646,7 @@ namespace wxd.files.wpf
         {
             if (_badBrush != null) return _badBrush;
             var c = Theme.CellTint(Color.FromRgb(255, 180, 180));
-            _badBrush = new SolidColorBrush(Color.FromArgb((byte)(Theme.Dark ? 215 : 200), c.R, c.G, c.B));
+            _badBrush = new SolidColorBrush(Color.FromRgb(c.R, c.G, c.B));
             _badBrush.Freeze();
             return _badBrush;
         }
@@ -829,7 +838,8 @@ namespace wxd.files.wpf
         private Brush MatchBrush()
         {
             if (_matchBrush != null) return _matchBrush;
-            _matchBrush = new SolidColorBrush(Theme.Signal(Color.FromRgb(255, 0, 0)));
+            var c = Theme.ReadableOnCellBgs(Theme.Signal(Color.FromRgb(255, 0, 0)));
+            _matchBrush = new SolidColorBrush(Color.FromRgb(c.R, c.G, c.B));
             _matchBrush.Freeze();
             return _matchBrush;
         }
@@ -870,23 +880,107 @@ namespace wxd.files.wpf
             _matchedRows.Clear();
         }
 
+        /// <summary>从鼠标命中的视觉元素回溯出单元格里的值文本块（Tag=原始列号）。</summary>
+        private static TextBlock? FindCellTextBlock(DependencyObject? source)
+        {
+            var d = source;
+            while (d != null)
+            {
+                if (d is TextBlock tb && tb.Tag is int) return tb;
+                if (d is FrameworkElement fe && fe.DataContext is RowVm)
+                {
+                    var found = FindCellTextIn(fe);
+                    if (found != null) return found;
+                }
+                d = VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d);
+            }
+            return null;
+        }
+
+        private static TextBlock? FindCellTextIn(DependencyObject root)
+        {
+            if (root is TextBlock tb && tb.Tag is int) return tb;
+            int n = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < n; i++)
+            {
+                var found = FindCellTextIn(VisualTreeHelper.GetChild(root, i));
+                if (found != null) return found;
+            }
+            return null;
+        }
+
         private void OnCellHover(object sender, MouseEventArgs e)
         {
-            var cell = e.OriginalSource as TextBlock;
+            var cell = FindCellTextBlock(e.OriginalSource as DependencyObject);
             var row = cell?.DataContext as RowVm;
             int col = cell?.Tag is int i ? i : -1;
             if (cell == null || row == null || col < 0)
             {
-                if (_tipRow != null) HideTip();
+                if (_tipRow != null || _tip != null || _tipTimer.IsEnabled) HideTip();
                 return;
             }
-            if (ReferenceEquals(cell, _tipCell) && ReferenceEquals(row, _tipRow) && col == _tipCol) return;
+            if (!_tipIsBand && ReferenceEquals(cell, _tipCell) && ReferenceEquals(row, _tipRow) && col == _tipCol) return;
 
+            CloseTipPopup();
             _tipCell = cell;
             _tipRow = row;
             _tipCol = col;
+            _tipIsBand = false;
             _tipTimer.Stop();
             _tipTimer.Start();
+        }
+
+        private void OnBandCellHover(object sender, MouseEventArgs e)
+        {
+            var cell = FindCellTextBlock(e.OriginalSource as DependencyObject);
+            var row = cell?.DataContext as RowVm;
+            int col = cell?.Tag is int i ? i : -1;
+            if (cell == null || row == null || col < 0)
+            {
+                if (_tipRow != null || _tip != null || _tipTimer.IsEnabled) HideTip();
+                return;
+            }
+            if (_tipIsBand && ReferenceEquals(cell, _tipCell) && ReferenceEquals(row, _tipRow) && col == _tipCol) return;
+
+            CloseTipPopup();
+            _tipCell = cell;
+            _tipRow = row;
+            _tipCol = col;
+            _tipIsBand = true;
+            _tipTimer.Stop();
+            _tipTimer.Start();
+        }
+
+        private void OnBandRightButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            var cell = FindCellTextBlock(e.OriginalSource as DependencyObject);
+            if (cell?.DataContext is not RowVm row || cell.Tag is not int col || col < 0) return;
+            e.Handled = true;
+            HideTip();
+            var cells = row.Data.Cells;
+            string cellText = col < cells.Count ? cells[col] ?? "" : "";
+            var menu = new ContextMenu();
+            if (!string.IsNullOrEmpty(cellText))
+                AddItem(menu, "复制", () => { try { Clipboard.SetText(cellText); } catch { } });
+            AddItem(menu, "弹窗编辑", () => OpenPopupEdit(row, col), enabled: !_isEmbeddedMode);
+            var tip = TipContentForBand(row, col);
+            if (tip != null)
+            {
+                Point? pos = BandCellPinScreenPos((ItemsControl)sender, cell);
+                menu.Items.Add(new Separator());
+                AddItem(menu, "固定Tips", () => PinTip(tip, pos));
+            }
+            int display = DisplayIndexOf(col);
+            if (display >= 0)
+            {
+                menu.Items.Add(new Separator());
+                int desired = Math.Min(display + 1, Math.Max(0, ColCount() - 1));
+                AddItem(menu, $"冻结到此列（前 {desired} 列）", () => SetFrozenColumnCount(desired));
+                AddItem(menu, "取消冻结列", () => SetFrozenColumnCount(0), _frozenCols > 0);
+            }
+            menu.PlacementTarget = (UIElement)sender;
+            menu.Placement = PlacementMode.MousePoint;
+            menu.IsOpen = true;
         }
 
         private void ShowTip()
@@ -895,17 +989,137 @@ namespace wxd.files.wpf
             var row = _tipRow;
             if (cell == null || row == null || _tipCol < 0 || !cell.IsVisible) return;
 
-            var content = TipContentFor(row, _tipCol);
+            var content = _tipIsBand ? TipContentForBand(row, _tipCol) : TipContentFor(row, _tipCol);
             if (content == null) return;
 
+            var panel = BuildTipPanel(content, hover: true);
+            panel.Measure(new Size(520, double.PositiveInfinity));
+            double tipW = Math.Clamp(panel.DesiredSize.Width, 160, 520);
+            panel.Measure(new Size(tipW, double.PositiveInfinity));
+            double tipH = panel.DesiredSize.Height;
+
+            // 悬浮 Tips 跟随鼠标：位置为鼠标右侧 +14 / 下方 +8，贴屏幕右/下边时翻转或内收（口径同 WinForms）
+            var localMouse = Mouse.GetPosition(this);
+            var screenPx = PointToScreen(localMouse);
+            var dpi = VisualTreeHelper.GetDpi(this);
+            double scaleX = Math.Max(0.1, dpi.DpiScaleX);
+            double scaleY = Math.Max(0.1, dpi.DpiScaleY);
+            double mouseX = screenPx.X / scaleX;
+            double mouseY = screenPx.Y / scaleY;
+            var wa = SystemParameters.WorkArea;
+            double x = mouseX + 14;
+            double y = mouseY + 8;
+            if (x + tipW > wa.Right)
+            {
+                double leftPos = mouseX - tipW - 14;
+                x = leftPos >= wa.Left ? leftPos : wa.Right - tipW - 5;
+            }
+            if (x < wa.Left) x = wa.Left + 5;
+            if (y + tipH > wa.Bottom)
+            {
+                double topPos = mouseY - tipH - 8;
+                y = topPos >= wa.Top ? topPos : Math.Max(wa.Top, wa.Bottom - tipH - 5);
+            }
+            if (y < wa.Top) y = wa.Top + 5;
+
+            var originPx = PointToScreen(new Point(0, 0));
+            double originX = originPx.X / scaleX;
+            double originY = originPx.Y / scaleY;
+
+            CloseTipPopup();
+            // 弹出层用实色底：ToolTip 的 Window 资源里 Tk.Surface 带壁纸遮罩，半透明会让底下单元格文字透上来
             _tip = new ToolTip
             {
-                PlacementTarget = cell,
-                Placement = PlacementMode.Bottom,
-                Content = BuildTipPanel(content, hover: true),
-                MaxWidth = 520
+                PlacementTarget = this,
+                Placement = PlacementMode.Relative,
+                HorizontalOffset = x - originX,
+                VerticalOffset = y - originY,
+                Content = panel,
+                MaxWidth = 520,
+                Background = SolidBrush(Theme.P.Surface),
+                BorderBrush = SolidBrush(Theme.P.Border),
+                Foreground = SolidBrush(Theme.P.Text),
+                Padding = new Thickness(0)
             };
             _tip.IsOpen = true;
+        }
+
+        private void CloseTipPopup()
+        {
+            if (_tip == null) return;
+            _tip.IsOpen = false;
+            _tip = null;
+        }
+
+        /// <summary>冻结表头带（字段名/类型/映射行）的悬停提示：对齐 WinForms isHeader 口径，直接显示「表头名 — 第N行 + 原值」。</summary>
+        private LinkTipContent? TipContentForBand(RowVm row, int col)
+        {
+            if (col < 0) return null;
+            var cells = row.Cells;
+            string text = col < cells.Count ? cells[col] ?? "" : "";
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            string header = FrozenHeaderLabel(col);
+            int lineLabel = row.Data.DisplayLineNumber ?? row.Index + 1;
+            return ColumnLinkTips.CellFallback(header, lineLabel, text);
+        }
+
+        private string FrozenHeaderLabel(int index)
+        {
+            string header = "";
+            if (_headerRowIndex >= 0 && _headerRowIndex < _all.Length)
+            {
+                var hc = _all[_headerRowIndex].Data.Cells;
+                if (index < hc.Count && !string.IsNullOrWhiteSpace(hc[index])) header = hc[index].Trim();
+            }
+            if (_mappingRowIndex >= 0 && _mappingRowIndex < _all.Length)
+            {
+                var mc = _all[_mappingRowIndex].Data.Cells;
+                if (index < mc.Count)
+                {
+                    var m = (mc[index] ?? "").Trim();
+                    if (m.Length > 0) header = header.Length > 0 ? $"{m}({header})" : m;
+                }
+            }
+            if (header.Length == 0) header = ExcelColumnName(index);
+            return header;
+        }
+
+        private static string ExcelColumnName(int index)
+        {
+            int n = Math.Max(0, index);
+            var sb = new StringBuilder();
+            do
+            {
+                sb.Insert(0, (char)('A' + n % 26));
+                n = n / 26 - 1;
+            } while (n >= 0);
+            return sb.ToString();
+        }
+
+        private static Point? CellPinScreenPos(ListView list, FrameworkElement cell)
+        {
+            try
+            {
+                var right = cell.PointToScreen(new Point(cell.ActualWidth, 0));
+                double top = cell.PointToScreen(new Point(0, 0)).Y;
+                if (ItemsControl.ContainerFromElement(list, cell) is FrameworkElement item)
+                    top = item.PointToScreen(new Point(0, 0)).Y;
+                return new Point(right.X + 6, top);
+            }
+            catch { return null; }
+        }
+
+        private static Point? BandCellPinScreenPos(ItemsControl band, FrameworkElement cell)
+        {
+            try
+            {
+                var right = cell.PointToScreen(new Point(cell.ActualWidth, 0));
+                double top = cell.PointToScreen(new Point(0, 0)).Y;
+                if (ItemsControl.ContainerFromElement(band, cell) is FrameworkElement item)
+                    top = item.PointToScreen(new Point(0, 0)).Y;
+                return new Point(right.X + 6, top);
+            }
+            catch { return null; }
         }
 
         /// <summary>按当前关联配置算出这一格的提示内容；空值或没有可显示的内容时返回 null。</summary>
@@ -929,7 +1143,7 @@ namespace wxd.files.wpf
                     FontWeight = FontWeights.SemiBold,
                     TextWrapping = TextWrapping.Wrap
                 };
-                title.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+                title.Foreground = SolidBrush(Theme.P.Text);
                 panel.Children.Add(title);
             }
             if (content.Headers != null && content.Headers.Count > 0)
@@ -947,8 +1161,8 @@ namespace wxd.files.wpf
             return panel;
         }
 
-        /// <summary>固定 Tips：右键菜单里的「固定Tips」把悬浮内容钉成一个小窗，方便对照着改表。</summary>
-        private void PinTip(LinkTipContent content)
+        /// <summary>固定 Tips：右键菜单里的「固定Tips」把内容钉在右键单元格右侧+6 / 顶边处，空间不足时按屏幕边界翻转。</summary>
+        private void PinTip(LinkTipContent content, Point? screenPos = null)
         {
             var win = new Window
             {
@@ -967,11 +1181,54 @@ namespace wxd.files.wpf
                 WindowStyle = WindowStyle.ToolWindow,
                 Owner = Window.GetWindow(this),
                 MinWidth = 360,
-                MaxWidth = 640
+                MaxWidth = 640,
+                WindowStartupLocation = WindowStartupLocation.Manual
             };
-            win.SetResourceReference(Window.BackgroundProperty, "Tk.Surface");
+            win.Background = SolidBrush(Theme.P.Surface);
+            if (screenPos.HasValue)
+            {
+                var dpi = VisualTreeHelper.GetDpi(this);
+                win.Left = screenPos.Value.X / Math.Max(0.1, dpi.DpiScaleX);
+                win.Top = screenPos.Value.Y / Math.Max(0.1, dpi.DpiScaleY);
+                var pos = screenPos.Value;
+                win.Loaded += (_, _) => PositionPinnedWindow(win, pos);
+            }
             win.Show();
             Theme.ApplyCaption(win);
+        }
+
+        private static void PositionPinnedWindow(Window win, Point screenPx)
+        {
+            try
+            {
+                var dpi = VisualTreeHelper.GetDpi(win);
+                double left = screenPx.X / Math.Max(0.1, dpi.DpiScaleX);
+                double top = screenPx.Y / Math.Max(0.1, dpi.DpiScaleY);
+                double w = win.ActualWidth;
+                double h = win.ActualHeight;
+                Rect wa = SystemParameters.WorkArea;
+                if (left >= wa.Left && top >= wa.Top && left < wa.Right && top < wa.Bottom)
+                {
+                    if (left + w > wa.Right)
+                    {
+                        double lp = left - w - 6;
+                        left = lp >= wa.Left ? lp : Math.Max(wa.Left, wa.Right - w - 5);
+                    }
+                    if (left < wa.Left) left = wa.Left + 5;
+                    if (top + h > wa.Bottom) top = Math.Max(wa.Top, wa.Bottom - h - 5);
+                    if (top < wa.Top) top = wa.Top + 5;
+                }
+                win.Left = left;
+                win.Top = top;
+            }
+            catch { }
+        }
+
+        private static SolidColorBrush SolidBrush(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
         }
 
         private TextBlock TipRow(string text, bool muted = false, bool warning = false)
@@ -979,12 +1236,11 @@ namespace wxd.files.wpf
             var tb = new TextBlock
             {
                 Text = text,
-                TextWrapping = TextWrapping.Wrap
+                TextWrapping = TextWrapping.Wrap,
+                FontFamily = (FontFamily)FindResource("Tk.FontMono"),
+                Foreground = SolidBrush(warning ? Theme.P.DangerFg : muted ? Theme.P.Muted : Theme.P.Text)
             };
-            tb.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontMono");
             tb.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeMono");
-            tb.SetResourceReference(TextBlock.ForegroundProperty,
-                warning ? "Tk.Danger" : muted ? "Tk.Muted" : "Tk.Text");
             return tb;
         }
 
@@ -994,11 +1250,7 @@ namespace wxd.files.wpf
             _tipCell = null;
             _tipRow = null;
             _tipCol = -1;
-            if (_tip != null)
-            {
-                _tip.IsOpen = false;
-                _tip = null;
-            }
+            CloseTipPopup();
         }
 
         /// <summary>表头行与冻结行都按“文件所在目录”的设置走，和 WinForms CsvReaderForm 同一口径。</summary>
@@ -1094,7 +1346,7 @@ namespace wxd.files.wpf
             int dataTotal = Math.Max(0, total - 1);
             int dataVis = Math.Max(0, vis - 1);
             btnColumns.Content = $"列管理({dataVis}/{dataTotal})";
-            if (dataVis < dataTotal) btnColumns.SetResourceReference(Control.ForegroundProperty, "Tk.Danger");
+            if (dataVis < dataTotal) btnColumns.SetResourceReference(Control.ForegroundProperty, "Tk.DangerFg");
             else btnColumns.ClearValue(Control.ForegroundProperty);
         }
 
@@ -1660,7 +1912,7 @@ namespace wxd.files.wpf
             if (_duplicateWarningText != null)
             {
                 txtStatus.Text = _duplicateWarningText;
-                txtStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Danger");
+                txtStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.DangerFg");
             }
             ResetColumnWidths();
             BuildHeaderStrip();
@@ -2214,6 +2466,7 @@ namespace wxd.files.wpf
         /// <summary>点击单元格 → 状态栏显示「行号 Lx–Ly  列 A(0)」（口径同 WinForms 的 _lblCellPos）。</summary>
         private void OnCellMouseDown(object sender, MouseButtonEventArgs e)
         {
+            HideTip();
             if (e.OriginalSource is not DependencyObject src) return;
             if (!TryHitCell(src, out var row, out int col)) return;
             if (col == -2)
@@ -2502,7 +2755,7 @@ namespace wxd.files.wpf
         {
             if (_dirtyBrush == null)
             {
-                var c = Theme.Signal(Color.FromRgb(200, 130, 30));
+                var c = Theme.ReadableOnSurfaces(Theme.Signal(Color.FromRgb(200, 130, 30)));
                 _dirtyBrush = new SolidColorBrush(Color.FromRgb(c.R, c.G, c.B));
                 _dirtyBrush.Freeze();
             }
@@ -2904,6 +3157,7 @@ namespace wxd.files.wpf
 
         private void PopulateRowMenu(ContextMenu menu, ListView list, Point at)
         {
+            HideTip();
             menu.Items.Clear();
             var cell = CellUnder(list, at);
             var row = cell?.DataContext as RowVm;
@@ -2962,7 +3216,12 @@ namespace wxd.files.wpf
             if (cell != null && row != null && col >= 0)
             {
                 var tip = TipContentFor(row, col);
-                if (tip != null) { menu.Items.Add(new Separator()); AddItem(menu, "固定Tips", () => PinTip(tip)); }
+                if (tip != null)
+                {
+                    Point? pinPos = CellPinScreenPos(list, cell);
+                    menu.Items.Add(new Separator());
+                    AddItem(menu, "固定Tips", () => PinTip(tip, pinPos));
+                }
             }
 
             if (row != null)
@@ -3142,7 +3401,7 @@ namespace wxd.files.wpf
         {
             txtStatus.Text = text;
             // 口径同 WinForms：错误提示滞留在状态栏，直到下一次刷新/重建才被覆盖
-            txtStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Danger");
+            txtStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.DangerFg");
         }
     }
 }

@@ -19,7 +19,7 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
         <Style x:Key="TableStatusAccent" TargetType="TextBlock" BasedOn="{StaticResource TkText}">
-            <Setter Property="Foreground" Value="{DynamicResource Tk.Accent}" />
+            <Setter Property="Foreground" Value="{DynamicResource Tk.AccentFg}" />
             <Setter Property="FontWeight" Value="Bold" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
@@ -66,7 +66,8 @@
                             </Trigger>
                             <!-- 高级过滤「保留所有行」时命中的行：黄底高亮（选中/标记仍优先） -->
                             <DataTrigger Binding="{Binding Highlight}" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource Tk.Mark}" />
+                                <Setter Property="Background" Value="{DynamicResource Tk.HighlightBg}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Tk.HighlightText}" />
                             </DataTrigger>
                             <!-- 标记行铺选中底色：虚拟化下 SelectedItems 装不下屏外行，标记只能自己画 -->
                             <DataTrigger Binding="{Binding Marked}" Value="True">
@@ -230,11 +231,11 @@
                         </TextBlock>
                     </Grid>
                     <TextBlock Grid.Column="2" Text="?" FontWeight="Bold" Margin="6,0,0,0" VerticalAlignment="Center"
-                               Foreground="{DynamicResource Tk.Accent}"
+                               Foreground="{DynamicResource Tk.AccentFg}"
                                ToolTipService.ShowDuration="30000"
                                ToolTip="支持操作符：=  !=  &lt;&gt;  &gt;  &lt;  &gt;=  &lt;=  like（* 或 % 通配）&#10;逻辑：and / or / 括号；@line 为源文件物理行号虚拟列&#10;例：id=123 or name like test*、quality&gt;=4 and name like 强化*、@line&gt;=100 and @line&lt;200" />
                     <TextBlock Grid.Column="3" Style="{StaticResource TkMutedText}"
-                               Foreground="{DynamicResource Tk.Accent}" Margin="8,0,0,0"
+                               Foreground="{DynamicResource Tk.AccentFg}" Margin="8,0,0,0"
                                VerticalAlignment="Center" Text="如: id=123 or name like test" />
                 </Grid>
             </StackPanel>

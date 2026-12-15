@@ -417,7 +417,7 @@ namespace wxd.files.wpf
             _tabTitles.Remove(tab);
             tab.Content = null;
             _tabs.Items.Remove(tab);
-            _lstFiles.SelectedItems.Clear();
+            _lstFiles.SelectedItem = null;
             if (_tabs.Items.Count == 0) AddWelcomeTab();
             UpdateTitle();
         }

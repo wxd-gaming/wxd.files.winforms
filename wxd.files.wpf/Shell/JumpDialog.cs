@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -89,7 +89,7 @@ namespace wxd.files.wpf
                 || line < 1 || line > _maxLine)
             {
                 _hint.Text = $"请填 1–{_maxLine} 之间的整数行号";
-                _hint.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Danger");
+                _hint.SetResourceReference(TextBlock.ForegroundProperty, "Tk.DangerFg");
                 _edit.Focus();
                 _edit.SelectAll();
                 return;

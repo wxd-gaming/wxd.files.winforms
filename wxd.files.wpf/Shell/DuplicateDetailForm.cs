@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -185,8 +185,9 @@ namespace wxd.files.wpf
         {
             var p = Theme.P;
             var signal = Theme.Signal(Color.FromRgb(180, 50, 30));
-            _summary.Foreground = Freeze(signal);
-            _summaryBar.Background = Freeze(Theme.Mix(signal, p.Surface, 0.88));
+            var barBg = Theme.Mix(signal, p.Surface, 0.88);
+            _summaryBar.Background = Freeze(barBg);
+            _summary.Foreground = Freeze(Theme.EnsureContrast(signal, barBg));
             StyleGrid();
         }
 

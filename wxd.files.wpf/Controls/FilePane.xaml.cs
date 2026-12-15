@@ -102,7 +102,7 @@ namespace wxd.files.wpf
             InitializeComponent();
             tabs.ItemsSource = _tabs;
             lst.ItemsSource = _items;
-            lst.AlternationCount = 2;
+            lst.AlternationCount = 0;
             _detailsContainerStyle = lst.ItemContainerStyle;
             Theme.Changed += OnThemeChanged;
             Unloaded += (_, _) => { Theme.Changed -= OnThemeChanged; VcsStatusCache.RemoveListener(OnVcsRefreshed); _loadCts?.Cancel(); };
@@ -476,7 +476,7 @@ namespace wxd.files.wpf
                 var prefix = VcsStatusCache.GetStatusPrefix(st);
                 e.Name = string.IsNullOrEmpty(prefix) ? e.RawName : prefix + e.RawName;
                 e.NameBrush = st != FileVcsStatus.Normal
-                    ? ToBrush(Theme.Signal(ToColor(VcsStatusCache.GetStatusColor(st))))
+                    ? ToBrush(Theme.ReadableOnSurfaces(Theme.Signal(ToColor(VcsStatusCache.GetStatusColor(st)))))
                     : TableBrush(e.RawName);
             }
             else
@@ -631,7 +631,7 @@ namespace wxd.files.wpf
                 lst.ItemTemplate = null;
                 lst.ItemsPanel = (ItemsPanelTemplate)FindResource("VirtualStack");
                 lst.ItemContainerStyle = _detailsContainerStyle;
-                lst.AlternationCount = 2;
+                lst.AlternationCount = 0;
                 ScrollViewer.SetHorizontalScrollBarVisibility(lst, ScrollBarVisibility.Auto);
                 ScrollViewer.SetVerticalScrollBarVisibility(lst, ScrollBarVisibility.Auto);
             }

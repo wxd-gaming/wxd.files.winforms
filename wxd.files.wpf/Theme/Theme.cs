@@ -7,8 +7,8 @@ using System.Windows.Media;
 
 namespace wxd.files.winforms
 {
-    /// <summary>界面皮肤：天蓝提质 / 密集工具 / 北欧蓝灰(Nord) / 暖沙护眼(Solarized) / 复古暖棕(Gruvbox) / 德古拉紫(Dracula) / 薄荷绿(Mint) / 淑女粉(Rose)</summary>
-    internal enum UiSkin { Sky = 0, Dense = 1, Nord = 2, Solarized = 3, Gruvbox = 4, Dracula = 5, Mint = 6, Rose = 7 }
+    /// <summary>界面皮肤：天蓝提质 / 密集工具 / 北欧蓝灰(Nord) / 暖沙护眼(Solarized) / 复古暖棕(Gruvbox) / 德古拉紫(Dracula) / 薄荷绿(Mint) / 淑女粉(Rose) / 纯色（浅色纯白、深色纯黑）</summary>
+    internal enum UiSkin { Sky = 0, Dense = 1, Nord = 2, Solarized = 3, Gruvbox = 4, Dracula = 5, Mint = 6, Rose = 7, Solid = 8 }
 
     /// <summary>
     /// 一套皮肤在一个明暗模式下的全部视觉参数。
@@ -26,6 +26,9 @@ namespace wxd.files.winforms
         public required Color Muted;
         public required Color Accent;
         public required Color AccentText;
+        /// <summary>强调色做文字前景时用的版本（与按钮/页签底色分开校准，避免深色主题按钮被迫变浅）</summary>
+        public Color AccentFg;
+        public Color DangerFg;
         public required Color Selection;
         public Color SelectionText => Theme.SelectionTextFor(Selection, Text);
         public required Color Hover;
@@ -188,6 +191,7 @@ namespace wxd.files.winforms
             Brush("Muted", P.Muted);
             Brush("Accent", P.Accent);
             Brush("AccentText", P.AccentText);
+            Brush("AccentFg", P.AccentFg);
             Brush("Selection", P.Selection);
             Brush("SelectionText", P.SelectionText);
             Brush("Hover", P.Hover);
@@ -197,6 +201,10 @@ namespace wxd.files.winforms
             Brush("Link", P.Link);
             Brush("Mark", P.Mark);
             Brush("Danger", P.Danger);
+            Brush("DangerFg", P.DangerFg);
+            // 弹出层（ToolTip/右键菜单/下拉列表）必须实底：不随壁纸遮罩变半透明，否则文字压不住底下的表格内容
+            Brush("PopupSurface", P.Surface);
+            Brush("PopupBorder", P.Border);
 
             // 数据列表/表格内容底：不参与低透明度穿透，壁纸开启时由 AppBackground 换成 WinForms 同档强遮罩
             Brush("DataSurface", P.Surface);
@@ -221,32 +229,71 @@ namespace wxd.files.winforms
             res["Tk.FontSizeMono"] = MonoSize;
             res["Tk.FontSizeCode"] = CodeSize;
 
-            var success = Signal(Color.FromRgb(22, 163, 74));
-            res["Tk.Success"] = Frozen(success);
-            res["Tk.SuccessText"] = Frozen(IsDark(success) ? Colors.White : (Dark ? P.Window : P.Text));
-            res["Tk.BreadcrumbLink"] = Frozen(Signal(Color.FromRgb(0, 102, 204)));
-            res["Tk.BreadcrumbBack"] = Frozen(CellTint(Color.FromRgb(234, 243, 252)));
-            res["Tk.BreadcrumbHover"] = Frozen(CellTint(Color.FromRgb(210, 230, 250)));
+            var surfaces = new[] { P.Window, P.Chrome, P.Surface, P.Header, P.Hover, P.Zebra, P.RowHead, P.Divider };
+            // 成功/危险/强调都拆成填充色（配白字）和前景文字色（压在常规底上可读）
+            var successFill = EnsureContrast(Color.FromRgb(22, 163, 74), Colors.White);
+            res["Tk.Success"] = Frozen(successFill);
+            res["Tk.SuccessText"] = Frozen(Colors.White);
+            res["Tk.SuccessFg"] = Frozen(EnsureContrast(Signal(Color.FromRgb(22, 163, 74)), surfaces));
+            // 面包屑底色用表面色混入少量 Accent（浅色淡彩、深色暗彩），链接色对底和悬停底都过 AA
+            var crumbBack = Mix(P.Surface, P.Accent, Dark ? 0.12 : 0.10);
+            var crumbHover = Mix(P.Surface, P.Accent, Dark ? 0.20 : 0.18);
+            var crumbLink = EnsureContrast(P.Link, new[] { crumbBack, crumbHover });
+            res["Tk.BreadcrumbLink"] = Frozen(crumbLink);
+            res["Tk.BreadcrumbBack"] = Frozen(crumbBack);
+            res["Tk.BreadcrumbHover"] = Frozen(crumbHover);
 
-            // 顶栏背景栏（对齐 WinForms ThemeTopBar.ShelfTones / TitleColor）
-            var shelfFill = Mix(P.Chrome, P.Accent, Dark ? 0.24 : 0.20);
-            var shelfTop = Mix(shelfFill, Colors.White, Dark ? 0.06 : 0.10);
-            var shelfBottom = Mix(shelfFill, Colors.Black, Dark ? 0.10 : 0.07);
-            res["Tk.ShelfGradient"] = Grad(shelfTop, shelfBottom);
-            res["Tk.ShelfBorder"] = Frozen(Mix(shelfFill, P.Text, Dark ? 0.18 : 0.22));
-            bool lighten = IsDark(shelfTop);
-            var title = P.Text;
-            for (int i = 0; i < 40 &&
-                Math.Min(AppBackground.WorstContrastOnTint(title, shelfTop, 0.94f),
-                         AppBackground.WorstContrastOnTint(title, shelfBottom, 0.94f)) < 4.6; i++)
-                title = Mix(title, lighten ? Colors.White : Colors.Black, 0.05);
-            res["Tk.TopTitle"] = Frozen(title);
+            // 顶栏背景栏（对齐 WinForms ThemeTopBar.ShelfTones / TitleColor）；纯色皮肤直接用纯白/纯黑
+            if (Skin == UiSkin.Solid)
+            {
+                res["Tk.ShelfGradient"] = Frozen(Dark ? Colors.Black : Colors.White);
+                res["Tk.ShelfBorder"] = Frozen(P.Border);
+                res["Tk.TopTitle"] = Frozen(P.Text);
+            }
+            else
+            {
+                var shelfFill = Mix(P.Chrome, P.Accent, Dark ? 0.24 : 0.20);
+                var shelfTop = Mix(shelfFill, Colors.White, Dark ? 0.06 : 0.10);
+                var shelfBottom = Mix(shelfFill, Colors.Black, Dark ? 0.10 : 0.07);
+                res["Tk.ShelfGradient"] = Grad(shelfTop, shelfBottom);
+                res["Tk.ShelfBorder"] = Frozen(Mix(shelfFill, P.Text, Dark ? 0.18 : 0.22));
+                bool lighten = IsDark(shelfTop);
+                var title = P.Text;
+                for (int i = 0; i < 40 &&
+                    Math.Min(AppBackground.WorstContrastOnTint(title, shelfTop, 0.94f),
+                             AppBackground.WorstContrastOnTint(title, shelfBottom, 0.94f)) < 4.6; i++)
+                    title = Mix(title, lighten ? Colors.White : Colors.Black, 0.05);
+                // 不透明顶栏本身也要达标（上一步防的是壁纸半透极端值）
+                title = EnsureContrast(title, new[] { shelfTop, shelfBottom });
+                res["Tk.TopTitle"] = Frozen(title);
+            }
 
-            // 顶栏主操作浮雕按钮渐变色（对齐 WinForms ThemeButton.PaintRaised）
-            res["Tk.RaisedGradient"] = Grad(Mix(P.Accent, Colors.White, 0.22), Mix(P.Accent, Colors.Black, 0.09));
-            res["Tk.RaisedGradientHover"] = Grad(Mix(P.Accent, Colors.White, 0.32), Mix(P.Accent, Colors.Black, 0.02));
-            res["Tk.RaisedGradientPress"] = Grad(Mix(P.Accent, Colors.Black, 0.12), Mix(P.Accent, Colors.White, 0.06));
+            // 顶栏主操作浮雕按钮渐变色（对齐 WinForms ThemeButton.PaintRaised）；两端都保证与 AccentText 达 AA
+            var raisedTop = EnsureContrast(Mix(P.Accent, Colors.White, 0.22), P.AccentText);
+            var raisedBottom = EnsureContrast(Mix(P.Accent, Colors.Black, 0.09), P.AccentText);
+            res["Tk.RaisedGradient"] = Grad(raisedTop, raisedBottom);
+            res["Tk.RaisedGradientHover"] = Grad(
+                EnsureContrast(Mix(P.Accent, Colors.White, 0.32), P.AccentText),
+                EnsureContrast(Mix(P.Accent, Colors.Black, 0.02), P.AccentText));
+            res["Tk.RaisedGradientPress"] = Grad(
+                EnsureContrast(Mix(P.Accent, Colors.Black, 0.12), P.AccentText),
+                EnsureContrast(Mix(P.Accent, Colors.White, 0.06), P.AccentText));
             res["Tk.RaisedBorder"] = Frozen(Mix(P.Accent, Colors.Black, 0.26));
+            // 顶面高光只对深色文字（亮 Accent）加白；浅色文字（暗 Accent）用透明，避免把白字对比度刷低
+            var gloss = IsDark(P.AccentText)
+                ? new LinearGradientBrush(Color.FromArgb(0x46, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90)
+                : new LinearGradientBrush(Colors.Transparent, Colors.Transparent, 90);
+            gloss.Freeze();
+            res["Tk.RaisedGlossBrush"] = gloss;
+            // 普通主按钮 hover/press 只叠一层朝文字反方向的轻罩，保持文字不透明且对比度不降
+            bool lightText = !IsDark(P.AccentText);
+            res["Tk.ButtonHoverOverlay"] = Frozen(lightText
+                ? Color.FromArgb(0x24, 0, 0, 0) : Color.FromArgb(0x24, 255, 255, 255));
+            res["Tk.ButtonPressOverlay"] = Frozen(lightText
+                ? Color.FromArgb(0x45, 0, 0, 0) : Color.FromArgb(0x45, 255, 255, 255));
+            // 表格“保留所有行”命中行黄底：走可读的浅黄底 + 正文色（选中/标记触发仍覆盖成 Selection 底）
+            res["Tk.HighlightBg"] = Frozen(CellTint(Color.FromRgb(255, 253, 210)));
+            res["Tk.HighlightText"] = Frozen(P.Text);
         }
 
         private static SolidColorBrush Frozen(Color c)
@@ -330,16 +377,109 @@ namespace wxd.files.winforms
         /// <summary>颜色是否偏暗，用来决定压在其上的文字该用白还是用墨。</summary>
         public static bool IsDark(Color c) => (c.R * 299 + c.G * 587 + c.B * 114) / 1000 < 145;
 
+        private static double ChannelLum(byte v)
+        {
+            double s = v / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+
+        private static double Luminance(Color c)
+            => 0.2126 * ChannelLum(c.R) + 0.7152 * ChannelLum(c.G) + 0.0722 * ChannelLum(c.B);
+
+        /// <summary>WCAG 2.x 相对亮度对比度，返回值 1~21。</summary>
+        internal static double ContrastRatio(Color a, Color b)
+        {
+            double la = Luminance(a), lb = Luminance(b);
+            return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+        }
+
+        /// <summary>把前景色沿黑/白方向按需微调，保证压在 bg 上达到 min 对比度；已达标则原样返回。</summary>
+        internal static Color EnsureContrast(Color fg, Color bg, double min = 4.6)
+        {
+            if (ContrastRatio(fg, bg) >= min) return fg;
+            // 沿远离底色的一侧走（浅字向右、深字向左），避免穿过底色先变糊再变清
+            Color target = Luminance(fg) >= Luminance(bg) ? Colors.White : Colors.Black;
+            if (ContrastRatio(target, bg) < min)
+                target = target == Colors.White ? Colors.Black : Colors.White;
+            for (int i = 1; i <= 100; i++)
+            {
+                var c = Mix(fg, target, i / 100.0);
+                if (ContrastRatio(c, bg) >= min) return c;
+            }
+            return target;
+        }
+
+        internal static Color EnsureContrast(Color fg, Color[] bgs, double min = 4.6)
+        {
+            for (int pass = 0; pass < 3; pass++)
+                foreach (var bg in bgs) fg = EnsureContrast(fg, bg, min);
+            return fg;
+        }
+
+        /// <summary>在任意底色上挑一个对比度更高的文字色（白或黑，二者中至少一个 ≥4.5:1）。</summary>
+        internal static Color BestTextOn(Color bg, double min = 4.6)
+        {
+            double w = ContrastRatio(Colors.White, bg);
+            double b = ContrastRatio(Colors.Black, bg);
+            return w >= b ? Colors.White : Colors.Black;
+        }
+
+        /// <summary>把语义色（VCS 状态、命中红字等）微调到在所有常规界面底色上都可读。</summary>
+        internal static Color ReadableOnSurfaces(Color c, double min = 4.6)
+            => EnsureContrast(c, new[] { P.Window, P.Chrome, P.Surface, P.Header, P.Hover, P.Zebra, P.RowHead, P.Divider }, min);
+
+        /// <summary>表格单元格文字/命中红字等按需微调，保证在普通底、斑马、悬停、选中及改色格上都能读。</summary>
+        internal static Color ReadableOnCellBgs(Color c, double min = 4.6)
+            => EnsureContrast(c, new[]
+            {
+                P.Surface, P.Zebra, P.Hover, P.Selection,
+                CellTint(Color.FromRgb(255, 253, 210)), CellTint(Color.FromRgb(255, 180, 180))
+            }, min);
+
         /// <summary>
         /// 语义单元格底色（改过的浅红、重复的浅黄等）：
-        /// 浅色模式直接用淡彩；深色模式把它压向表面色，否则浅底配浅字会读不出来。
+        /// 向表面色靠拢，直到压在其上的正文/选中文字都达到 AA 4.6:1（浅色提亮、深色压暗）。
         /// </summary>
-        public static Color CellTint(Color pastel) => Dark ? Mix(pastel, P.Surface, 0.66) : pastel;
+        public static Color CellTint(Color pastel)
+        {
+            for (int i = 0; i <= 20; i++)
+            {
+                var c = i == 0 ? pastel : Mix(pastel, P.Surface, i * 0.05);
+                if (ContrastRatio(P.Text, c) >= 4.6 && ContrastRatio(P.SelectionText, c) >= 4.6)
+                    return c;
+            }
+            return P.Surface;
+        }
 
         /// <summary>语义前景色（错误红/警告橙/成功绿）：深色模式提亮，保持和底色的对比。</summary>
         public static Color Signal(Color c) => Dark ? Mix(c, Colors.White, 0.45) : c;
 
         private static UiTheme Build(UiSkin skin, bool dark)
+        {
+            var t = BuildPalette(skin, dark);
+            Normalize(t);
+            return t;
+        }
+
+        /// <summary>所有皮肤统一过一遍：正文/次要文字/链接/强调/语义色/选中文字在对应底色上达到 AA 4.6:1。</summary>
+        private static void Normalize(UiTheme t)
+        {
+            var surfaces = new[] { t.Window, t.Chrome, t.Surface, t.Header, t.Hover, t.Zebra, t.RowHead, t.Divider };
+            t.Text = EnsureContrast(t.Text, surfaces);
+            t.Muted = EnsureContrast(t.Muted, surfaces);
+            t.Link = EnsureContrast(t.Link, surfaces);
+            t.Mark = EnsureContrast(t.Mark, surfaces);
+            // 填充色（按钮/选中页签底）配白字；前景文字版单独校准，保留原本主题观感
+            var rawAccent = t.Accent;
+            t.Accent = EnsureContrast(rawAccent, Colors.White);
+            t.AccentText = Colors.White;
+            t.AccentFg = EnsureContrast(rawAccent, surfaces);
+            var rawDanger = t.Danger;
+            t.Danger = EnsureContrast(rawDanger, Colors.White);
+            t.DangerFg = EnsureContrast(rawDanger, surfaces);
+        }
+
+        private static UiTheme BuildPalette(UiSkin skin, bool dark)
         {
             if (skin == UiSkin.Dense)
             {
@@ -492,6 +632,32 @@ namespace wxd.files.winforms
                         AccentText = Colors.White, Selection = C("D5EEE4"), Hover = C("E0F1EA"), Zebra = C("F4FAF7"),
                         GridLine = C("DEEFE8"), RowHead = C("EDF7F3"), Link = C("1F7A5E"), Mark = C("E08A3C"),
                         Danger = C("C44536"),
+                        RowHeight = 24, ButtonHeight = 26, Radius = 4, CellPadX = 6, FontSizePx = 12,
+                    };
+            }
+
+            // 纯色：浅色模式纯白底，深色模式纯黑底；所有面板/表头/斑马同底色，只靠边框和网格线分层
+            if (skin == UiSkin.Solid)
+            {
+                return dark
+                    ? new UiTheme
+                    {
+                        Window = Colors.Black, Chrome = Colors.Black, Surface = Colors.Black,
+                        Border = C("2E2E2E"), Divider = C("222222"), Header = Colors.Black,
+                        Text = Colors.White, Muted = C("9A9A9A"), Accent = C("3B8BE8"),
+                        AccentText = Colors.White, Selection = C("1F3B5C"), Hover = C("1A1A1A"), Zebra = Colors.Black,
+                        GridLine = C("2A2A2A"), RowHead = Colors.Black, Link = C("7CB8FF"), Mark = C("E0A060"),
+                        Danger = C("FF6B6B"),
+                        RowHeight = 24, ButtonHeight = 26, Radius = 4, CellPadX = 6, FontSizePx = 12,
+                    }
+                    : new UiTheme
+                    {
+                        Window = Colors.White, Chrome = Colors.White, Surface = Colors.White,
+                        Border = C("D4D4D4"), Divider = C("E5E5E5"), Header = Colors.White,
+                        Text = Colors.Black, Muted = C("666666"), Accent = C("0067C0"),
+                        AccentText = Colors.White, Selection = C("CCE4F7"), Hover = C("F0F0F0"), Zebra = Colors.White,
+                        GridLine = C("E0E0E0"), RowHead = Colors.White, Link = C("0067C0"), Mark = C("B45309"),
+                        Danger = C("B91C1C"),
                         RowHeight = 24, ButtonHeight = 26, Radius = 4, CellPadX = 6, FontSizePx = 12,
                     };
             }

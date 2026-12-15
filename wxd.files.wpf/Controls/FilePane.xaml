@@ -218,9 +218,6 @@
                             <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
                             <Setter Property="ToolTip" Value="{Binding FullPath}" />
                             <Style.Triggers>
-                                <Trigger Property="ItemsControl.AlternationIndex" Value="1">
-                                    <Setter Property="Background" Value="{DynamicResource Tk.DataZebra}" />
-                                </Trigger>
                                 <Trigger Property="IsMouseOver" Value="True">
                                     <Setter Property="Background" Value="{DynamicResource Tk.Hover}" />
                                 </Trigger>
@@ -273,7 +270,7 @@
                          MinHeight="22" KeyDown="OnRenameKeyDown" LostFocus="OnRenameLostFocus" />
 
                 <!-- 加载遮罩：M2.12 -->
-                <Border x:Name="loadingMask" Visibility="Collapsed" Background="#66000000">
+                <Border x:Name="loadingMask" Visibility="Collapsed" Background="#B3000000">
                     <TextBlock x:Name="txtLoading" Text="正在加载..." Foreground="White" FontSize="16"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Border>

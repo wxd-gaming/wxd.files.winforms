@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Encodings.Web;
+using System.Windows.Media;
 
 namespace wxd.files.wpf
 {
@@ -680,7 +681,7 @@ namespace wxd.files.wpf
             var sb = new StringBuilder();
             sb.AppendLine($@"{{\rtf1\ansi\ansicpg{Encoding.Default.CodePage}\deff0");
             sb.AppendLine($@"{{\fonttbl{{\f0\fnil\fcharset{Encoding.Default.CodePage} Consolas;}}}}");
-            sb.AppendLine(@"{\colortbl ;\red0\green122\blue204;\red22\green138\blue8;\red156\green39\blue176;\red117\green117\blue117;\red216\green67\blue21;\red0\green121\blue203;\red30\green30\blue30;}");
+            sb.AppendLine(BuildRtfColorTable());
             sb.Append(@"\f0\fs20 ");
 
             int lineIdx = 0;
@@ -746,6 +747,27 @@ namespace wxd.files.wpf
             }
             sb.AppendLine("}");
             return sb.ToString();
+        }
+
+        /// <summary>按当前主题动态生成 RTF 色表：每个语法色都按 RichTextBox 底色(Surface)做 AA 对比校正，深色模式不会黑字压黑底。</summary>
+        private static string BuildRtfColorTable()
+        {
+            var p = Theme.P;
+            var c1 = Theme.EnsureContrast(Color.FromRgb(0, 122, 204), p.Surface);   // JSON 块
+            var c2 = Theme.EnsureContrast(Color.FromRgb(22, 138, 8), p.Surface);     // 字符串
+            var c3 = Theme.EnsureContrast(Color.FromRgb(156, 39, 176), p.Surface);   // 数字
+            var c4 = p.Muted;                                                        // 布尔/null
+            var c5 = Theme.EnsureContrast(Color.FromRgb(216, 67, 21), p.Surface);    // 键
+            var c6 = Theme.EnsureContrast(Color.FromRgb(0, 121, 203), p.Surface);    // 值
+            var c7 = p.Text;                                                         // 普通文本/分隔符
+            return @"{\colortbl ;" +
+                $"\\red{c1.R}\\green{c1.G}\\blue{c1.B};" +
+                $"\\red{c2.R}\\green{c2.G}\\blue{c2.B};" +
+                $"\\red{c3.R}\\green{c3.G}\\blue{c3.B};" +
+                $"\\red{c4.R}\\green{c4.G}\\blue{c4.B};" +
+                $"\\red{c5.R}\\green{c5.G}\\blue{c5.B};" +
+                $"\\red{c6.R}\\green{c6.G}\\blue{c6.B};" +
+                $"\\red{c7.R}\\green{c7.G}\\blue{c7.B};}}}}";
         }
 
         /// <summary>RTF 转义（WPF 的 RichTextBox 用 Unicode 转义显示非 ASCII 字符，避免中文乱码）</summary>

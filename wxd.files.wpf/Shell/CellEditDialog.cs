@@ -108,7 +108,7 @@ namespace wxd.files.wpf
             var btns = new StackPanel { Orientation = Orientation.Horizontal };
             _lblSaveTime.VerticalAlignment = VerticalAlignment.Center;
             _lblSaveTime.Margin = new Thickness(0, 0, 8, 0);
-            _lblSaveTime.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Success");
+            _lblSaveTime.SetResourceReference(TextBlock.ForegroundProperty, "Tk.SuccessFg");
             var btnSave = new Button { Content = "保存", Style = (Style)FindResource("TkButton"), MinWidth = 76, IsEnabled = !readOnly };
             btnSave.Click += (_, _) =>
             {
@@ -133,7 +133,7 @@ namespace wxd.files.wpf
 
             _lblReadOnly.Text = readOnly ? readOnlyMessage : "";
             _lblReadOnly.VerticalAlignment = VerticalAlignment.Center;
-            _lblReadOnly.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Danger");
+            _lblReadOnly.SetResourceReference(TextBlock.ForegroundProperty, "Tk.DangerFg");
             bar.Children.Add(btns);
             bar.Children.Add(_lblReadOnly);
             bottom.Child = bar;

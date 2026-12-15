@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Data;
 using System.IO;
@@ -435,10 +435,12 @@ namespace wxd.files.wpf
         private void ApplyTheme()
         {
             _brushCache.Clear();
-            _leftHeaderBorder.Background = Brush(Theme.CellTint(Color.FromRgb(255, 245, 245)));
-            _txtLeftHeader.Foreground = Brush(Theme.Signal(Color.FromRgb(200, 50, 50)));
-            _rightHeaderBorder.Background = Brush(Theme.CellTint(Color.FromRgb(245, 255, 245)));
-            _txtRightHeader.Foreground = Brush(Theme.Signal(Color.FromRgb(50, 160, 50)));
+            var leftBg = Theme.CellTint(Color.FromRgb(255, 245, 245));
+            var rightBg = Theme.CellTint(Color.FromRgb(245, 255, 245));
+            _leftHeaderBorder.Background = Brush(leftBg);
+            _txtLeftHeader.Foreground = Brush(Theme.EnsureContrast(Theme.Signal(Color.FromRgb(200, 50, 50)), leftBg));
+            _rightHeaderBorder.Background = Brush(rightBg);
+            _txtRightHeader.Foreground = Brush(Theme.EnsureContrast(Theme.Signal(Color.FromRgb(50, 160, 50)), rightBg));
             ResetInfoStyle();
             StyleHistoryGrid();
             _leftView?.RefreshDiffColors();
@@ -516,7 +518,7 @@ namespace wxd.files.wpf
                     FontFamily = Theme.Head,
                     FontSize = Theme.TitleSize,
                     FontWeight = FontWeights.Bold,
-                    Foreground = new SolidColorBrush(p.Accent)
+                    Foreground = new SolidColorBrush(p.AccentFg)
                 };
                 var titleBox = new Border { Width = 300, Height = 28, Child = titleText };
                 Canvas.SetLeft(titleBox, 20);
@@ -583,7 +585,7 @@ namespace wxd.files.wpf
         // ==================== 错误提示 ====================
         private void ShowError(string message)
         {
-            _lblInfo.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Danger");
+            _lblInfo.SetResourceReference(TextBlock.ForegroundProperty, "Tk.DangerFg");
             _lblInfo.Text = message;
             Dispatcher.BeginInvoke(new Action(() =>
             {

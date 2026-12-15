@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
@@ -151,8 +151,7 @@ namespace wxd.files.wpf
             {
                 var seg = SegmentBounds(i, body);
                 Brush? fill = null;
-                if (i == _downIndex) fill = BrushOf(Theme.Mix(p.Selection, p.Text, 0.10));
-                else if (i == _activeIndex) fill = BrushOf(p.Selection);
+                if (i == _downIndex || i == _activeIndex) fill = BrushOf(p.Selection);
                 else if (i == _hoverIndex) fill = BrushOf(p.Hover);
                 if (fill != null) dc.DrawRectangle(fill, null, seg);
                 if (i > 0)
@@ -164,7 +163,7 @@ namespace wxd.files.wpf
             for (int i = 0; i < _items.Length; i++)
             {
                 var seg = SegmentBounds(i, body);
-                var fore = i == _activeIndex ? p.SelectionText : i == _hoverIndex ? p.Text : p.Muted;
+                var fore = (i == _activeIndex || i == _downIndex) ? p.SelectionText : i == _hoverIndex ? p.Text : p.Muted;
                 var ft = new FormattedText(_items[i] ?? "", CultureInfo.CurrentCulture,
                     FlowDirection.LeftToRight, typeface, Theme.BodySize, BrushOf(fore), 1.0);
                 dc.DrawText(ft, new Point(seg.Left + Math.Max(0, (seg.Width - ft.WidthIncludingTrailingWhitespace) / 2),

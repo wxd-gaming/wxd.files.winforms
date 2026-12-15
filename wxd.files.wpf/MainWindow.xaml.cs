@@ -173,7 +173,7 @@ namespace wxd.files.wpf
             menu.Items.Add(new Separator());
             menu.Items.Add(ActionItem("界面设置…", () => OnOpenSettings(this, new RoutedEventArgs())));
             menu.Items.Add(new Separator());
-            for (int i = 0; i <= 7; i++)
+            for (int i = 0; i <= 8; i++)
             {
                 int skin = i;
                 menu.Items.Add(CheckItem(SkinName((UiSkin)i), Theme.Skin == (UiSkin)i,
@@ -191,7 +191,8 @@ namespace wxd.files.wpf
             UiSkin.Gruvbox => "复古暖棕",
             UiSkin.Dracula => "德古拉紫",
             UiSkin.Mint => "薄荷绿",
-            _ => "淑女粉"
+            UiSkin.Rose => "淑女粉",
+            _ => "纯色"
         };
 
         private static MenuItem CheckItem(string text, bool isChecked, Action run)
@@ -343,7 +344,7 @@ namespace wxd.files.wpf
         {
             var fillBrush = new SolidColorBrush(fill);
             fillBrush.Freeze();
-            var foreBrush = new SolidColorBrush(Theme.IsDark(fill) ? Colors.White : Theme.P.Text);
+            var foreBrush = new SolidColorBrush(Theme.BestTextOn(fill));
             foreBrush.Freeze();
             var typeface = new Typeface(Theme.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
             var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,

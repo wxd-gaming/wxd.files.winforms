@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -21,6 +21,8 @@ namespace wxd.files.winforms.RegressionTests
             Run("关联提示 无配置回落到列名行号", Test_LinkTipFallback);
             Run("关联提示 格式模式按切割成表", Test_LinkTipFormatOnly);
             Run("关联提示 未找到置顶并标注", Test_LinkTipWarning);
+            Run("关联提示 掉落表→道具表 分段关联显示名称", Test_LinkTipDropItemAcceptance);
+            Run("关联提示 掉落表→道具表 缺失道具标注未找到", Test_LinkTipDropItemMissing);
         }
 
         // ==================== 夹具 ====================
@@ -203,6 +205,105 @@ namespace wxd.files.winforms.RegressionTests
 
                 var good = ColumnLinkTips.Build(cache, links, "cfg_drop.csv", "cfg_drop.csv", 1, "1001|9999", "掉落", 2);
                 Assert(good != null && !good.Lines.Any(l => l.IsWarning), "命中的段不该有警告");
+            }
+            finally { DeleteTempDir(root); }
+        }
+        // ==================== 掉落表 → 道具表 Tips 验收 ====================
+
+        /// <summary>模拟真实配置表夹具：掉落表 drop_item 用 | 分段引用道具表 id，道具表带表头/类型/中文名三行。</summary>
+        private static string MakeDropItemFixture(out string sourcePath)
+        {
+            var root = NewTempDir();
+            File.WriteAllText(Path.Combine(root, "cfg_item.csv"),
+                "id,name,type,quality\n" +
+                "int,string,int,int\n" +
+                "道具ID,道具名称,道具类型,品质\n" +
+                "10001,初级生命药水,1,1\n" +
+                "10019,玄铁重剑,4,4\n" +
+                "10023,节日福袋,6,4\n" +
+                "10016,绑定钻石,3,5\n");
+            sourcePath = Path.Combine(root, "cfg_drop.csv");
+            File.WriteAllText(sourcePath,
+                "id,drop_item,drop_count\n" +
+                "int,list,list\n" +
+                "掉落ID,掉落物品,掉落数量\n" +
+                "30009,10019|10023|10016,1|1|50\n" +
+                "30099,10019|99999,1|1\n");
+            return root;
+        }
+
+        private static ColumnLinkConfig DropToItemTableLink()
+        {
+            var cfg = new ColumnLinkConfig
+            {
+                SourceFile = "cfg_drop.csv",
+                SourceColumnIndex = 1,
+                ValueExtractionEnabled = true,
+                ExtractSteps = new List<ExtractStep> { new() { Delimiter = "|", PartIndex = -1 } },
+                DisplayColumnHeaders = "掉落物品|数量|权重"
+            };
+            for (int i = 0; i < 3; i++)
+            {
+                cfg.FieldLinks.Add(new FieldLinkConfig
+                {
+                    FieldIndex = i,
+                    TargetFile = "cfg_item.csv",
+                    TargetColumnIndex = 0,
+                    TargetColumnName = "道具ID",
+                    TargetDisplayColumnIndex = 1,
+                    TargetDisplayColumnName = "道具名称"
+                });
+            }
+            return cfg;
+        }
+
+        private static void Test_LinkTipDropItemAcceptance()
+        {
+            var root = MakeDropItemFixture(out var source);
+            try
+            {
+                var cfg = DropToItemTableLink();
+                var cache = BuildCache(root, source, cfg);
+                var remarks = new Dictionary<string, string> { ["cfg_item.csv"] = "道具表" };
+                var tip = ColumnLinkTips.Build(cache, new List<ColumnLinkConfig> { cfg },
+                    "cfg_drop.csv", "cfg_drop.csv", 1, "10019|10023|10016", "掉落物品", 12, remarks);
+
+                Assert(tip != null, "掉落物品应生成关联提示");
+                Assert(tip!.Title!.Contains("关联: 道具表 (cfg_item.csv)[道具ID]"), "标题带道具表与道具ID: " + tip.Title);
+                Assert(tip.Title.Contains("来自: 掉落物品 — 第12行"), "副标题带来源列与行号: " + tip.Title);
+                Assert(tip.Headers != null && tip.Headers.Count == 3, "三列表头应保留");
+                AssertEq("掉落物品", tip.Headers![0], "表头第1列");
+                AssertEq("数量", tip.Headers[1], "表头第2列");
+                AssertEq("权重", tip.Headers[2], "表头第3列");
+
+                AssertEq(1, tip.Lines.Count, "单行掉落配置扩成一行三列");
+                var cells = tip.Lines[0].Cells;
+                AssertEq(3, cells.Count, "按 | 拆成三列");
+                AssertEq("10019(玄铁重剑)", cells[0], "第1件道具显示中文名");
+                AssertEq("10023(节日福袋)", cells[1], "第2件道具显示中文名");
+                AssertEq("10016(绑定钻石)", cells[2], "第3件道具显示中文名");
+                Assert(!tip.Lines[0].IsWarning, "全部命中不应有警告");
+            }
+            finally { DeleteTempDir(root); }
+        }
+
+        private static void Test_LinkTipDropItemMissing()
+        {
+            var root = MakeDropItemFixture(out var source);
+            try
+            {
+                var cfg = DropToItemTableLink();
+                var cache = BuildCache(root, source, cfg);
+                var remarks = new Dictionary<string, string> { ["cfg_item.csv"] = "道具表" };
+                var tip = ColumnLinkTips.Build(cache, new List<ColumnLinkConfig> { cfg },
+                    "cfg_drop.csv", "cfg_drop.csv", 1, "10019|99999", "掉落物品", 12, remarks);
+
+                Assert(tip != null, "含缺失道具也应生成提示");
+                AssertEq(3, tip!.Lines[0].Cells.Count, "按三列表头补齐列数");
+                AssertEq("10019(玄铁重剑)", tip.Lines[0].Cells[0], "命中道具显示中文名");
+                AssertEq("99999(未找到)", tip.Lines[0].Cells[1], "缺失道具标注未找到");
+                AssertEq("", tip.Lines[0].Cells[2], "缺少的第3列留空");
+                Assert(tip.Lines[0].IsWarning, "含未找到道具应标警告");
             }
             finally { DeleteTempDir(root); }
         }
