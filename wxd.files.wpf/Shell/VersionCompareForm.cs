@@ -1516,7 +1516,10 @@ namespace wxd.files.wpf
             int originalRow = rowMap[rowIndex];
             if (!diffRows.Contains(originalRow)) return null;
 
-            long cellKey = EncodeDiffCell(originalRow, col);
+            // 投影后的表格只含可见列，列号要经原始列映射还原，否则隐藏列会让差异格错位
+            var colMap = isLeft ? _leftColToOriginalIndex : _rightColToOriginalIndex;
+            int originalCol = col >= 0 && col < colMap.Count ? colMap[col] : col;
+            long cellKey = EncodeDiffCell(originalRow, originalCol);
             bool isDiffCell = diffCells.Contains(cellKey);
             if (isDiffCell)
                 return selected ? Brush(Theme.CellTint(Color.FromRgb(255, 170, 170))) : Brush(Theme.CellTint(Color.FromRgb(255, 200, 200)));
