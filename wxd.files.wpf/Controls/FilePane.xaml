@@ -1,15 +1,104 @@
-<UserControl x:Class="wxd.files.wpf.FilePane"
+﻿<UserControl x:Class="wxd.files.wpf.FilePane"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              FontFamily="{DynamicResource Tk.Font}"
              FontSize="{DynamicResource Tk.FontSize}"
              Foreground="{DynamicResource Tk.Text}">
-    <Border Style="{StaticResource TkCard}">
+    <UserControl.Resources>
+        <!-- 文件名文字：默认跟 VCS/关联状态色，选中行统一改 SelectionText（对齐 WinForms 选中行前景） -->
+        <Style x:Key="FileNameText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{Binding NameBrush}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListViewItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Details 名称单元格：shell 小图标 + 名称（对齐 WinForms SmallImageList + 文本） -->
+        <DataTemplate x:Key="DetailsNameCell">
+            <StackPanel Orientation="Horizontal">
+                <Image Source="{Binding Icon}" Width="16" Height="16" Margin="0,0,6,0"
+                       VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality" />
+                <TextBlock Text="{Binding Name}" MaxWidth="360" VerticalAlignment="Center"
+                           Style="{StaticResource FileNameText}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- 列表模式：竖排多列，紧凑单行 -->
+        <DataTemplate x:Key="ListCell">
+            <StackPanel Orientation="Horizontal" Width="190" Margin="2,1">
+                <Image Source="{Binding Icon}" Width="16" Height="16" Margin="0,0,5,0" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" MaxWidth="165"
+                           Style="{StaticResource FileNameText}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- 小图标：图标 + 名称一行，横向换行 -->
+        <DataTemplate x:Key="SmallIconCell">
+            <StackPanel Orientation="Horizontal" Width="190" Margin="2,1">
+                <Image Source="{Binding Icon}" Width="16" Height="16" Margin="0,0,5,0" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" MaxWidth="165"
+                           Style="{StaticResource FileNameText}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- 大图标：48 图标在上、名称在下，居中 -->
+        <DataTemplate x:Key="LargeIconCell">
+            <StackPanel Width="96" Margin="4,6" HorizontalAlignment="Center">
+                <Image Source="{Binding Big}" Width="48" Height="48" HorizontalAlignment="Center"
+                       RenderOptions.BitmapScalingMode="HighQuality" />
+                <TextBlock Text="{Binding Name}" Margin="0,4,0,0" TextAlignment="Center" TextWrapping="Wrap"
+                           MaxHeight="34" TextTrimming="CharacterEllipsis" Style="{StaticResource FileNameText}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- 平铺：48 图标在左、名称在右 -->
+        <DataTemplate x:Key="TileCell">
+            <StackPanel Orientation="Horizontal" Width="170" Margin="4,2">
+                <Image Source="{Binding Big}" Width="48" Height="48" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" MaxWidth="110" TextWrapping="Wrap"
+                           Style="{StaticResource FileNameText}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </DataTemplate>
+
+        <ItemsPanelTemplate x:Key="WrapVertical">
+            <WrapPanel Orientation="Vertical" />
+        </ItemsPanelTemplate>
+        <ItemsPanelTemplate x:Key="WrapHorizontal">
+            <WrapPanel Orientation="Horizontal" />
+        </ItemsPanelTemplate>
+        <!-- Details 用：显式垂直虚拟化面板（切回详细视图时不能把 ItemsPanel 置 null，否则行不渲染） -->
+        <ItemsPanelTemplate x:Key="VirtualStack">
+            <VirtualizingStackPanel />
+        </ItemsPanelTemplate>
+
+        <!-- 图标/列表模式的容器样式：不锁行高、居中、保留选中/悬停 -->
+        <Style x:Key="TkIconItem" TargetType="ListViewItem">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="Padding" Value="1" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource Tk.Hover}" />
+                </Trigger>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource Tk.Selection}" />
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+
+    <!-- WPF 多层半透明会相乘叠加（卡片+列表各 0.88 → 只剩 2% 壁纸），
+         所以卡片只画描边/圆角，背景交给各子区域各自一层 veil（导航/面包屑/列表/底栏/页签条） -->
+    <Border x:Name="card" Style="{StaticResource TkCard}" Background="Transparent">
         <DockPanel>
-            <!-- 页签条：目录名 + 关闭 + 新增，对应 WinForms 的 TabbedFileBrowserPanel -->
-            <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
+            <!-- 页签条：目录名 + 关闭 + 新增，对应 WinForms 的 TabbedFileBrowserPanel（Divider 底，28 高） -->
+            <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Divider}"
                     BorderBrush="{DynamicResource Tk.Border}" BorderThickness="0,0,0,1">
-                <Grid Height="26">
+                <Grid Height="27">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -24,14 +113,11 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Button Click="OnTabClick" Tag="{Binding Index}"
+                                    <Button Click="OnTabClick" Tag="{Binding Index}" ToolTip="{Binding Directory}"
                                             Style="{StaticResource TkTabButton}">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
-                                            <Button Content="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="9"
-                                                    Margin="7,0,0,0" Padding="0" MinWidth="0" MinHeight="0"
-                                                    Background="Transparent" BorderThickness="0" Cursor="Hand"
-                                                    Foreground="{DynamicResource Tk.Muted}"
+                                            <Button Content="&#x2715;" Style="{StaticResource TkTabCloseButton}"
                                                     Click="OnTabClose" Tag="{Binding Index}"
                                                     Visibility="{Binding Closable}" />
                                         </StackPanel>
@@ -40,15 +126,14 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
-                    <Button Grid.Column="1" Content="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="11"
-                            Margin="4,3,6,3" Padding="6,1" MinWidth="0" MinHeight="0" Cursor="Hand"
-                            Background="Transparent" BorderThickness="0"
-                            Foreground="{DynamicResource Tk.Muted}" Click="OnTabAdd" ToolTip="新建页签" />
+                    <Button Grid.Column="1" x:Name="btnTabAdd" Content="&#xE710;"
+                            Style="{StaticResource TkTabAddButton}" Margin="0,0,4,0"
+                            Click="OnTabAdd" ToolTip="新建页签" />
                 </Grid>
             </Border>
 
             <!-- 导航行：后退 / 前进 / 地址下拉 / 上级 -->
-            <Border DockPanel.Dock="Top" Padding="8,6">
+            <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}" Padding="8,6">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -56,21 +141,23 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Button Grid.Column="0" Content="&#xE72B;" FontFamily="Segoe MDL2 Assets"
-                            Style="{StaticResource TkIconButton}" Margin="0,0,4,0" Click="OnBack" ToolTip="后退" />
-                    <Button Grid.Column="1" Content="&#xE72A;" FontFamily="Segoe MDL2 Assets"
-                            Style="{StaticResource TkIconButton}" Margin="0,0,4,0" Click="OnForward" ToolTip="前进" />
+                    <Button Grid.Column="0" Content="&#x2190;" MinWidth="52"
+                            Style="{StaticResource TkGhostButton}" Margin="0,0,4,0" Click="OnBack" ToolTip="后退" />
+                    <Button Grid.Column="1" Content="&#x2192;" MinWidth="52"
+                            Style="{StaticResource TkGhostButton}" Margin="0,0,4,0" Click="OnForward" ToolTip="前进" />
                     <ComboBox Grid.Column="2" x:Name="cmbPath" Style="{StaticResource TkCombo}"
-                              IsEditable="True" KeyDown="OnPathKeyDown" Margin="0,0,6,0" />
+                              IsEditable="True" IsTextSearchEnabled="False" StaysOpenOnEdit="True"
+                              PreviewKeyDown="OnPathKeyDown" DropDownOpened="OnPathDropDownOpened"
+                              SelectionChanged="OnPathSelected" Margin="0,0,6,0" />
                     <Button Grid.Column="3" Content="上级" Style="{StaticResource TkGhostButton}" Click="OnUp" />
                 </Grid>
             </Border>
 
             <!-- 面包屑 -->
-            <Border DockPanel.Dock="Top" Padding="8,0,8,6">
+            <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}" Padding="8,0,8,6">
                 <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="路径" Style="{StaticResource TkMutedText}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                    <ItemsControl x:Name="crumbs">
+                    <TextBlock Text="路径" Style="{StaticResource TkMutedText}" VerticalAlignment="Center" Margin="2,0,8,0" />
+                    <ItemsControl x:Name="crumbs" VerticalAlignment="Center">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <StackPanel Orientation="Horizontal" />
@@ -80,9 +167,9 @@
                             <DataTemplate>
                                 <StackPanel Orientation="Horizontal">
                                     <Button Content="{Binding Name}" Tag="{Binding Path}" Click="OnCrumbClick"
-                                            Style="{StaticResource TkCrumbButton}" />
+                                            ToolTip="{Binding Path}" Style="{StaticResource TkCrumbButton}" />
                                     <TextBlock Text="›" Margin="4,0" VerticalAlignment="Center"
-                                               Foreground="{DynamicResource Tk.Muted}" />
+                                               Style="{StaticResource TkMutedText}" />
                                 </StackPanel>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -105,75 +192,92 @@
                         <TextBlock x:Name="txtFiles" Style="{StaticResource TkMutedText}" Text="文件: 0" />
                     </StackPanel>
                     <TextBox Grid.Column="1" x:Name="txtFilter" Style="{StaticResource TkInput}"
-                             ToolTip="关键词过滤，支持 ||、&amp;、* 通配" TextChanged="OnFilterChanged" />
+                             ToolTip="关键词过滤，支持 ||、&amp;&amp;、* 锚定" TextChanged="OnFilterChanged" />
                     <Button Grid.Column="2" Content="阅读器" Style="{StaticResource TkButton}"
                             Margin="8,0,0,0" Click="OnOpenReader" />
-                    <Button Grid.Column="3" Content="&#xE712;" FontFamily="Segoe MDL2 Assets"
-                            Style="{StaticResource TkIconButton}" Margin="6,0,0,0" Click="OnMore" />
+                    <Button Grid.Column="3" Content="&#x00B7;&#x00B7;&#x00B7;"
+                            Style="{StaticResource TkGhostButton}" Padding="6,2" MinWidth="34"
+                            Margin="6,0,0,0" Click="OnMore" />
                 </Grid>
             </Border>
 
-            <!-- 文件列表：列头与 WinForms 一致（名称 / 修改日期 / 大小） -->
-            <ListView x:Name="lst" BorderThickness="0" Background="{DynamicResource Tk.Surface}"
-                      Foreground="{DynamicResource Tk.Text}"
-                      ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                      MouseDoubleClick="OnItemActivate"
-                      VirtualizingStackPanel.IsVirtualizing="True"
-                      VirtualizingStackPanel.VirtualizationMode="Recycling">
-                <ListView.ItemContainerStyle>
-                    <Style TargetType="ListViewItem">
-                        <Setter Property="Height" Value="{DynamicResource Tk.RowHeight}" />
-                        <Setter Property="Padding" Value="6,0" />
-                        <Setter Property="Background" Value="Transparent" />
-                        <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
-                        <Style.Triggers>
-                            <Trigger Property="ItemsControl.AlternationIndex" Value="1">
-                                <Setter Property="Background" Value="{DynamicResource Tk.Zebra}" />
-                            </Trigger>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource Tk.Hover}" />
-                            </Trigger>
-                            <Trigger Property="IsSelected" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource Tk.Selection}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
-                            </Trigger>
-                        </Style.Triggers>
-                    </Style>
-                </ListView.ItemContainerStyle>
-                <ListView.View>
-                    <GridView>
-                        <GridView.ColumnHeaderContainerStyle>
-                            <Style TargetType="GridViewColumnHeader">
-                                <Setter Property="Background" Value="{DynamicResource Tk.Header}" />
-                                <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
-                                <Setter Property="BorderBrush" Value="{DynamicResource Tk.GridLine}" />
-                                <Setter Property="BorderThickness" Value="0,0,1,1" />
-                                <Setter Property="Padding" Value="8,4" />
-                                <Setter Property="HorizontalContentAlignment" Value="Left" />
-                                <Setter Property="FontFamily" Value="{DynamicResource Tk.FontHead}" />
-                            </Style>
-                        </GridView.ColumnHeaderContainerStyle>
-                        <GridViewColumn Width="420">
-                            <GridViewColumn.Header>
-                                <GridViewColumnHeader Content="名称 ▲" Click="OnSortName" />
-                            </GridViewColumn.Header>
-                            <GridViewColumn.CellTemplate>
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets"
-                                                   FontSize="12" Width="18" VerticalAlignment="Center"
-                                                   Foreground="{Binding GlyphBrush}" />
-                                        <TextBlock Text="{Binding Name}" Margin="6,0,0,0"
-                                                   Foreground="{Binding NameBrush}" TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
-                                </DataTemplate>
-                            </GridViewColumn.CellTemplate>
-                        </GridViewColumn>
-                        <GridViewColumn Width="150" DisplayMemberBinding="{Binding Modified}" Header="修改日期" />
-                        <GridViewColumn Width="90" DisplayMemberBinding="{Binding Size}" Header="大小" />
-                    </GridView>
-                </ListView.View>
-            </ListView>
+            <!-- 文件列表 + 加载遮罩 -->
+            <Grid>
+                <ListView x:Name="lst" BorderThickness="0" Background="{DynamicResource Tk.DataSurface}"
+                          Foreground="{DynamicResource Tk.Text}"
+                          FontSize="{DynamicResource Tk.FontSizeList}"
+                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                          MouseDoubleClick="OnItemActivate"
+                          VirtualizingStackPanel.IsVirtualizing="True"
+                          VirtualizingStackPanel.VirtualizationMode="Recycling">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="Height" Value="{DynamicResource Tk.RowHeight}" />
+                            <Setter Property="Padding" Value="6,0" />
+                            <Setter Property="Background" Value="Transparent" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+                            <Setter Property="ToolTip" Value="{Binding FullPath}" />
+                            <Style.Triggers>
+                                <Trigger Property="ItemsControl.AlternationIndex" Value="1">
+                                    <Setter Property="Background" Value="{DynamicResource Tk.DataZebra}" />
+                                </Trigger>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource Tk.Hover}" />
+                                </Trigger>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource Tk.Selection}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.View>
+                        <GridView x:Name="DetailsView">
+                            <GridView.ColumnHeaderContainerStyle>
+                                <Style TargetType="GridViewColumnHeader">
+                                    <Setter Property="Background" Value="{DynamicResource Tk.DataHeader}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource Tk.GridLine}" />
+                                    <Setter Property="BorderThickness" Value="0,0,1,1" />
+                                    <Setter Property="Padding" Value="8,4" />
+                                    <Setter Property="HorizontalContentAlignment" Value="Left" />
+                                </Style>
+                            </GridView.ColumnHeaderContainerStyle>
+                            <GridViewColumn x:Name="colName" Width="220" CellTemplate="{StaticResource DetailsNameCell}">
+                                <GridViewColumn.Header>
+                                    <GridViewColumnHeader x:Name="hdrName" Content="名称 ▲" Tag="Name" Click="OnColumnHeaderClick" />
+                                </GridViewColumn.Header>
+                            </GridViewColumn>
+                            <GridViewColumn x:Name="colDate" Width="130" DisplayMemberBinding="{Binding Modified}">
+                                <GridViewColumn.Header>
+                                    <GridViewColumnHeader x:Name="hdrDate" Content="修改日期" Tag="Date" Click="OnColumnHeaderClick" />
+                                </GridViewColumn.Header>
+                            </GridViewColumn>
+                            <GridViewColumn x:Name="colSize" Width="70">
+                                <GridViewColumn.Header>
+                                    <GridViewColumnHeader x:Name="hdrSize" Content="大小" Tag="Size" Click="OnColumnHeaderClick"
+                                                          HorizontalContentAlignment="Right" />
+                                </GridViewColumn.Header>
+                                <GridViewColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Size}" TextAlignment="Right" MinWidth="60" />
+                                    </DataTemplate>
+                                </GridViewColumn.CellTemplate>
+                            </GridViewColumn>
+                        </GridView>
+                    </ListView.View>
+                </ListView>
+
+                <!-- 重命名覆盖层（F2），定位到选中行 -->
+                <TextBox x:Name="txtRename" Visibility="Collapsed" Style="{StaticResource TkInput}"
+                         MinHeight="22" KeyDown="OnRenameKeyDown" LostFocus="OnRenameLostFocus" />
+
+                <!-- 加载遮罩：M2.12 -->
+                <Border x:Name="loadingMask" Visibility="Collapsed" Background="#66000000">
+                    <TextBlock x:Name="txtLoading" Text="正在加载..." Foreground="White" FontSize="16"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+            </Grid>
         </DockPanel>
     </Border>
 </UserControl>

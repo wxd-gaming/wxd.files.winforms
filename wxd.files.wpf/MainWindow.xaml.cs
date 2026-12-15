@@ -1,29 +1,43 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using wxd.files.winforms;
 
 namespace wxd.files.wpf
 {
     /// <summary>
     /// 主窗外壳：顶部工具条 + 多窗格区。
-    /// 窗格排布用 UniformGrid（横向/纵向/流式三种），对应 WinForms 里手工算 bounds 的
-    /// ApplyLayout——WPF 有布局系统，缩放窗口时窗格自己重排，不需要监听 Resize 重算。
+    /// 窗格排布用 PaneGrid 精确复刻 WinForms Form1 的 DoHorizontal/DoVertical/DoFlow
+    /// （整数除法、最后一格吃剩余、流式 gap=4、3/5/7 特例、固定网格表）。
+    /// 顶栏分段控件三段「窗格/布局/主题」，菜单项序与勾选规则同 WinForms。
     /// </summary>
     public partial class MainWindow : Window
     {
         private readonly List<FilePane> _panes = new();
-        private UniformGrid? _grid;
+        private readonly List<Button> _cmdActionButtons = new();
 
         public MainWindow()
         {
             InitializeComponent();
+            segSettings.Items = new[] { "窗格", "布局", "主题" };
+            segSettings.ActiveIndex = 0;
+            AppBackground.AttachWindow(this);
             Title = BuildTitle();
             Theme.Changed += OnThemeChanged;
-            Closed += (_, _) => SaveAllState();
+            Closed += (_, _) =>
+            {
+                SaveAllState();
+                // 设置/最近路径是防抖后台写，退出前同步落盘（口径同 WinForms Form1）
+                CsvSettings.FlushSettings();
+                CsvSettings.FlushRecentPaths();
+            };
             BuildPanes();
+            RebuildCmdActionButtons();
+            EqualizeActionWidths();
         }
 
         /// <summary>标题栏：基础名 + 程序集版本 + 低权限提示，和 WinForms 版一致。</summary>
@@ -42,49 +56,27 @@ namespace wxd.files.wpf
 
         private void OnThemeChanged()
         {
-            // 画刷走 DynamicResource 会自动跟随，这里只需要补标题栏明暗
             Theme.ApplyCaption(this);
+            EqualizeActionWidths();
+            RebuildCmdActionButtons();
         }
 
         private void BuildPanes()
         {
             int count = Math.Clamp(CsvSettings.PaneCount, 1, 10);
-            _grid = new UniformGrid { Rows = 0, Columns = 0 };
-            ApplyLayout(_grid, count, CsvSettings.LayoutIndex);
-            _grid.Margin = new Thickness(6);
+            host.LayoutIndex = CsvSettings.LayoutIndex;
             host.Children.Clear();
-            host.Children.Add(_grid);
-
             _panes.Clear();
+
             string fallback = CsvSettings.CsvReaderLastDirectory;
             if (string.IsNullOrEmpty(fallback) || !System.IO.Directory.Exists(fallback)) fallback = @"C:\";
 
             for (int i = 0; i < count; i++)
             {
                 var pane = new FilePane();
-                _grid.Children.Add(pane);
+                host.Children.Add(pane);
                 _panes.Add(pane);
                 pane.Restore(i, i == 0 ? fallback : @"C:\");
-            }
-        }
-
-        /// <summary>0=横向一排，1=纵向一列，2=流式（接近正方形的网格，5 个窗格即 3×2）。</summary>
-        private static void ApplyLayout(UniformGrid grid, int count, int layoutIndex)
-        {
-            switch (layoutIndex)
-            {
-                case 0:
-                    grid.Rows = 1;
-                    grid.Columns = count;
-                    break;
-                case 1:
-                    grid.Rows = count;
-                    grid.Columns = 1;
-                    break;
-                default:
-                    grid.Columns = (int)Math.Ceiling(Math.Sqrt(count));
-                    grid.Rows = (int)Math.Ceiling((double)count / grid.Columns);
-                    break;
             }
         }
 
@@ -94,92 +86,192 @@ namespace wxd.files.wpf
             AppStateStore.Save();
         }
 
-        // ============ 菜单 ============
+        /// <summary>五个动作按钮统一宽度 = max(文字宽 + 24, 84)，对应 WinForms FitWidth(text, 84)。</summary>
+        private void EqualizeActionWidths()
+        {
+            string[] texts = { "阅读器", "日志分析", "文本比对", "工具箱", "笔记" };
+            Button[] buttons = { btnReader, btnLogs, btnCompare, btnToolbox, btnNotes };
+            var typeface = new Typeface(Theme.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+            double max = 84;
+            foreach (var t in texts)
+            {
+                var ft = new FormattedText(t, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                    typeface, Theme.BodySize, Brushes.Black, 96);
+                double w = Math.Max(84, ft.Width + 24);
+                if (w > max) max = w;
+            }
+            // 对齐 WinForms LayoutTopBar：主操作按钮统一宽度、高度 RowH+4；顶栏高 BarHeight+6
+            double actionH = Theme.P.ButtonHeight + 4;
+            foreach (var b in buttons)
+            {
+                b.Width = max;
+                b.Height = actionH;
+            }
+            topBar.Height = Theme.P.ButtonHeight + 22;
+            segSettings.InvalidateMeasure();
+        }
 
-        private void OnViewMenu(object sender, RoutedEventArgs e) => ShowMenu(sender as Button,
-            ("显示隐藏文件夹", () =>
+        // ============ 分段控件 + 三个菜单 ============
+
+        private void OnSegmentClicked(int index)
+        {
+            segSettings.ActiveIndex = index;
+            var menu = index switch
+            {
+                0 => BuildPaneMenu(),
+                1 => BuildLayoutMenu(),
+                _ => BuildThemeMenu()
+            };
+            var rect = segSettings.SegmentRect(index);
+            menu.PlacementTarget = segSettings;
+            menu.Placement = PlacementMode.Bottom;
+            menu.HorizontalOffset = rect.Left;
+            menu.VerticalOffset = 2;
+            menu.IsOpen = true;
+        }
+
+        private static ContextMenu NewSegmentMenu()
+        {
+            // WinForms Form1.NewMenu：菜单字号用 Theme.List
+            return new ContextMenu { FontFamily = Theme.Ui, FontSize = Theme.ListSize };
+        }
+
+        private ContextMenu BuildPaneMenu()
+        {
+            var menu = NewSegmentMenu();
+            int current = Math.Clamp(CsvSettings.PaneCount, 1, 10);
+            for (int i = 1; i <= 10; i++)
+            {
+                int n = i;
+                menu.Items.Add(CheckItem($"{n} 个窗格", n == current, () => SetPaneCount(n)));
+            }
+            menu.Items.Add(new Separator());
+            menu.Items.Add(CheckItem("显示隐藏文件", CsvSettings.ShowHiddenFiles, () =>
             {
                 CsvSettings.ShowHiddenFiles = !CsvSettings.ShowHiddenFiles;
+                foreach (var p in _panes) p.Refresh();
                 Toast.ShowToast(CsvSettings.ShowHiddenFiles ? "已显示隐藏文件" : "已隐藏隐藏文件", ToastKind.Info, 1400);
-            }),
-            ("刷新各窗格", () => BuildPanes()),
-            ("保存状态", SaveAllState));
+            }));
+            return menu;
+        }
 
-        private void OnLayoutMenu(object sender, RoutedEventArgs e) => ShowMenu(sender as Button,
-            ("横向布局", () => SetLayout(0)),
-            ("纵向布局", () => SetLayout(1)),
-            ("纵横交错流式布局", () => SetLayout(2)),
-            ("增加窗格", () => ChangePanes(+1)),
-            ("减少窗格", () => ChangePanes(-1)));
-
-        private void OnThemeMenu(object sender, RoutedEventArgs e)
+        private ContextMenu BuildLayoutMenu()
         {
-            var items = new List<(string, Action)>
-            {
-                (Theme.Dark ? "切到浅色" : "切到深色", () => Theme.Set(Theme.Skin, !Theme.Dark)),
-            };
+            int current = CsvSettings.LayoutIndex;
+            var menu = NewSegmentMenu();
+            menu.Items.Add(CheckItem("横向布局", current == 0, () => SetLayout(0)));
+            menu.Items.Add(CheckItem("纵向布局", current == 1, () => SetLayout(1)));
+            menu.Items.Add(CheckItem("纵横交错流式布局", current == 2, () => SetLayout(2)));
+            return menu;
+        }
+
+        private ContextMenu BuildThemeMenu()
+        {
+            var menu = NewSegmentMenu();
+            menu.Items.Add(CheckItem("深色", Theme.Dark, () => Theme.Set(Theme.Skin, true)));
+            menu.Items.Add(CheckItem("浅色", !Theme.Dark, () => Theme.Set(Theme.Skin, false)));
+            menu.Items.Add(new Separator());
+            menu.Items.Add(ActionItem("界面设置…", () => OnOpenSettings(this, new RoutedEventArgs())));
+            menu.Items.Add(new Separator());
             for (int i = 0; i <= 7; i++)
             {
                 int skin = i;
-                items.Add((SkinName((UiSkin)i), () => Theme.Set((UiSkin)skin, Theme.Dark)));
+                menu.Items.Add(CheckItem(SkinName((UiSkin)i), Theme.Skin == (UiSkin)i,
+                    () => Theme.Set((UiSkin)skin, Theme.Dark)));
             }
-            items.Add(("字号 +", () => Theme.SetFontSize(Theme.UiFontSizePx + 1)));
-            items.Add(("字号 -", () => Theme.SetFontSize(Theme.UiFontSizePx - 1)));
-            ShowMenu(sender as Button, items.ToArray());
+            return menu;
         }
 
         private static string SkinName(UiSkin skin) => skin switch
         {
             UiSkin.Sky => "天蓝提质",
             UiSkin.Dense => "密集工具",
-            UiSkin.Nord => "北欧蓝灰 Nord",
-            UiSkin.Solarized => "暖沙护眼 Solarized",
-            UiSkin.Gruvbox => "复古暖棕 Gruvbox",
-            UiSkin.Dracula => "德古拉紫 Dracula",
+            UiSkin.Nord => "北欧蓝灰",
+            UiSkin.Solarized => "暖沙护眼",
+            UiSkin.Gruvbox => "复古暖棕",
+            UiSkin.Dracula => "德古拉紫",
             UiSkin.Mint => "薄荷绿",
             _ => "淑女粉"
         };
 
+        private static MenuItem CheckItem(string text, bool isChecked, Action run)
+        {
+            var mi = new MenuItem { Header = text, IsCheckable = true, IsChecked = isChecked };
+            mi.Click += (_, _) => run();
+            return mi;
+        }
+
+        private static MenuItem ActionItem(string text, Action run)
+        {
+            var mi = new MenuItem { Header = text };
+            mi.Click += (_, _) => run();
+            return mi;
+        }
+
         private void SetLayout(int index)
         {
             CsvSettings.LayoutIndex = index;
-            if (_grid != null) ApplyLayout(_grid, _panes.Count, index);
+            host.LayoutIndex = index;
         }
 
-        private void ChangePanes(int delta)
+        private void SetPaneCount(int count)
         {
-            int next = Math.Clamp(CsvSettings.PaneCount + delta, 1, 10);
-            if (next == CsvSettings.PaneCount) return;
+            count = Math.Clamp(count, 1, 10);
+            if (count == CsvSettings.PaneCount) return;
             SaveAllState();
-            CsvSettings.PaneCount = next;
+            CsvSettings.PaneCount = count;
             BuildPanes();
-        }
-
-        /// <summary>
-        /// 工具条按钮的下拉菜单。WinForms 版是 ContextMenuStrip 自绘，
-        /// WPF 用 ContextMenu + Popup.PlacementTarget 就够，主题色由样式层给。
-        /// </summary>
-        private void ShowMenu(Button? anchor, params (string text, Action run)[] items)
-        {
-            if (anchor == null) return;
-            var menu = new ContextMenu { PlacementTarget = anchor, Placement = PlacementMode.Bottom };
-            foreach (var (text, run) in items)
-            {
-                var mi = new MenuItem { Header = text };
-                var action = run;
-                mi.Click += (_, _) => action();
-                menu.Items.Add(mi);
-            }
-            menu.IsOpen = true;
         }
 
         // ============ 独立窗口入口（尚未移植，先明确反馈） ============
 
         private void OnOpenReader(object sender, RoutedEventArgs e)
-            => ReaderWindow.Show(this, null);
+        {
+            var lastDir = CsvSettings.CsvReaderLastDirectory;
+            var dlg = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = "选择包含CSV/Excel文件的目录",
+                Multiselect = false
+            };
+            if (!string.IsNullOrEmpty(lastDir) && System.IO.Directory.Exists(lastDir))
+                dlg.InitialDirectory = lastDir;
+            if (dlg.ShowDialog(this) != true) return;
+            var dir = dlg.FolderName;
+            if (string.IsNullOrEmpty(dir) || !System.IO.Directory.Exists(dir)) return;
+            CsvSettings.CsvReaderLastDirectory = dir;
+            try
+            {
+                ReaderWindow.Show(this, dir);
+            }
+            catch (Exception ex)
+            {
+                Toast.ShowToast("打开阅读器失败：" + ex.Message, ToastKind.Error, 5000);
+            }
+        }
 
         private void OnOpenLogs(object sender, RoutedEventArgs e)
-            => Toast.ShowToast("日志分析窗口（WPF 版）待接入", ToastKind.Info, 1600);
+        {
+            var lastDir = CsvSettings.LargeFileViewerLastDirectory;
+            var dlg = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = "选择包含文本文件的目录",
+                Multiselect = false
+            };
+            if (!string.IsNullOrEmpty(lastDir) && System.IO.Directory.Exists(lastDir))
+                dlg.InitialDirectory = lastDir;
+            if (dlg.ShowDialog(this) != true) return;
+            var dir = dlg.FolderName;
+            if (string.IsNullOrEmpty(dir) || !System.IO.Directory.Exists(dir)) return;
+            CsvSettings.LargeFileViewerLastDirectory = dir;
+            try
+            {
+                new LargeFileViewer(dir) { Owner = this }.Show();
+            }
+            catch (Exception ex)
+            {
+                Toast.ShowToast("无法打开日志分析：" + Toast.Shorten(ex.Message), ToastKind.Error, 5000);
+            }
+        }
 
         private void OnCompareText(object sender, RoutedEventArgs e)
             => Toast.ShowToast("文本比对窗口（WPF 版）待接入", ToastKind.Info, 1600);
@@ -191,7 +283,153 @@ namespace wxd.files.wpf
             => Toast.ShowToast("笔记窗口（WPF 版）待接入", ToastKind.Info, 1600);
 
         private void OnOpenSettings(object sender, RoutedEventArgs e)
-            => Toast.ShowToast("设置窗口（WPF 版）待接入", ToastKind.Info, 1600);
+        {
+            var dlg = new SettingsForm { Owner = this };
+            dlg.ShowDialog();
+        }
+
+        private void OnOpenCommands(object sender, RoutedEventArgs e)
+        {
+            var dlg = new CustomCommandManagerForm { Owner = this };
+            dlg.ShowDialog();
+            RebuildCmdActionButtons();
+        }
+
+        // ==================== 顶栏动态自定义命令按钮 ====================
+
+        private void RebuildCmdActionButtons()
+        {
+            foreach (var b in _cmdActionButtons) actionPanel.Children.Remove(b);
+            _cmdActionButtons.Clear();
+
+            var commands = CsvSettings.GetCustomCommands();
+            if (commands.Count == 0) return;
+
+            var standalone = commands.Where(c => string.IsNullOrWhiteSpace(c.GroupName)).ToList();
+            var grouped = commands.Where(c => !string.IsNullOrWhiteSpace(c.GroupName))
+                                  .GroupBy(c => c.GroupName)
+                                  .ToList();
+
+            foreach (var cmd in standalone)
+            {
+                var btn = MakeCommandButton(cmd.Name, ParseCommandColor(cmd.ButtonColor), CommandTooltip(cmd));
+                var captured = cmd;
+                btn.Click += (_, _) => ExecuteCustomCommand(captured);
+                AddCommandButton(btn);
+            }
+
+            foreach (var group in grouped)
+            {
+                var first = group.First();
+                var groupList = group.ToList();
+                var groupText = group.Key + " \u25BE";
+                var groupTip = string.Join("\n", groupList.Select(c => c.Name));
+                var btn = MakeCommandButton(groupText, ParseCommandColor(first.ButtonColor), groupTip);
+                btn.Click += (_, _) => ShowCommandGroupMenu(btn, groupList);
+                AddCommandButton(btn);
+            }
+        }
+
+        private void AddCommandButton(Button btn)
+        {
+            actionPanel.Children.Add(btn);
+            _cmdActionButtons.Add(btn);
+        }
+
+        private static Color ParseCommandColor(string? text)
+            => CommandColorUtil.Parse(text, Theme.P.Accent);
+
+        private Button MakeCommandButton(string text, Color fill, string? tooltip)
+        {
+            var fillBrush = new SolidColorBrush(fill);
+            fillBrush.Freeze();
+            var foreBrush = new SolidColorBrush(Theme.IsDark(fill) ? Colors.White : Theme.P.Text);
+            foreBrush.Freeze();
+            var typeface = new Typeface(Theme.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+            var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                typeface, Theme.BodySize, Brushes.Black, 1.0);
+            double width = Math.Max(52, ft.WidthIncludingTrailingWhitespace + 24);
+            var btn = new Button
+            {
+                Content = text,
+                Style = (Style)FindResource("TkButton"),
+                Width = width,
+                Height = Theme.P.ButtonHeight,
+                Background = fillBrush,
+                BorderBrush = fillBrush,
+                Foreground = foreBrush,
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTipService.SetInitialShowDelay(btn, 300);
+            ToolTipService.SetShowDuration(btn, 10000);
+            if (!string.IsNullOrEmpty(tooltip)) btn.ToolTip = tooltip;
+            return btn;
+        }
+
+        private static string? CommandTooltip(CustomCommandItem cmd)
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(cmd.Command)) parts.Add($"命令: {cmd.Command}");
+            if (!string.IsNullOrWhiteSpace(cmd.WorkDir)) parts.Add($"目录: {cmd.WorkDir}");
+            return parts.Count > 0 ? string.Join("\n", parts) : null;
+        }
+
+        private void ShowCommandGroupMenu(Button btn, List<CustomCommandItem> groupCommands)
+        {
+            var menu = new ContextMenu
+            {
+                PlacementTarget = btn,
+                Placement = PlacementMode.Bottom,
+                HorizontalOffset = 0,
+                VerticalOffset = 0
+            };
+            foreach (var cmd in groupCommands)
+            {
+                var mi = new MenuItem { Header = cmd.Name };
+                var tip = CommandTooltip(cmd);
+                if (!string.IsNullOrEmpty(tip))
+                {
+                    mi.ToolTip = tip;
+                    ToolTipService.SetInitialShowDelay(mi, 300);
+                    ToolTipService.SetShowDuration(mi, 10000);
+                }
+                var captured = cmd;
+                mi.Click += (_, _) => ExecuteCustomCommand(captured);
+                menu.Items.Add(mi);
+            }
+            menu.IsOpen = true;
+        }
+
+        private void ExecuteCustomCommand(CustomCommandItem item)
+        {
+            var cmd = item.Command;
+            if (string.IsNullOrWhiteSpace(cmd)) return;
+            var fullCmd = string.Join(" & ",
+                cmd.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None)
+                   .Select(line => line.Trim())
+                   .Where(line => line.Length > 0));
+            if (fullCmd.Length == 0) return;
+
+            try
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = "/d /s /c \"" + fullCmd + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = !item.ShowWindow
+                };
+                var workDir = item.WorkDir;
+                if (!string.IsNullOrWhiteSpace(workDir) && System.IO.Directory.Exists(workDir))
+                    psi.WorkingDirectory = workDir;
+                System.Diagnostics.Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                Toast.ShowToast($"执行命令 [{item.Name}] 失败：{ex.Message}", ToastKind.Error, 5000);
+            }
+        }
 
         private void OnSaveState(object sender, RoutedEventArgs e)
         {

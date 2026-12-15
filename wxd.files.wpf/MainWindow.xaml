@@ -4,47 +4,66 @@
         xmlns:local="clr-namespace:wxd.files.wpf"
         Style="{StaticResource TkWindow}"
         Title="多窗格文件夹管理器"
-        Width="1600" Height="900" MinWidth="600" MinHeight="450"
+        Width="1300" Height="750" MinWidth="600" MinHeight="450"
         WindowState="Maximized"
         WindowStartupLocation="CenterScreen">
     <DockPanel>
-        <!-- 顶部工具条：左侧窗口标题 + 视图类下拉，右侧功能入口，和 WinForms 主窗同一套分组 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
-                BorderBrush="{DynamicResource Tk.Border}" BorderThickness="0,0,0,1"
-                Padding="10,6">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
+        <!-- 顶栏：Chrome 底 + 圆角凸起背景栏包住标题/分段/主操作/右侧入口（对齐 WinForms ThemeTopBar） -->
+        <Border x:Name="topBar" DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
+                BorderBrush="{DynamicResource Tk.Border}" BorderThickness="0,0,0,1">
+            <Border x:Name="topShelf" Margin="6" CornerRadius="11"
+                    Background="{DynamicResource Tk.ShelfGradient}"
+                    BorderBrush="{DynamicResource Tk.ShelfBorder}" BorderThickness="1">
+                <Grid Margin="6,0,8,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
 
-                <TextBlock Grid.Column="0" Text="多窗格文件管理"
-                           Style="{StaticResource TkHeaderText}" FontWeight="SemiBold"
-                           VerticalAlignment="Center" Margin="0,0,14,0" />
+                    <TextBlock Grid.Column="0" x:Name="lblTitle" Text="多窗格文件管理"
+                               FontFamily="{DynamicResource Tk.Font}"
+                               FontSize="{DynamicResource Tk.FontSizeTitle}"
+                               Foreground="{DynamicResource Tk.TopTitle}"
+                               VerticalAlignment="Center" Margin="2,0,14,0" />
 
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="btnView" Content="查看" Style="{StaticResource TkGhostButton}" Margin="0,0,6,0" Click="OnViewMenu" />
-                    <Button x:Name="btnLayout" Content="布局" Style="{StaticResource TkGhostButton}" Margin="0,0,6,0" Click="OnLayoutMenu" />
-                    <Button x:Name="btnTheme" Content="主题" Style="{StaticResource TkGhostButton}" Margin="0,0,14,0" Click="OnThemeMenu" />
-                    <Button Content="阅读器" Style="{StaticResource TkButton}" Margin="0,0,6,0" Click="OnOpenReader" />
-                    <Button Content="日志分析" Style="{StaticResource TkButton}" Margin="0,0,6,0" Click="OnOpenLogs" />
-                    <Button Content="文本比对" Style="{StaticResource TkButton}" Margin="0,0,6,0" Click="OnCompareText" />
-                    <Button Content="工具箱" Style="{StaticResource TkButton}" Margin="0,0,6,0" Click="OnOpenToolbox" />
-                    <Button Content="笔记" Style="{StaticResource TkButton}" Click="OnOpenNotes" />
-                </StackPanel>
+                    <!-- 分段胶囊：窗格 / 布局 / 主题（点段即激活该段并弹对应菜单） -->
+                    <local:ThemeSegmented Grid.Column="1" x:Name="segSettings"
+                                          VerticalAlignment="Center" Margin="0,0,14,0"
+                                          SegmentClicked="OnSegmentClicked" />
 
-                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="保存状态" Style="{StaticResource TkGhostButton}" Margin="0,0,6,0" Click="OnSaveState" />
-                    <Button Content="命令管理" Style="{StaticResource TkGhostButton}" Margin="0,0,6,0" />
-                    <Button Content="设置" Style="{StaticResource TkGhostButton}" Margin="0,0,6,0" Click="OnOpenSettings" />
-                    <Button Content="关于" Style="{StaticResource TkGhostButton}" Click="OnAbout" />
-                </StackPanel>
-            </Grid>
+                    <ScrollViewer Grid.Column="2" HorizontalScrollBarVisibility="Auto"
+                                  VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
+                        <StackPanel x:Name="actionPanel" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="btnReader" Content="阅读器" Style="{StaticResource TkRaisedButton}"
+                                    Margin="0,0,6,0" Click="OnOpenReader" />
+                            <Button x:Name="btnLogs" Content="日志分析" Style="{StaticResource TkRaisedButton}"
+                                    Margin="0,0,6,0" Click="OnOpenLogs" />
+                            <Button x:Name="btnCompare" Content="文本比对" Style="{StaticResource TkRaisedButton}"
+                                    Margin="0,0,6,0" Click="OnCompareText" />
+                            <Button x:Name="btnToolbox" Content="工具箱" Style="{StaticResource TkRaisedButton}"
+                                    Margin="0,0,6,0" Click="OnOpenToolbox" />
+                            <Button x:Name="btnNotes" Content="笔记" Style="{StaticResource TkRaisedButton}"
+                                    Click="OnOpenNotes" />
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="保存状态" Style="{StaticResource TkFlatGhostButton}"
+                                Margin="6,0,0,0" Click="OnSaveState" />
+                        <Button Content="命令管理" Style="{StaticResource TkFlatGhostButton}"
+                                Margin="6,0,0,0" Click="OnOpenCommands" />
+                        <Button Content="设置" Style="{StaticResource TkFlatGhostButton}"
+                                Margin="6,0,0,0" Click="OnOpenSettings" />
+                        <Button Content="关于" Style="{StaticResource TkFlatGhostButton}"
+                                Margin="6,0,0,0" Click="OnAbout" />
+                    </StackPanel>
+                </Grid>
+            </Border>
         </Border>
 
-        <!-- 窗格容器：横向=1 行、纵向=1 列、流式=接近正方形的网格，由代码按 PaneCount 设置 -->
-        <Grid x:Name="host" Margin="6" />
+        <!-- 窗格容器：PaneGrid 按 LayoutIndex 精确排布（横向/纵向/流式），外边距 6 对应容器 Padding -->
+        <local:PaneGrid x:Name="host" Margin="6" />
     </DockPanel>
 </Window>

@@ -2,113 +2,182 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Style="{StaticResource TkWindow}"
-        Title="表格阅读器"
-        Width="1400" Height="860" MinWidth="900" MinHeight="520"
-        WindowStartupLocation="CenterScreen">
-    <DockPanel>
-        <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
-                BorderBrush="{DynamicResource Tk.Border}" BorderThickness="0,0,0,1" Padding="10,6">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Button Grid.Column="0" Content="打开表…" Style="{StaticResource TkButton}" Click="OnOpenFile" />
-                <Button Grid.Column="1" Content="关闭页签" Style="{StaticResource TkGhostButton}"
-                        Margin="8,0,0,0" Click="OnCloseTab" />
-                <TextBlock Grid.Column="2" x:Name="txtRoot" Style="{StaticResource TkMutedText}"
-                           Margin="14,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                <TextBlock Grid.Column="3" x:Name="txtHint" Style="{StaticResource TkMutedText}"
-                           VerticalAlignment="Center" Text="双击文件打开页签 · Ctrl+C 复制选中行 · Ctrl+G 跳转行号" />
-            </Grid>
+        Title="CSV/Excel阅读器"
+        Width="1200" Height="800" MinWidth="800" MinHeight="520"
+        WindowStartupLocation="CenterScreen" WindowState="Maximized">
+    <Window.Resources>
+        <!-- 树节点名：默认按 VCS 状态上色，选中行统一用 SelectionText（对齐 WinForms OnTreeViewDrawNode） -->
+        <Style x:Key="TreeNameText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{Binding TextBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="TreeSizeText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="400" MinWidth="300" />
+            <ColumnDefinition Width="6" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- 左栏：工具行 + 树（名称/大小两列）+ 文件计数状态（对齐 WinForms CsvReaderForm） -->
+        <Border Grid.Column="0" Style="{StaticResource TkCard}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Margin="6">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                        <Button x:Name="btnRefresh" Content="刷新目录" Style="{StaticResource TkButton}" Click="OnRefreshDir" />
+                        <Button Content="使用说明" Style="{StaticResource TkFlatGhostButton}" Margin="6,0,0,0" Click="OnHelp" />
+                    </StackPanel>
+                    <Grid Margin="0,0,0,4">
+                        <TextBox x:Name="txtNameFilter" Style="{StaticResource TkInput}"
+                                 ToolTip="文件名过滤，支持 || 和 &amp;&amp;（匹配相对路径或备注）；Esc 清空"
+                                 TextChanged="OnNameFilterChanged" KeyDown="OnNameFilterKeyDown" />
+                        <TextBlock Text="文件名过滤，支持 || 和 &amp;&amp;" IsHitTestVisible="False"
+                                   Margin="6,0,0,0" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Tk.Muted}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=txtNameFilter}" Value="">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                    <Grid Margin="0,0,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Grid.Column="0">
+                            <TextBox x:Name="txtContentSearch" Style="{StaticResource TkInput}"
+                                     ToolTip="搜索文件内容...（回车搜索，Esc 取消）"
+                                     KeyDown="OnContentSearchKeyDown" />
+                            <TextBlock Text="搜索文件内容..." IsHitTestVisible="False"
+                                       Margin="6,0,0,0" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Tk.Muted}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=txtContentSearch}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                        <Button Grid.Column="1" Content="搜索" Style="{StaticResource TkButton}" Margin="6,0,0,0"
+                                Click="OnContentSearchClick" />
+                    </Grid>
+                    <Grid x:Name="searchProgressRow" Visibility="Collapsed" Margin="0,0,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" x:Name="txtSearchProgress" Style="{StaticResource TkText}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <Button Grid.Column="1" Content="清除" Style="{StaticResource TkDangerButton}"
+                                Margin="6,0,0,0" Click="OnCancelSearch" />
+                    </Grid>
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="btnVcsUpdate" Content="SVN更新" Style="{StaticResource TkSuccessButton}"
+                                Click="OnVcsUpdate" />
+                        <CheckBox x:Name="chkConflictOnly" Content="仅显示冲突" Style="{StaticResource TkCheck}"
+                                  Margin="8,0,0,0" VerticalAlignment="Center"
+                                  Checked="OnConflictOnlyChanged" Unchecked="OnConflictOnlyChanged" />
+                    </StackPanel>
+                </StackPanel>
+
+                <Border DockPanel.Dock="Bottom" Background="{DynamicResource Tk.Header}"
+                        BorderBrush="{DynamicResource Tk.Border}" BorderThickness="0,1,0,0"
+                        Padding="8,0" MinHeight="{DynamicResource Tk.RowHeight}">
+                    <TextBlock x:Name="txtFileCount" VerticalAlignment="Center" Foreground="{DynamicResource Tk.Muted}"
+                               FontSize="{DynamicResource Tk.FontSize}" Text="共 0 个文件" />
+                </Border>
+
+                <!-- 名称 / 大小 表头（Head 字体 + Muted 前景，对齐 WinForms OnTreeHeaderPaint） -->
+                <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Header}"
+                        BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,0,0,1"
+                        Padding="8,0" MinHeight="{DynamicResource Tk.RowHeight}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="72" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="名称" Foreground="{DynamicResource Tk.Muted}"
+                                   FontFamily="{DynamicResource Tk.FontHead}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="大小" Foreground="{DynamicResource Tk.Muted}"
+                                   FontFamily="{DynamicResource Tk.FontHead}" VerticalAlignment="Center"
+                                   HorizontalAlignment="Right" />
+                    </Grid>
+                </Border>
+
+                <!-- 树底透明，透出左栏卡片那一层 veil（避免树背景 + 卡片两层叠加变实底） -->
+                <TreeView x:Name="tree" BorderThickness="0"
+                          Background="Transparent"
+                          Style="{StaticResource TkTree}"
+                          PreviewMouseLeftButtonUp="OnTreeLeftUp"
+                          PreviewMouseRightButtonUp="OnTreeRightUp">
+                    <TreeView.ItemContainerStyle>
+                        <Style TargetType="TreeViewItem" BasedOn="{StaticResource TkTreeItem}">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+                            <EventSetter Event="Expanded" Handler="OnTreeExpanded" />
+                        </Style>
+                    </TreeView.ItemContainerStyle>
+                    <TreeView.ItemTemplate>
+                        <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="72" />
+                                </Grid.ColumnDefinitions>
+                                <Image Grid.Column="0" Source="{Binding Icon}" Width="16" Height="16"
+                                       Margin="0,0,4,0" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="{Binding Display}"
+                                           Style="{StaticResource TreeNameText}" />
+                                <TextBlock Grid.Column="2" Text="{Binding SizeText}"
+                                           Style="{StaticResource TreeSizeText}" />
+                            </Grid>
+                        </HierarchicalDataTemplate>
+                    </TreeView.ItemTemplate>
+                </TreeView>
+            </DockPanel>
         </Border>
 
-        <Grid>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="300" />
-                <ColumnDefinition Width="6" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
+        <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch"
+                      Background="{DynamicResource Tk.Window}" />
 
-            <!-- 左：目录树 + 文件列表，对应 WinForms 阅读器的 SplitContainer -->
-            <Border Grid.Column="0" Style="{StaticResource TkCard}">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="2*" />
-                        <RowDefinition Height="3*" />
-                    </Grid.RowDefinitions>
-                    <TextBox Grid.Row="0" x:Name="txtNameFilter" Style="{StaticResource TkInput}"
-                             Margin="6" ToolTip="按文件名/备注过滤" TextChanged="OnNameFilterChanged" />
-                    <TreeView Grid.Row="1" x:Name="tree" BorderThickness="0"
-                              Background="{DynamicResource Tk.Surface}"
-                              Style="{StaticResource TkTree}"
-                              SelectedItemChanged="OnTreeChanged">
-                        <TreeView.ItemContainerStyle>
-                            <Style TargetType="TreeViewItem" BasedOn="{StaticResource TkTreeItem}">
-                                <EventSetter Event="Expanded" Handler="OnTreeExpanded" />
-                            </Style>
-                        </TreeView.ItemContainerStyle>
-                        <TreeView.ItemTemplate>
-                            <HierarchicalDataTemplate ItemsSource="{Binding Children}">
-                                <TextBlock Text="{Binding Name}" Foreground="{DynamicResource Tk.Text}"
-                                           TextTrimming="CharacterEllipsis" />
-                            </HierarchicalDataTemplate>
-                        </TreeView.ItemTemplate>
-                    </TreeView>
-                    <ListView Grid.Row="2" x:Name="files" BorderThickness="0"
-                              Background="{DynamicResource Tk.Surface}"
-                              Foreground="{DynamicResource Tk.Text}"
-                              AlternationCount="2"
-                              VirtualizingStackPanel.IsVirtualizing="True"
-                              MouseDoubleClick="OnFileActivate">
-                        <ListView.ItemContainerStyle>
-                            <Style TargetType="ListViewItem">
-                                <Setter Property="Height" Value="{DynamicResource Tk.RowHeight}" />
-                                <Setter Property="Padding" Value="6,0" />
-                                <Setter Property="Background" Value="Transparent" />
-                                <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
-                                <Style.Triggers>
-                                    <Trigger Property="ItemsControl.AlternationIndex" Value="1">
-                                        <Setter Property="Background" Value="{DynamicResource Tk.Zebra}" />
-                                    </Trigger>
-                                    <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter Property="Background" Value="{DynamicResource Tk.Hover}" />
-                                    </Trigger>
-                                    <Trigger Property="IsSelected" Value="True">
-                                        <Setter Property="Background" Value="{DynamicResource Tk.Selection}" />
-                                        <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
-                                    </Trigger>
-                                </Style.Triggers>
-                            </Style>
-                        </ListView.ItemContainerStyle>
-                        <ListView.View>
-                            <GridView>
-                                <GridView.ColumnHeaderContainerStyle>
-                                    <Style TargetType="GridViewColumnHeader">
-                                        <Setter Property="Background" Value="{DynamicResource Tk.Header}" />
-                                        <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
-                                        <Setter Property="BorderBrush" Value="{DynamicResource Tk.GridLine}" />
-                                        <Setter Property="BorderThickness" Value="0,0,1,1" />
-                                        <Setter Property="Padding" Value="8,4" />
-                                        <Setter Property="HorizontalContentAlignment" Value="Left" />
-                                        <Setter Property="FontFamily" Value="{DynamicResource Tk.FontHead}" />
-                                    </Style>
-                                </GridView.ColumnHeaderContainerStyle>
-                                <GridViewColumn Width="170" DisplayMemberBinding="{Binding Name}" Header="文件" />
-                                <GridViewColumn Width="110" DisplayMemberBinding="{Binding Remark}" Header="备注" />
-                            </GridView>
-                        </ListView.View>
-                    </ListView>
-                </Grid>
-            </Border>
-
-            <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch"
-                          Background="{DynamicResource Tk.Window}" />
-
-            <TabControl Grid.Column="2" x:Name="tabs" Style="{StaticResource TkTabs}" />
+        <Grid Grid.Column="2">
+            <TabControl x:Name="tabs" Style="{StaticResource TkTabs}" Background="Transparent" />
+            <!-- 页签列表下拉（对齐 WinForms 右上角 ▼ 按钮） -->
+            <Button x:Name="btnTabList" Content="▼" Style="{StaticResource TkGhostButton}"
+                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,8,0"
+                    FontSize="{DynamicResource Tk.FontSizeCaption}"
+                    MinWidth="24" MinHeight="22" Padding="4,0" Click="OnTabListMenu"
+                    ToolTip="页签列表" />
         </Grid>
-    </DockPanel>
+    </Grid>
 </Window>

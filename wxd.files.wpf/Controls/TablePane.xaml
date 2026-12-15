@@ -1,97 +1,341 @@
-<UserControl x:Class="wxd.files.wpf.TablePane"
+﻿<UserControl x:Class="wxd.files.wpf.TablePane"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              FontFamily="{DynamicResource Tk.Font}"
              FontSize="{DynamicResource Tk.FontSize}"
              Foreground="{DynamicResource Tk.Text}">
+    <UserControl.Resources>
+        <Style x:Key="TableToolLabel" TargetType="TextBlock" BasedOn="{StaticResource TkText}">
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="TableStatusText" TargetType="TextBlock" BasedOn="{StaticResource TkText}">
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="TableStatusStrong" TargetType="TextBlock" BasedOn="{StaticResource TkText}">
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="TableStatusAccent" TargetType="TextBlock" BasedOn="{StaticResource TkText}">
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Accent}" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- 左右两栏共用同一套行样式，冻结列切换时观感不会跳 -->
+        <Style x:Key="TableList" TargetType="ListView">
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Background" Value="{DynamicResource Tk.DataSurface}" />
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="AlternationCount" Value="2" />
+            <Setter Property="SelectionMode" Value="Extended" />
+            <Setter Property="VirtualizingStackPanel.IsVirtualizing" Value="True" />
+            <Setter Property="VirtualizingStackPanel.VirtualizationMode" Value="Recycling" />
+            <Setter Property="ScrollViewer.CanContentScroll" Value="True" />
+            <Setter Property="ItemContainerStyle">
+                <Setter.Value>
+                    <Style TargetType="ListViewItem">
+                        <Setter Property="Height" Value="{DynamicResource Tk.RowHeight}" />
+                        <Setter Property="Padding" Value="0" />
+                        <!-- 单元格铺满整列，关联染色的红底才是整格而不是文字底 -->
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                        <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+                        <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+                        <!-- 裸行模板：与冻结行带的 GridViewRowPresenter 完全同构，避免默认 ListViewItem 模板的内边距导致内容行内缩/列错位 -->
+                        <Setter Property="Margin" Value="0" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListViewItem">
+                                    <Border x:Name="bd" Background="{TemplateBinding Background}" Padding="0" Margin="0"
+                                            SnapsToDevicePixels="True">
+                                        <GridViewRowPresenter VerticalAlignment="Stretch" />
+                                    </Border>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                        <Style.Triggers>
+                            <Trigger Property="ItemsControl.AlternationIndex" Value="1">
+                                <Setter Property="Background" Value="{DynamicResource Tk.DataZebra}" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource Tk.Hover}" />
+                            </Trigger>
+                            <!-- 高级过滤「保留所有行」时命中的行：黄底高亮（选中/标记仍优先） -->
+                            <DataTrigger Binding="{Binding Highlight}" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource Tk.Mark}" />
+                            </DataTrigger>
+                            <!-- 标记行铺选中底色：虚拟化下 SelectedItems 装不下屏外行，标记只能自己画 -->
+                            <DataTrigger Binding="{Binding Marked}" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource Tk.Selection}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                            </DataTrigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource Tk.Selection}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="HeaderCell" TargetType="GridViewColumnHeader">
+            <Setter Property="Background" Value="{DynamicResource Tk.Header}" />
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Tk.GridLine}" />
+            <Setter Property="BorderThickness" Value="0,0,1,1" />
+            <Setter Property="Padding" Value="6,4" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="FontFamily" Value="{DynamicResource Tk.FontHead}" />
+        </Style>
+
+        <!-- 冻结行带显示时：内容表列头隐藏（WinForms 口径：此时冻结行的表头行即表头，不再多画一行列头） -->
+        <Style x:Key="HeaderCellHidden" TargetType="GridViewColumnHeader" BasedOn="{StaticResource HeaderCell}">
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Setter Property="Height" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+
+        <!-- 冻结行带复用各自那一栏的 GridViewColumn 集合，列宽天然对齐 -->
+        <DataTemplate x:Key="BandLeftRow">
+            <GridViewRowPresenter Columns="{Binding Columns, ElementName=viewLeft}" Content="{Binding}"
+                                  Height="{DynamicResource Tk.RowHeight}" VerticalAlignment="Center" HorizontalAlignment="Stretch" />
+        </DataTemplate>
+        <DataTemplate x:Key="BandRightRow">
+            <GridViewRowPresenter Columns="{Binding Columns, ElementName=viewRight}" Content="{Binding}"
+                                  Height="{DynamicResource Tk.RowHeight}" VerticalAlignment="Center" HorizontalAlignment="Stretch" />
+        </DataTemplate>
+    </UserControl.Resources>
+    <Grid>
     <DockPanel>
-        <!-- 工具行：内容过滤 + 列显隐 + 状态。对应 WinForms TableBrowserControl 顶部那一条 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
+        <!-- 顶部工具行：冻结行 / 表头行 / 映射行 / 唯一列 / 列管理 / 重新加载（对齐 WinForms 顶部 FlowPanel，Surface 底） -->
+        <Border x:Name="topBar" DockPanel.Dock="Top" Background="{DynamicResource Tk.Surface}"
                 BorderBrush="{DynamicResource Tk.Border}" BorderThickness="0,0,0,1" Padding="8,5">
+            <WrapPanel Orientation="Horizontal">
+                <TextBlock Style="{StaticResource TableToolLabel}" Text="冻结行:" />
+                <ComboBox x:Name="cboFrozenRows" Style="{StaticResource TkCombo}" Width="50" Margin="4,0,10,0"
+                          SelectionChanged="OnFrozenRowsChanged" />
+                <TextBlock Style="{StaticResource TableToolLabel}" Text="表头行:" />
+                <ComboBox x:Name="cboHeaderRow" Style="{StaticResource TkCombo}" Width="70" Margin="4,0,10,0"
+                          SelectionChanged="OnHeaderRowChanged" />
+                <TextBlock Style="{StaticResource TableToolLabel}" Text="映射行:" />
+                <ComboBox x:Name="cboMappingRow" Style="{StaticResource TkCombo}" Width="70" Margin="4,0,10,0"
+                          SelectionChanged="OnMappingRowChanged" />
+                <TextBlock Style="{StaticResource TableToolLabel}" Text="唯一列:" />
+                <ComboBox x:Name="cboUniqueColumn" Style="{StaticResource TkCombo}" Width="130" Margin="4,0,10,0"
+                          SelectionChanged="OnUniqueColumnChanged" />
+                <TextBlock Style="{StaticResource TableToolLabel}" Text="列管理:" />
+                <Button x:Name="btnColumns" Content="列管理" Style="{StaticResource TkGhostButton}"
+                        Margin="4,0,10,0" Click="OnColumnMenu" VerticalAlignment="Center"
+                        ToolTip="显示/隐藏列、列关联配置" />
+                <Button x:Name="btnReload" Content="重新加载" Style="{StaticResource TkButton}"
+                        Click="OnReload" VerticalAlignment="Center" ToolTip="从磁盘重新读取并重建表格" />
+                <Button x:Name="btnHistory" Content="Git历史" Style="{StaticResource TkGhostButton}"
+                        Margin="6,0,0,0" Click="OnHistoryClick" VerticalAlignment="Center" Visibility="Collapsed"
+                        ToolTip="查看该文件的 VCS 历史记录对比" />
+            </WrapPanel>
+        </Border>
+
+        <!-- 底部状态栏：保留所有行 | 锁定 | 文件名 | 状态/信息 | 标记摘要（对齐 WinForms 6 列状态栏，Header 底） -->
+        <Border x:Name="statusBar" DockPanel.Dock="Bottom" Background="{DynamicResource Tk.Header}"
+                BorderBrush="{DynamicResource Tk.Border}" BorderThickness="0,1,0,0" Padding="8,2">
             <Grid>
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="170" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox Grid.Column="0" x:Name="txtFilter" Style="{StaticResource TkInput}"
-                         ToolTip="内容过滤，命中任一可见列即保留该行；@line=128 只看该物理行号"
-                         TextChanged="OnFilterChanged" />
-                <Button Grid.Column="1" Content="列" Style="{StaticResource TkGhostButton}"
-                        Margin="8,0,0,0" Click="OnColumnMenu" ToolTip="显示/隐藏列" />
-                <TextBlock Grid.Column="2" x:Name="txtStatus" Style="{StaticResource TkMutedText}"
-                           Margin="10,0,0,0" VerticalAlignment="Center" Text="—" />
+                <CheckBox Grid.Column="0" x:Name="chkKeepAll" Content="保留所有行" Style="{StaticResource TkCheck}"
+                          VerticalAlignment="Center" Margin="0,0,8,0"
+                          Checked="OnKeepAllChanged" Unchecked="OnKeepAllChanged"
+                          ToolTip="高级过滤时保留所有行，仅高亮命中的行（不隐藏）" />
+                <Button Grid.Column="1" x:Name="btnLock" Content="可编辑" Style="{StaticResource TkFlatGhostButton}"
+                        Click="OnToggleLock" Visibility="Collapsed" Margin="0,0,8,0" VerticalAlignment="Center"
+                        ToolTip="切换编辑锁定：Excel 默认锁定，解锁后编辑保存会重写文件" />
+                <TextBlock Grid.Column="2" x:Name="txtFile" Style="{StaticResource TableStatusText}"
+                           TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                <TextBlock Grid.Column="3" x:Name="txtStatus" Style="{StaticResource TableStatusAccent}"
+                           Text="—" TextTrimming="CharacterEllipsis"
+                           MouseLeftButtonUp="OnStatusClick" />
+                <TextBlock Grid.Column="4" x:Name="txtMarks" Style="{StaticResource TableStatusStrong}"
+                           Margin="10,0,0,0" Text="" />
             </Grid>
         </Border>
 
-        <!-- 冻结行：字段名/类型那几行钉在表头上方，横向跟随主表滚动，和 WinForms 的冻结面板同义 -->
-        <Border x:Name="frozenHost" DockPanel.Dock="Top" Visibility="Collapsed" ClipToBounds="True"
-                Background="{DynamicResource Tk.RowHead}"
-                BorderBrush="{DynamicResource Tk.GridLine}" BorderThickness="0,0,0,1">
-            <ItemsControl x:Name="frozen" TextElement.FontFamily="{DynamicResource Tk.FontMono}"
-                          TextElement.Foreground="{DynamicResource Tk.Text}">
-                <ItemsControl.RenderTransform>
-                    <TranslateTransform x:Name="frozenShift" />
-                </ItemsControl.RenderTransform>
-                <ItemsControl.ItemContainerStyle>
-                    <Style TargetType="ContentPresenter">
-                        <Setter Property="Height" Value="{DynamicResource Tk.RowHeight}" />
-                    </Style>
-                </ItemsControl.ItemContainerStyle>
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <!-- 复用主表那份 GridViewColumn 集合，列宽和主表天然一致 -->
-                        <GridViewRowPresenter Columns="{Binding Columns, ElementName=view}" Content="{Binding}"
-                                              VerticalAlignment="Center" />
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
+        <!-- 底部两行过滤区：高亮匹配（只高亮不隐藏）/ 高级过滤（表达式+帮助+提示） -->
+        <Border DockPanel.Dock="Bottom" Background="{DynamicResource Tk.Surface}"
+                BorderBrush="{DynamicResource Tk.Border}" BorderThickness="0,1,0,0" Padding="8,5">
+            <StackPanel>
+                <Grid x:Name="contentFilterRow" Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Button Grid.Column="0" Content="高亮匹配" Style="{StaticResource TkGhostButton}"
+                            Margin="0,0,6,0" Click="OnHighlightFilterClick"
+                            ToolTip="按内容高亮匹配单元格（不隐藏行）" />
+                    <Grid Grid.Column="1">
+                        <TextBox x:Name="txtFilter" Style="{StaticResource TkInput}"
+                                 ToolTip="按回车搜索：高亮命中格（支持 || 和 &amp;&amp;，不隐藏行）；Esc 清空"
+                                 KeyDown="OnFilterKeyDown" />
+                        <TextBlock Text="按回车搜索..." IsHitTestVisible="False" Margin="6,0,0,0"
+                                   VerticalAlignment="Center" Foreground="{DynamicResource Tk.Muted}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=txtFilter}" Value="">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                </Grid>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button Grid.Column="0" Content="高级过滤" Style="{StaticResource TkGhostButton}"
+                            Margin="0,0,6,0" Click="OnAdvFilterClick"
+                            ToolTip="按表达式过滤行（默认隐藏不匹配行；勾「保留所有行」则仅高亮）" />
+                    <Grid Grid.Column="1">
+                        <TextBox x:Name="txtAdv" Style="{StaticResource TkInput}"
+                                 ToolTip="按回车过滤，支持 @line=128；Esc 清空"
+                                 KeyDown="OnAdvFilterKeyDown" />
+                        <TextBlock Text="按回车过滤，支持 @line=128" IsHitTestVisible="False" Margin="6,0,0,0"
+                                   VerticalAlignment="Center" Foreground="{DynamicResource Tk.Muted}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=txtAdv}" Value="">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                    <TextBlock Grid.Column="2" Text="?" FontWeight="Bold" Margin="6,0,0,0" VerticalAlignment="Center"
+                               Foreground="{DynamicResource Tk.Accent}"
+                               ToolTipService.ShowDuration="30000"
+                               ToolTip="支持操作符：=  !=  &lt;&gt;  &gt;  &lt;  &gt;=  &lt;=  like（* 或 % 通配）&#10;逻辑：and / or / 括号；@line 为源文件物理行号虚拟列&#10;例：id=123 or name like test*、quality&gt;=4 and name like 强化*、@line&gt;=100 and @line&lt;200" />
+                    <TextBlock Grid.Column="3" Style="{StaticResource TkMutedText}"
+                               Foreground="{DynamicResource Tk.Accent}" Margin="8,0,0,0"
+                               VerticalAlignment="Center" Text="如: id=123 or name like test" />
+                </Grid>
+            </StackPanel>
         </Border>
 
-        <!-- 数据区：列在代码里按 FileTableData.ColumnNames 动态生成，行用 ITypedList 提供 c0/c1… 伪属性 -->
-        <ListView x:Name="grid" BorderThickness="0" Background="{DynamicResource Tk.Surface}"
-                  Foreground="{DynamicResource Tk.Text}"
-                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                  VirtualizingStackPanel.IsVirtualizing="True"
-                  VirtualizingStackPanel.VirtualizationMode="Recycling"
-                  GridViewColumnHeader.Click="OnHeaderClick"
-                  MouseDoubleClick="OnCellActivate" SelectionMode="Extended">
-            <ListView.ItemContainerStyle>
-                <Style TargetType="ListViewItem">
-                    <Setter Property="Height" Value="{DynamicResource Tk.RowHeight}" />
-                    <Setter Property="Padding" Value="0" />
-                    <Setter Property="Background" Value="Transparent" />
-                    <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
-                    <Setter Property="FontFamily" Value="{DynamicResource Tk.FontMono}" />
-                    <Style.Triggers>
-                        <Trigger Property="ItemsControl.AlternationIndex" Value="1">
-                            <Setter Property="Background" Value="{DynamicResource Tk.Zebra}" />
-                        </Trigger>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter Property="Background" Value="{DynamicResource Tk.Hover}" />
-                        </Trigger>
-                        <Trigger Property="IsSelected" Value="True">
-                            <Setter Property="Background" Value="{DynamicResource Tk.Selection}" />
-                            <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
-                        </Trigger>
-                    </Style.Triggers>
-                </Style>
-            </ListView.ItemContainerStyle>
-            <ListView.View>
-                <GridView x:Name="view">
-                    <GridView.ColumnHeaderContainerStyle>
-                        <Style TargetType="GridViewColumnHeader">
-                            <Setter Property="Background" Value="{DynamicResource Tk.Header}" />
-                            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
-                            <Setter Property="BorderBrush" Value="{DynamicResource Tk.GridLine}" />
-                            <Setter Property="BorderThickness" Value="0,0,1,1" />
-                            <Setter Property="Padding" Value="6,4" />
-                            <Setter Property="HorizontalContentAlignment" Value="Left" />
-                            <Setter Property="FontFamily" Value="{DynamicResource Tk.FontHead}" />
-                        </Style>
-                    </GridView.ColumnHeaderContainerStyle>
-                </GridView>
-            </ListView.View>
-        </ListView>
+        <!-- 顶部列头栏（对齐 WinForms：表头行在最顶，下面才是冻结行带与内容） -->
+        <DockPanel>
+            <Grid x:Name="headerStripHost" DockPanel.Dock="Top" Height="28">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" x:Name="hdrLeftHost" Background="{DynamicResource Tk.DataHeader}"
+                        BorderBrush="{DynamicResource Tk.GridLine}" BorderThickness="0,0,1,1" ClipToBounds="True">
+                    <StackPanel x:Name="hdrLeft" Orientation="Horizontal" />
+                </Border>
+                <Border Grid.Column="1" x:Name="hdrRightHost" Background="{DynamicResource Tk.DataHeader}"
+                        BorderBrush="{DynamicResource Tk.GridLine}" BorderThickness="0,0,0,1" ClipToBounds="True">
+                    <!-- 用真实 ScrollViewer 承载列头并同步横偏移：RenderTransform+Clip 在大偏移下会截断绘制 -->
+                    <ScrollViewer x:Name="hdrRightScroll" Focusable="False"
+                                  HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                                  ScrollViewer.CanContentScroll="False"
+                                  PreviewMouseWheel="OnHeaderMouseWheel">
+                        <StackPanel x:Name="hdrRight" Orientation="Horizontal" />
+                    </ScrollViewer>
+                </Border>
+            </Grid>
+
+            <!-- 左栏钉行号 + 前 N 列，右栏负责横纵滚动；两栏各自带一条冻结行带 -->
+            <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左栏常驻：行号列 + 冻结的数据列；右栏负责横纵滚动 -->
+            <DockPanel Grid.Column="0" x:Name="frozenPane">
+                <Border DockPanel.Dock="Top" x:Name="bandLeftHost" Visibility="Collapsed" ClipToBounds="True" Margin="0,0,-6,0"
+                        Background="{DynamicResource Tk.DataHeader}"
+                        BorderBrush="{DynamicResource Tk.GridLine}" BorderThickness="0,0,1,1">
+                    <ItemsControl x:Name="bandLeft" ItemTemplate="{StaticResource BandLeftRow}"
+                                  TextElement.FontFamily="{DynamicResource Tk.Font}"
+                                  TextElement.Foreground="{DynamicResource Tk.Text}" />
+                </Border>
+                <ListView x:Name="gridLeft" Style="{StaticResource TableList}"
+                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                          ScrollViewer.VerticalScrollBarVisibility="Hidden"
+                          MouseWheel="OnFrozenMouseWheel"
+                          GridViewColumnHeader.Click="OnHeaderClick"
+                          MouseDoubleClick="OnCellActivate">
+                    <ListView.View>
+                        <GridView x:Name="viewLeft">
+                            <GridView.ColumnHeaderContainerStyle>
+                                <Style TargetType="GridViewColumnHeader" BasedOn="{StaticResource HeaderCellHidden}" />
+                            </GridView.ColumnHeaderContainerStyle>
+                        </GridView>
+                    </ListView.View>
+                </ListView>
+            </DockPanel>
+
+            <DockPanel Grid.Column="1" x:Name="rightPane" Margin="-6,0,0,0">
+                <Border DockPanel.Dock="Top" x:Name="bandRightHost" Visibility="Collapsed" ClipToBounds="True"
+                        Background="{DynamicResource Tk.DataHeader}"
+                        BorderBrush="{DynamicResource Tk.GridLine}" BorderThickness="0,0,0,1">
+                    <ScrollViewer x:Name="bandRightScroll" Focusable="False"
+                                  HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                                  ScrollViewer.CanContentScroll="False"
+                                  PreviewMouseWheel="OnHeaderMouseWheel">
+                        <ItemsControl x:Name="bandRight" ItemTemplate="{StaticResource BandRightRow}"
+                                      TextElement.FontFamily="{DynamicResource Tk.Font}"
+                                      TextElement.Foreground="{DynamicResource Tk.Text}" />
+                    </ScrollViewer>
+                </Border>
+                <ListView x:Name="gridRight" Style="{StaticResource TableList}"
+                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                          GridViewColumnHeader.Click="OnHeaderClick"
+                          MouseDoubleClick="OnCellActivate">
+                    <ListView.View>
+                        <GridView x:Name="viewRight">
+                            <GridView.ColumnHeaderContainerStyle>
+                                <Style TargetType="GridViewColumnHeader" BasedOn="{StaticResource HeaderCellHidden}" />
+                            </GridView.ColumnHeaderContainerStyle>
+                        </GridView>
+                    </ListView.View>
+                </ListView>
+            </DockPanel>
+            </Grid>
+        </DockPanel>
     </DockPanel>
+        <!-- 加载遮罩：标题 + 圆角进度条（对齐 WinForms ShowLoadingOverlay/UpdateLoadingProgress） -->
+        <Grid x:Name="loadingOverlay" Background="{DynamicResource Tk.Window}" Visibility="Collapsed">
+            <TextBlock x:Name="loadingLabel" Text="正在加载数据，请稍候..." Height="60" VerticalAlignment="Top"
+                       TextAlignment="Center" Padding="0,15,0,0"
+                       FontFamily="{DynamicResource Tk.FontHead}" FontSize="{DynamicResource Tk.FontSizeTitle}"
+                       FontWeight="Bold" Foreground="{DynamicResource Tk.Link}" />
+            <Border x:Name="loadingBarTrack" Width="400" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Margin="0,20,0,0" Background="{DynamicResource Tk.Surface}" BorderBrush="{DynamicResource Tk.Border}"
+                    BorderThickness="1" CornerRadius="4">
+                <Border x:Name="loadingBarFill" Width="0" HorizontalAlignment="Left" Margin="2"
+                        Background="{DynamicResource Tk.Accent}" CornerRadius="3" />
+            </Border>
+        </Grid>
+    </Grid>
 </UserControl>
