@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -33,6 +33,7 @@ namespace wxd.files.wpf
         {
             _kind = kind;
             WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
             ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;
             ShowActivated = false;

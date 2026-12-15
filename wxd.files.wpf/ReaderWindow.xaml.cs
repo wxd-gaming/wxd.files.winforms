@@ -922,7 +922,7 @@ namespace wxd.files.wpf
                     localFileData: localFileData,
                     cache: _cache);
 
-                var tab = new TabItem { Content = control, Tag = filePath, ToolTip = filePath };
+                var tab = new TabItem { Content = control, Tag = filePath };
                 SetTabHeader(tab, $"⚠️ 冲突: {Path.GetFileName(filePath)}");
                 tabs.Items.Add(tab);
                 tabs.SelectedItem = tab;
@@ -1022,7 +1022,7 @@ namespace wxd.files.wpf
             try
             {
                 var content = new TablePane(_cache, path, _rootDir);
-                var tab = new TabItem { Content = content, Tag = path, ToolTip = path };
+                var tab = new TabItem { Content = content, Tag = path };
                 SetTabHeader(tab, GetFileDisplayText(path));
                 tabs.Items.Add(tab);
                 tabs.SelectedItem = tab;
@@ -1062,8 +1062,9 @@ namespace wxd.files.wpf
             close.Style = closeStyle;
             close.MouseLeftButtonUp += (_, e) => { e.Handled = true; CloseTab(tab); };
             sp.Children.Add(close);
+            // 路径提示只挂在页签头上，不能挂在 TabItem 上，否则会继承到表格内容区误弹路径 Tips
+            sp.ToolTip = tab.Tag as string;
             tab.Header = sp;
-            tab.ToolTip = tab.Tag as string;
             tab.ContextMenu = BuildTabContextMenu(tab);
         }
 

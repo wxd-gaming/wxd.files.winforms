@@ -424,7 +424,29 @@ namespace wxd.files.wpf
                 var workDir = item.WorkDir;
                 if (!string.IsNullOrWhiteSpace(workDir) && System.IO.Directory.Exists(workDir))
                     psi.WorkingDirectory = workDir;
-                System.Diagnostics.Process.Start(psi);
+                var proc = new System.Diagnostics.Process { StartInfo = psi };
+                int notified = 0;
+                void NotifyDone()
+                {
+                    if (System.Threading.Interlocked.Exchange(ref notified, 1) != 0) return;
+                    try
+                    {
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            if (!Dispatcher.HasShutdownStarted)
+                                Toast.ShowToast($"命令 [{item.Name}] 执行完成", ToastKind.Info, 2000);
+                        }));
+                    }
+                    catch { }
+                }
+                proc.Exited += (_, _) => NotifyDone();
+                proc.Start();
+                if (proc.HasExited) NotifyDone();
+                else
+                {
+                    proc.EnableRaisingEvents = true;
+                    if (proc.HasExited) NotifyDone();
+                }
             }
             catch (Exception ex)
             {

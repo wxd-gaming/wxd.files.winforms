@@ -347,9 +347,10 @@ namespace wxd.files.wpf
             close.MouseLeftButtonUp += (_, e) => { e.Handled = true; CloseTab(tab); };
             sp.Children.Add(title);
             sp.Children.Add(close);
+            // 路径提示只挂在页签头上，避免继承到日志内容区误弹路径 Tips
+            sp.ToolTip = filePath;
             tab.Header = sp;
             tab.Tag = filePath;
-            tab.ToolTip = filePath;
             tab.Content = reader;
             tab.ContextMenu = BuildTabContextMenu(tab);
 
