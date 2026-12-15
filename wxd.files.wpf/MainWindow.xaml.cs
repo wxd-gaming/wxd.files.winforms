@@ -570,10 +570,9 @@ namespace wxd.files.wpf
         }
 
         private void OnAbout(object sender, RoutedEventArgs e)
-            => Alert.Show(this,
-                "wxd-gaming · WPF 移植版\n\n" +
-                "逻辑层（CSV/XLSX 解析、缓存、设置、比对、工具箱引擎）与 WinForms 版共用同一份源码；\n" +
-                "界面层正在逐个窗口翻译，当前已可用：多窗格浏览、主题切换、字号调整。",
-                "关于");
+        {
+            var dlg = new UpdateForm { Owner = this };
+            dlg.ShowDialog();
+        }
     }
 }

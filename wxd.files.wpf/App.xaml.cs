@@ -82,6 +82,16 @@ namespace wxd.files.wpf
                 catch { try { loading.Close(); } catch { } }
             }
             window.Activate();
+
+            // 界面完全就绪后，延迟 3 秒再触发更新检查（口径同 WinForms Form1）
+            var updateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            updateTimer.Tick += async (_, _) =>
+            {
+                updateTimer.Stop();
+                try { await UpdateHelper.CheckSilentAsync(); }
+                catch { /* 静默 */ }
+            };
+            updateTimer.Start();
         }
 
         /// <summary>UI 线程异常：记录并提示后继续运行，不直接杀进程（和 WinForms 版语义一致）。</summary>
