@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Configuration;
 using System.IO;
 
@@ -113,11 +113,11 @@ namespace wxd.files.winforms
         private const string TrayIconEnabledKey = "TrayIconEnabled";
 
         /// <summary>
-        /// 是否启用托盘图标，默认 true。关闭后不再建托盘图标，点 × 直接退出。
+        /// 是否启用托盘图标，默认 false。关闭后不再建托盘图标，点 × 直接退出。
         /// </summary>
         public static bool TrayIconEnabled
         {
-            get => GetStringValue(TrayIconEnabledKey, "true") == "true";
+            get => GetStringValue(TrayIconEnabledKey, "false") == "true";
             set => SetStringValue(TrayIconEnabledKey, value ? "true" : "false");
         }
 

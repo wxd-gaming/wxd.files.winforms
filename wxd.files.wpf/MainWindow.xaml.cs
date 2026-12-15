@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -19,6 +20,9 @@ namespace wxd.files.wpf
     {
         private readonly List<FilePane> _panes = new();
         private readonly List<Button> _cmdActionButtons = new();
+        private TrayIcon? _trayIcon;
+        private bool _allowExit;
+        private bool _trayHintShown;
 
         public MainWindow()
         {
@@ -28,8 +32,13 @@ namespace wxd.files.wpf
             AppBackground.AttachWindow(this);
             Title = BuildTitle();
             Theme.Changed += OnThemeChanged;
+            Loaded += (_, _) => SyncTrayIcon();
+            Closing += OnMainClosing;
             Closed += (_, _) =>
             {
+                Theme.Changed -= OnThemeChanged;
+                _trayIcon?.Dispose();
+                _trayIcon = null;
                 SaveAllState();
                 // 设置/最近路径是防抖后台写，退出前同步落盘（口径同 WinForms Form1）
                 CsvSettings.FlushSettings();
@@ -309,7 +318,70 @@ namespace wxd.files.wpf
         private void OnOpenSettings(object sender, RoutedEventArgs e)
         {
             var dlg = new SettingsForm { Owner = this };
+            dlg.TrayPreferenceChanged += (_, _) => SyncTrayIcon();
             dlg.ShowDialog();
+            SyncTrayIcon();
+        }
+
+        // ==================== 托盘图标 ====================
+
+        private void OnMainClosing(object? sender, CancelEventArgs e)
+        {
+            if (_allowExit || !CsvSettings.TrayIconEnabled || _trayIcon == null) return;
+            e.Cancel = true;
+            SaveAllState();
+            HideToTray();
+        }
+
+        private void SyncTrayIcon()
+        {
+            bool wanted = CsvSettings.TrayIconEnabled;
+            if (wanted && _trayIcon == null)
+            {
+                try
+                {
+                    _trayIcon = new TrayIcon(this, ShowMainWindow,
+                        () => OnOpenReader(this, new RoutedEventArgs()),
+                        () => OnOpenLogs(this, new RoutedEventArgs()),
+                        () => OnCompareText(this, new RoutedEventArgs()),
+                        () => OnOpenToolbox(this, new RoutedEventArgs()),
+                        () => OnOpenNotes(this, new RoutedEventArgs()),
+                        ExitFromTray);
+                }
+                catch { _trayIcon = null; }
+            }
+            else if (!wanted && _trayIcon != null)
+            {
+                if (!IsVisible) ShowMainWindow();
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
+        }
+
+        private void ShowMainWindow()
+        {
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+        }
+
+        private void HideToTray()
+        {
+            if (!IsVisible) return;
+            Hide();
+            if (!_trayHintShown)
+            {
+                _trayHintShown = true;
+                _trayIcon?.ShowHideBalloon();
+            }
+        }
+
+        private void ExitFromTray()
+        {
+            _allowExit = true;
+            _trayIcon?.Dispose();
+            _trayIcon = null;
+            Close();
         }
 
         private void OnOpenCommands(object sender, RoutedEventArgs e)
