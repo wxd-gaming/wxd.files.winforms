@@ -8,9 +8,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>wxd.files.wpf</RootNamespace>
-    <AssemblyName>wxd.files.wpf</AssemblyName>
+    <AssemblyName>wxd.files.winforms</AssemblyName>
     <ApplicationIcon>..\wxd.files.winforms\app.ico</ApplicationIcon>
-    <AssemblyTitle>wxd-gaming (WPF)</AssemblyTitle>
+    <AssemblyTitle>wxd-gaming</AssemblyTitle>
+    <Company>wxd-gaming</Company>
+    <Authors>wxd-gaming</Authors>
+    <PackageId>wxd-gaming</PackageId>
+    <Copyright>wxd-gaming</Copyright>
+    <Description>wxd-gaming</Description>
+    <AssemblyVersion>$(Version)</AssemblyVersion>
+    <FileVersion>$(Version)</FileVersion>
     <Version>1.0.0.0</Version>
   </PropertyGroup>
 

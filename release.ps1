@@ -8,7 +8,9 @@ param(
     [string]$Version = "",
     [string]$ReleaseNotes = "",
     [switch]$Yes,
-    [switch]$GiteeOnly
+    [switch]$GiteeOnly,
+    [ValidateSet("wpf", "winforms")]
+    [string]$Project = "wpf"
 )
 
 # ============================================
@@ -22,8 +24,13 @@ $GithubOwner = "wxd-gaming"             # GitHub username/organization
 $GithubRepo  = "wxd.files.winforms"     # Repository name
 $GithubRepoUrl = "https://github.com/$GithubOwner/$GithubRepo.git"
 
-$ProjectDir  = Join-Path $PSScriptRoot "wxd.files.winforms"
-$CsprojPath  = Join-Path $ProjectDir "wxd.files.winforms.csproj"
+if ($Project -eq "winforms") {
+    $ProjectDir = Join-Path $PSScriptRoot "wxd.files.winforms"
+    $CsprojPath = Join-Path $ProjectDir "wxd.files.winforms.csproj"
+} else {
+    $ProjectDir = Join-Path $PSScriptRoot "wxd.files.wpf"
+    $CsprojPath = Join-Path $ProjectDir "wxd.files.wpf.csproj"
+}
 $PublishDir  = Join-Path $PSScriptRoot "publish"
 
 # 本仓库实际 remote 可能叫 gitee 而不是 origin，按存在的那个推
@@ -228,6 +235,7 @@ if (Test-Path $PublishDir) {
 $publishArgs = @(
     "publish", $CsprojPath,
     "-c", "Release",
+    "-r", "win-x64",
     "-o", $PublishDir,
     "-p:Version=$Version",
     "-p:AssemblyVersion=$Version",
@@ -551,4 +559,6 @@ if ($githubReleaseUrl) {
 Write-Host "========================================" -ForegroundColor Green
 Write-Host
 
-Read-Host "Press any key to exit..."
+if (-not $Yes) {
+    Read-Host "Press any key to exit..."
+}

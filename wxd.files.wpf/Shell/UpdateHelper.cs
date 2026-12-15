@@ -77,8 +77,8 @@ namespace wxd.files.wpf
         private const string KeySkippedVersions = "UpdateSkippedVersions";
         private const string KeyCurrentVersion = "UpdateCurrentVersion";
 
-        // 只接受本程序的 exe 附件，避免把同仓库 WinForms 版的 exe 下载下来覆盖自己
-        private const string ExpectedExeName = "wxd.files.wpf.exe";
+        // 发布附件沿用老版本文件名，老 WinForms 用户才能直接自动更新到 WPF 版本
+        private const string ExpectedExeName = "wxd.files.winforms.exe";
 
         private static readonly HttpClient _httpClient = CreateHttpClient();
 
@@ -482,6 +482,7 @@ namespace wxd.files.wpf
 
             string? currentExeName = null;
             try { currentExeName = Path.GetFileName(GetCurrentExePath()); } catch { }
+            string? currentNameUrl = null;
 
             foreach (var asset in assets.EnumerateArray())
             {
@@ -493,11 +494,12 @@ namespace wxd.files.wpf
                 var name = asset.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "" : "";
                 if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (name.Equals(ExpectedExeName, StringComparison.OrdinalIgnoreCase)
-                    || (!string.IsNullOrEmpty(currentExeName) && name.Equals(currentExeName, StringComparison.OrdinalIgnoreCase)))
+                if (name.Equals(ExpectedExeName, StringComparison.OrdinalIgnoreCase))
                     return url;
+                if (!string.IsNullOrEmpty(currentExeName) && name.Equals(currentExeName, StringComparison.OrdinalIgnoreCase))
+                    currentNameUrl ??= url;
             }
-            return null;
+            return currentNameUrl;
         }
 
         /// <summary>从 Release body 中提取纯更新日志（去掉 MD5 等元信息行）</summary>
