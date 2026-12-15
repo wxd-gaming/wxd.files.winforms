@@ -66,8 +66,9 @@ namespace wxd.files.winforms
         private string _initialContentFilter = "";
         private List<ColumnLinkConfig> _columnLinks = new();
         // CellFormatting 逐单元格跑：预先算好"哪些原始列有列关联"，无关联的列直接跳过
-        private List<ColumnLinkConfig> _relevantColumnLinks = new();
-        private bool[] _columnLinkFlags = Array.Empty<bool>();
+        private ColumnLinkPlan _linkPlan = new();
+        // 逐格取相对路径会每格做一次 substring，随计划一起缓存
+        private string _linkRelPath = "";
         private List<(string display, string fullPath)> _fileEntries = new();
         private List<int> _visibleColumnIndices = new();
         /// <summary>冻结列数（显示列口径，冻结最左侧 N 列；0 = 不冻结），按文件持久化</summary>
@@ -1568,12 +1569,8 @@ namespace wxd.files.winforms
                     _columnCheckStates[i] = true;
             }
 
-            _columnLinks = CsvSettings.GetColumnLinksByDirectory(FrozenDir);
-            // ★ 对引用模板的列，从模板加载最新配置填充运行时数据
-            foreach (var link in _columnLinks)
-            {
-                link.RefreshFromTemplate();
-            }
+            // ★ 读目录级关联配置；引用模板的列从模板加载最新配置填充运行时数据
+            _columnLinks = ColumnLinkChecker.LoadLinks(FrozenDir);
             RebuildColumnLinkPlans();
             // ★ 后台异步构建关联 lookup，不阻塞表格显示
             if (_columnLinks.Count > 0)
@@ -3639,23 +3636,7 @@ namespace wxd.files.winforms
         private static Dictionary<int, HashSet<int>> MergeMatchCells(
             Dictionary<int, HashSet<int>> dict1,
             Dictionary<int, HashSet<int>> dict2)
-        {
-            if (dict1.Count == 0) return dict2;
-            if (dict2.Count == 0) return dict1;
-            var merged = new Dictionary<int, HashSet<int>>(dict1);
-            foreach (var (row, cols) in dict2)
-            {
-                if (merged.TryGetValue(row, out var existing))
-                {
-                    existing.UnionWith(cols);
-                }
-                else
-                {
-                    merged[row] = new HashSet<int>(cols);
-                }
-            }
-            return merged;
-        }
+            => TableIndexMapper.Merge(dict1, dict2);
 
         /// <summary>
         /// 冻结行场景的异步加载版本（带进度条）。
@@ -4659,8 +4640,18 @@ namespace wxd.files.winforms
                     if (!isUnsavedRow)
                     {
                         // ★ 列关联颜色检查
-                        ColumnLinkChecker.CheckCellColor(_cache, e, _visibleColumnIndices, _dataGrid, _filePath, FrozenDir,
-                            _columnLinks, _relevantColumnLinks, _columnLinkFlags);
+                        var linkState = ColumnLinkChecker.CheckCell(_cache, _linkPlan, _linkRelPath,
+                            OriginalColIndex(e.ColumnIndex), e.Value?.ToString());
+                        if (linkState == LinkCellState.Missing)
+                        {
+                            e.CellStyle.BackColor = Theme.CellTint(Color.FromArgb(255, 180, 180));
+                            e.CellStyle.SelectionBackColor = Theme.CellTint(Color.FromArgb(255, 150, 150));
+                        }
+                        else if (linkState == LinkCellState.Ok)
+                        {
+                            e.CellStyle.BackColor = _dataGrid.DefaultCellStyle.BackColor;
+                            e.CellStyle.SelectionBackColor = _dataGrid.DefaultCellStyle.SelectionBackColor;
+                        }
                         if (_highlightsReady && _highlightRows.Contains(e.RowIndex))
                         {
                             e.CellStyle.BackColor = Theme.CellTint(Color.FromArgb(255, 255, 200));
@@ -4959,22 +4950,17 @@ namespace wxd.files.winforms
         /// </summary>
         private void RebuildColumnLinkPlans()
         {
-            _relevantColumnLinks = new List<ColumnLinkConfig>();
-            _columnLinkFlags = new bool[_dataTable?.Columns.Count ?? 0];
-            if (_columnLinks.Count == 0 || _dataTable == null) return;
+            _linkRelPath = GetCurrentRelativePath();
+            _linkPlan = ColumnLinkChecker.BuildPlan(_columnLinks, _linkRelPath,
+                Path.GetFileName(_filePath), _dataTable?.Columns.Count ?? 0);
+        }
 
-            string currentRel = GetCurrentRelativePath();
-            string fileName = Path.GetFileName(_filePath);
-
-            foreach (var link in _columnLinks)
-            {
-                if (link.FieldLinks == null || link.FieldLinks.Count == 0) continue;
-                if (!LinkSourceMatcher.Matches(link.SourceFile, currentRel, fileName)) continue;
-
-                _relevantColumnLinks.Add(link);
-                if ((uint)link.SourceColumnIndex < (uint)_columnLinkFlags.Length)
-                    _columnLinkFlags[link.SourceColumnIndex] = true;
-            }
+        /// <summary>显示列索引 → 原始列索引（隐藏列会让两者错位）。</summary>
+        private int OriginalColIndex(int displayColIndex)
+        {
+            if (displayColIndex >= 0 && displayColIndex < _visibleColumnIndices.Count)
+                return _visibleColumnIndices[displayColIndex];
+            return displayColIndex;
         }
 
         /// <summary>后台异步构建关联 lookup，不阻塞 UI（fire-and-forget，内部防重入）</summary>

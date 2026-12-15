@@ -135,6 +135,12 @@ namespace wxd.files.winforms.RegressionTests
             // 主题选中行可读性（16 套配色对比度 + 日志列表取色）
             RunThemeContrastTests();
 
+            // 表格高级过滤表达式（and / or / like / @line / 列名解析）
+            RunTableFilterTests();
+
+            // 列关联判定与提示（染色口径 + Tips 内容）
+            RunColumnLinkTests();
+
             Console.WriteLine();
             Console.WriteLine($"通过 {_passed}  失败 {_failed}  跳过 {_skipped}");
             return _failed == 0 ? 0 : 1;

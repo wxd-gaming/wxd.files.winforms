@@ -31,6 +31,30 @@ namespace wxd.files.winforms
         }
 
         /// <summary>
+        /// 合并两份匹配单元格字典（原始行 → 原始列集合）：内容搜索一份、高级过滤一份。
+        /// 任一为空直接返回另一份，避免大表过滤时白建一次字典。
+        /// </summary>
+        internal static Dictionary<int, HashSet<int>> Merge(
+            Dictionary<int, HashSet<int>> a, Dictionary<int, HashSet<int>> b)
+        {
+            if (a.Count == 0) return b;
+            if (b.Count == 0) return a;
+            var merged = new Dictionary<int, HashSet<int>>(a);
+            foreach (var (row, cols) in b)
+            {
+                if (merged.TryGetValue(row, out var existing))
+                {
+                    // existing 和入参 a 共享同一个集合，直接 UnionWith 会把调用方的字典改掉
+                    var union = new HashSet<int>(existing);
+                    union.UnionWith(cols);
+                    merged[row] = union;
+                }
+                else merged[row] = new HashSet<int>(cols);
+            }
+            return merged;
+        }
+
+        /// <summary>
         /// 把匹配单元格（原始行列索引）翻译成显示行列索引，分成冻结行区与内容区两本字典。
         /// </summary>
         /// <param name="visibleRowIndices">
