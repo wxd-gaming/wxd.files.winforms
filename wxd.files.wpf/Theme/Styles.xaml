@@ -16,7 +16,7 @@
         <Setter Property="BorderBrush" Value="{DynamicResource Tk.Accent}" />
         <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
         <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
-        <Setter Property="Padding" Value="12,4" />
+        <Setter Property="Padding" Value="12,2" />
         <Setter Property="MinHeight" Value="{DynamicResource Tk.ButtonHeight}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="SnapsToDevicePixels" Value="True" />

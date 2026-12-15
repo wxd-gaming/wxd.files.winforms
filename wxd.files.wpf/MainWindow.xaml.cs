@@ -97,7 +97,7 @@ namespace wxd.files.wpf
             {
                 var ft = new FormattedText(t, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
                     typeface, Theme.BodySize, Brushes.Black, 96);
-                double w = Math.Max(84, ft.Width + 24);
+                double w = Math.Max(84, Math.Ceiling(ft.WidthIncludingTrailingWhitespace) + 28);
                 if (w > max) max = w;
             }
             // 对齐 WinForms LayoutTopBar：主操作按钮统一宽度、高度 RowH+4；顶栏高 BarHeight+6
@@ -349,7 +349,8 @@ namespace wxd.files.wpf
             var typeface = new Typeface(Theme.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
             var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
                 typeface, Theme.BodySize, Brushes.Black, 1.0);
-            double width = Math.Max(52, ft.WidthIncludingTrailingWhitespace + 24);
+            // TkButton 水平内边距 12×2 + 边框 2 + 字体渲染余量，避免末尾字符被裁掉
+            double width = Math.Max(52, Math.Ceiling(ft.WidthIncludingTrailingWhitespace) + 30);
             var btn = new Button
             {
                 Content = text,

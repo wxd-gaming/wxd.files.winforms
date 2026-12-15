@@ -197,6 +197,10 @@ namespace wxd.files.wpf
                 IsReadOnly = true,
                 TextWrapping = TextWrapping.Wrap,
                 AcceptsReturn = true,
+                // TkInput 样式默认垂直居中；预览框要像 WinForms 多行 TextBox 一样从左上角开始排并自动换行
+                VerticalContentAlignment = VerticalAlignment.Top,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                TextAlignment = TextAlignment.Left,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 BorderThickness = new Thickness(0),
@@ -392,7 +396,8 @@ namespace wxd.files.wpf
             catch { return 0; }
         }
 
-        private static double FitWidth(string text) => Math.Max(52, MeasureText(text, Theme.Ui, Theme.BodySize) + 24);
+        // TkButton 水平内边距 12×2 + 边框 2 + 字体渲染余量，避免按钮文字末尾被裁掉
+        private static double FitWidth(string text) => Math.Max(52, MeasureText(text, Theme.Ui, Theme.BodySize) + 30);
 
         private static void Place(Canvas canvas, UIElement el, double x, double y, double? width = null, double? height = null)
         {
@@ -1146,12 +1151,16 @@ namespace wxd.files.wpf
             {
                 _txtDetail.Text = "";
                 _txtDetail.ToolTip = null;
+                _txtDetail.CaretIndex = 0;
+                _txtDetail.ScrollToHome();
                 return;
             }
             bool over64 = false;
             string full = ReadLineFull(idx, out over64) ?? "";
             bool capped = full.Length > DETAIL_LINE_LIMIT;
             _txtDetail.Text = capped ? full.Substring(0, DETAIL_LINE_LIMIT) : full;
+            _txtDetail.CaretIndex = 0;
+            _txtDetail.ScrollToHome();
             long lineBytes = 0;
             var off = _lineOffsets;
             if (off != null && idx < off.Length)

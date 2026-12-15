@@ -45,7 +45,7 @@ namespace wxd.files.wpf
         private int _tab; // 0 = 界面，1 = 背景图
 
         private const int Pad = 16;
-        private const int RowH = 26;
+        private int RowH => Math.Max(26, Theme.P.ButtonHeight);
 
         private static readonly string[] LayoutNames =
         {
@@ -291,7 +291,7 @@ namespace wxd.files.wpf
             _lblFile.Margin = new Thickness(0, 0, 6, 0);
             fileRow.Children.Add(_lblFile);
             _btnPick = DialogUi.Btn("选择图片…");
-            _btnPick.Width = 112;
+            _btnPick.MinWidth = 112;
             _btnPick.Height = RowH;
             _btnPick.VerticalAlignment = VerticalAlignment.Center;
             _btnPick.Click += (_, _) => PickImage();
@@ -385,7 +385,7 @@ namespace wxd.files.wpf
 
             // 移除按钮
             _btnRemove = DialogUi.Btn("移除背景图");
-            _btnRemove.Width = 120;
+            _btnRemove.MinWidth = 120;
             _btnRemove.Height = RowH;
             _btnRemove.HorizontalAlignment = HorizontalAlignment.Left;
             _btnRemove.Margin = new Thickness(0, 0, 0, 12);
