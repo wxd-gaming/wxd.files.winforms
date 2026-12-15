@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -93,6 +93,7 @@ namespace wxd.files.winforms
         public static double TitleSize { get; private set; }
         public static double CaptionSize { get; private set; }
         public static double MonoSize { get; private set; }
+        public static double CodeSize { get; private set; }
 
         /// <summary>皮肤或明暗变了。WPF 侧画刷走 DynamicResource 会自动跟随，这个事件给需要重建内容的地方（壁纸合成、原生调用）。</summary>
         public static event Action? Changed;
@@ -160,10 +161,14 @@ namespace wxd.files.winforms
             Mono = new FontFamily("Consolas");
             Code = new FontFamily("Consolas");
             BodySize = px;
-            ListSize = px + (px >= 14 ? 0.5 : 1);
-            TitleSize = px + 2;
-            CaptionSize = Math.Max(10, px - 1);
-            MonoSize = Math.Max(10, px - 0.5);
+            // WinForms 的档位按磅定义（List = +0.5pt、Title = +2pt、Mono = -0.5pt、Caption = -1pt、Code = +1pt），
+            // WPF FontSize 单位是 px，统一按 96/72 换算，避免两边字号差半档。
+            const double ptToPx = 96.0 / 72.0;
+            ListSize = px + 0.5 * ptToPx;
+            TitleSize = px + 2.0 * ptToPx;
+            CaptionSize = Math.Max(7.5 * ptToPx, px - 1.0 * ptToPx);
+            MonoSize = Math.Max(8.0 * ptToPx, px - 0.5 * ptToPx);
+            CodeSize = px + 1.0 * ptToPx;
         }
 
         /// <summary>把当前令牌推进应用级资源，XAML 用 {DynamicResource Tk.xxx} 取。</summary>
@@ -193,6 +198,12 @@ namespace wxd.files.winforms
             Brush("Mark", P.Mark);
             Brush("Danger", P.Danger);
 
+            // 数据列表/表格内容底：不参与低透明度穿透，壁纸开启时由 AppBackground 换成 WinForms 同档强遮罩
+            Brush("DataSurface", P.Surface);
+            Brush("DataZebra", P.Zebra);
+            Brush("DataHeader", P.Header);
+            Brush("DataRowHead", P.RowHead);
+
             // WPF 的尺寸属性都是 double，这里直接发 double，
             // 否则 {DynamicResource Tk.RowHeight} 赋给 MinHeight 会 InvalidCast
             res["Tk.RowHeight"] = (double)P.RowHeight;
@@ -207,11 +218,47 @@ namespace wxd.files.winforms
             res["Tk.FontSizeList"] = ListSize;
             res["Tk.FontSizeTitle"] = TitleSize;
             res["Tk.FontSizeCaption"] = CaptionSize;
+            res["Tk.FontSizeMono"] = MonoSize;
+            res["Tk.FontSizeCode"] = CodeSize;
+
+            var success = Signal(Color.FromRgb(22, 163, 74));
+            res["Tk.Success"] = Frozen(success);
+            res["Tk.SuccessText"] = Frozen(IsDark(success) ? Colors.White : (Dark ? P.Window : P.Text));
+            res["Tk.BreadcrumbLink"] = Frozen(Signal(Color.FromRgb(0, 102, 204)));
+            res["Tk.BreadcrumbBack"] = Frozen(CellTint(Color.FromRgb(234, 243, 252)));
+            res["Tk.BreadcrumbHover"] = Frozen(CellTint(Color.FromRgb(210, 230, 250)));
+
+            // 顶栏背景栏（对齐 WinForms ThemeTopBar.ShelfTones / TitleColor）
+            var shelfFill = Mix(P.Chrome, P.Accent, Dark ? 0.24 : 0.20);
+            var shelfTop = Mix(shelfFill, Colors.White, Dark ? 0.06 : 0.10);
+            var shelfBottom = Mix(shelfFill, Colors.Black, Dark ? 0.10 : 0.07);
+            res["Tk.ShelfGradient"] = Grad(shelfTop, shelfBottom);
+            res["Tk.ShelfBorder"] = Frozen(Mix(shelfFill, P.Text, Dark ? 0.18 : 0.22));
+            bool lighten = IsDark(shelfTop);
+            var title = P.Text;
+            for (int i = 0; i < 40 &&
+                Math.Min(AppBackground.WorstContrastOnTint(title, shelfTop, 0.94f),
+                         AppBackground.WorstContrastOnTint(title, shelfBottom, 0.94f)) < 4.6; i++)
+                title = Mix(title, lighten ? Colors.White : Colors.Black, 0.05);
+            res["Tk.TopTitle"] = Frozen(title);
+
+            // 顶栏主操作浮雕按钮渐变色（对齐 WinForms ThemeButton.PaintRaised）
+            res["Tk.RaisedGradient"] = Grad(Mix(P.Accent, Colors.White, 0.22), Mix(P.Accent, Colors.Black, 0.09));
+            res["Tk.RaisedGradientHover"] = Grad(Mix(P.Accent, Colors.White, 0.32), Mix(P.Accent, Colors.Black, 0.02));
+            res["Tk.RaisedGradientPress"] = Grad(Mix(P.Accent, Colors.Black, 0.12), Mix(P.Accent, Colors.White, 0.06));
+            res["Tk.RaisedBorder"] = Frozen(Mix(P.Accent, Colors.Black, 0.26));
         }
 
         private static SolidColorBrush Frozen(Color c)
         {
             var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+
+        private static LinearGradientBrush Grad(Color top, Color bottom)
+        {
+            var b = new LinearGradientBrush(top, bottom, 90);
             b.Freeze();
             return b;
         }

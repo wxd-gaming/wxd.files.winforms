@@ -17,6 +17,13 @@ namespace wxd.files.wpf
 
         protected override void OnStartup(StartupEventArgs e)
         {
+            // 所有 Window（含之后新建的对话框）在 Loaded 后统一下发深色标题栏，避免漏调 Theme.ApplyCaption
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
+                new RoutedEventHandler((s, _) =>
+                {
+                    if (s is Window w) Theme.ApplyCaption(w);
+                }));
+
             DispatcherUnhandledException += OnDispatcherUnhandledException;
             AppDomain.CurrentDomain.UnhandledException += (_, args) =>
                 FatalLog.Log(args.ExceptionObject as Exception, "非 UI 线程未处理异常");
@@ -41,6 +48,10 @@ namespace wxd.files.wpf
             base.OnStartup(e);
 
             Theme.Initialize();
+            AppBackground.Initialize();
+
+            // 与 WinForms Form1 一致：启动前加载已保存的窗格页签/目录状态，否则每次重启都回落默认目录
+            AppStateStore.Load();
 
             var window = new MainWindow();
             MainWindow = window;

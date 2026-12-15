@@ -5,6 +5,7 @@
       主题令牌样式层：颜色/字体全部经 DynamicResource 取 App.xaml 里由 Theme.Publish() 推入的
       Tk.* 资源，切皮肤时只换画刷对象，这些模板会自动重画——对应 WinForms 里
       ThemeControls/ThemeRecolor/ThemeRefresh 三个文件手工整树刷色的那套机制。
+      所有列表/下拉/菜单都是纯色平铺，只跟随主题令牌，不保留系统默认模板的渐变。
     -->
 
     <!-- ============ 圆角按钮 ============ -->
@@ -12,7 +13,7 @@
     <Style x:Key="TkButton" TargetType="Button">
         <Setter Property="Background" Value="{DynamicResource Tk.Accent}" />
         <Setter Property="Foreground" Value="{DynamicResource Tk.AccentText}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource Tk.Border}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Tk.Accent}" />
         <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
         <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
         <Setter Property="Padding" Value="12,4" />
@@ -46,10 +47,66 @@
         </Setter>
     </Style>
 
-    <!-- 次要动作：表面底 + 边框，hover 起一层 Hover 色 -->
+    <!-- 顶栏浮雕主按钮（对齐 WinForms ThemeButton.Raised：圆角大、上亮下暗、顶面高光、底部投影） -->
+    <Style x:Key="TkRaisedButton" TargetType="Button">
+        <Setter Property="Background" Value="{DynamicResource Tk.RaisedGradient}" />
+        <Setter Property="Foreground" Value="{DynamicResource Tk.AccentText}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Tk.RaisedBorder}" />
+        <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+        <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+        <Setter Property="Padding" Value="12,4" />
+        <Setter Property="MinHeight" Value="{DynamicResource Tk.ButtonHeight}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid Margin="2,1,2,4">
+                        <Border CornerRadius="11" Background="#3A000000" Margin="0,2,0,0" />
+                        <Border x:Name="bd" CornerRadius="11"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="0.55*" />
+                                    <RowDefinition Height="0.45*" />
+                                </Grid.RowDefinitions>
+                                <Border x:Name="gloss" Grid.Row="0" CornerRadius="10,10,0,0"
+                                        Margin="1,1,1,0" IsHitTestVisible="False">
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#46FFFFFF" Offset="0" />
+                                            <GradientStop Color="#00FFFFFF" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                                <ContentPresenter Grid.RowSpan="2" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.RaisedGradientHover}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.RaisedGradientPress}" />
+                            <Setter TargetName="gloss" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.5" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 次要按钮：透出父容器底色 + 1px 描边，hover 铺 Hover 色（对齐 WinForms ThemeButton 非主按钮） -->
     <Style x:Key="TkGhostButton" TargetType="Button" BasedOn="{StaticResource TkButton}">
-        <Setter Property="Background" Value="{DynamicResource Tk.Surface}" />
+        <Setter Property="Background" Value="Transparent" />
         <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Tk.Border}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
@@ -64,7 +121,39 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Hover}" />
-                            <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Tk.Accent}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Selection}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="bd" Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- WinForms ThemeButton.Ghost：无底无框、Muted 文字，仅在悬停时浮出 Hover 底与描边 -->
+    <Style x:Key="TkFlatGhostButton" TargetType="Button" BasedOn="{StaticResource TkButton}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="bd"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="{DynamicResource Tk.Radius}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Hover}" />
+                            <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Tk.Border}" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Selection}" />
@@ -82,6 +171,14 @@
     <Style x:Key="TkDangerButton" TargetType="Button" BasedOn="{StaticResource TkButton}">
         <Setter Property="Background" Value="{DynamicResource Tk.Danger}" />
         <Setter Property="Foreground" Value="{DynamicResource Tk.AccentText}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Tk.Danger}" />
+    </Style>
+
+    <!-- VCS 更新按钮：WinForms FillOverride 用 Signal 绿 -->
+    <Style x:Key="TkSuccessButton" TargetType="Button" BasedOn="{StaticResource TkButton}">
+        <Setter Property="Background" Value="{DynamicResource Tk.Success}" />
+        <Setter Property="Foreground" Value="{DynamicResource Tk.SuccessText}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Tk.Success}" />
     </Style>
 
     <!-- 图标/紧凑按钮：无边框无底，只在 hover 时浮出底色 -->
@@ -138,6 +235,8 @@
         <Setter Property="Background" Value="{DynamicResource Tk.Surface}" />
         <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
         <Setter Property="CaretBrush" Value="{DynamicResource Tk.Text}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource Tk.Selection}" />
+        <Setter Property="SelectionTextBrush" Value="{DynamicResource Tk.SelectionText}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Tk.Border}" />
         <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
         <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
@@ -164,6 +263,39 @@
         </Setter>
     </Style>
 
+    <!-- 下拉项：纯色平铺，没有系统默认的蓝色渐变高亮 -->
+    <Style x:Key="TkComboItem" TargetType="ComboBoxItem">
+        <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+        <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+        <Setter Property="Padding" Value="6,4" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                    <Border x:Name="bd" Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                        <ContentPresenter VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Selection}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                        </Trigger>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Hover}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style x:Key="TkCombo" TargetType="ComboBox">
         <Setter Property="Background" Value="{DynamicResource Tk.Surface}" />
         <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
@@ -172,13 +304,201 @@
         <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
         <Setter Property="MinHeight" Value="{DynamicResource Tk.ButtonHeight}" />
         <Setter Property="Padding" Value="8,2" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="ItemContainerStyle" Value="{StaticResource TkComboItem}" />
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBox">
+                    <Grid x:Name="templateRoot" SnapsToDevicePixels="True">
+                        <Border x:Name="bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="{DynamicResource Tk.Radius}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="18" />
+                                </Grid.ColumnDefinitions>
+                                <ContentPresenter x:Name="ContentSite" Grid.Column="0"
+                                                  IsHitTestVisible="False"
+                                                  Content="{TemplateBinding SelectionBoxItem}"
+                                                  ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                                  ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                                  ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
+                                                  Margin="6,0,4,0" VerticalAlignment="Center"
+                                                  HorizontalAlignment="Left" />
+                                <TextBox x:Name="PART_EditableTextBox" Grid.Column="0" Visibility="Hidden"
+                                         Background="Transparent" BorderThickness="0"
+                                         Foreground="{TemplateBinding Foreground}"
+                                         CaretBrush="{DynamicResource Tk.Text}"
+                                         SelectionBrush="{DynamicResource Tk.Selection}"
+                                         SelectionTextBrush="{DynamicResource Tk.SelectionText}"
+                                         FontFamily="{TemplateBinding FontFamily}"
+                                         FontSize="{TemplateBinding FontSize}"
+                                         Margin="5,0,2,0" VerticalAlignment="Center"
+                                         Focusable="True" IsReadOnly="{TemplateBinding IsReadOnly}" />
+                                <Border Grid.Column="1" x:Name="arrowArea"
+                                        BorderBrush="{DynamicResource Tk.Border}" BorderThickness="1,0,0,0"
+                                        Background="Transparent">
+                                    <Path x:Name="arrow" Data="M 0,0 L 8,0 L 4,5 Z"
+                                          Fill="{DynamicResource Tk.Muted}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          SnapsToDevicePixels="True" />
+                                </Border>
+                                <ToggleButton x:Name="toggleButton" Grid.ColumnSpan="2"
+                                              Focusable="False" ClickMode="Press" Cursor="Hand"
+                                              IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                              Background="Transparent" BorderThickness="0">
+                                    <ToggleButton.Template>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border Background="Transparent" />
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                </ToggleButton>
+                            </Grid>
+                        </Border>
+                        <Popup x:Name="PART_Popup" AllowsTransparency="True" Focusable="False"
+                               Placement="Bottom" VerticalOffset="2" PopupAnimation="None"
+                               IsOpen="{TemplateBinding IsDropDownOpen}">
+                            <Border x:Name="dropDownBorder"
+                                    MinWidth="{TemplateBinding ActualWidth}"
+                                    MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                    Background="{DynamicResource Tk.Surface}"
+                                    BorderBrush="{DynamicResource Tk.Border}"
+                                    BorderThickness="1"
+                                    CornerRadius="{DynamicResource Tk.Radius}"
+                                    SnapsToDevicePixels="True">
+                                <ScrollViewer CanContentScroll="True" SnapsToDevicePixels="True">
+                                    <StackPanel IsItemsHost="True"
+                                                KeyboardNavigation.DirectionalNavigation="Contained" />
+                                </ScrollViewer>
+                            </Border>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsEditable" Value="True">
+                            <Setter TargetName="ContentSite" Property="Visibility" Value="Hidden" />
+                            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Tk.Accent}" />
+                        </Trigger>
+                        <Trigger Property="IsDropDownOpen" Value="True">
+                            <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Tk.Accent}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="bd" Property="Opacity" Value="0.55" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
+    <!-- 复选框：14px 勾框 + 6px 间距，选中 Accent 实底白勾（对齐 WinForms ThemeCheckBox） -->
     <Style x:Key="TkCheck" TargetType="CheckBox">
         <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
         <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
         <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <StackPanel Orientation="Horizontal" Background="Transparent">
+                        <Border x:Name="box" Width="14" Height="14" CornerRadius="3"
+                                Background="{DynamicResource Tk.Surface}"
+                                BorderBrush="{DynamicResource Tk.Border}" BorderThickness="1"
+                                VerticalAlignment="Center" SnapsToDevicePixels="True">
+                            <Path x:Name="mark" Data="M 3,7 L 6,10 L 11,3.5"
+                                  Stroke="White" StrokeThickness="1.8"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                  Visibility="Collapsed" />
+                        </Border>
+                        <ContentPresenter Margin="6,0,0,0" VerticalAlignment="Center"
+                                          RecognizesAccessKey="True" />
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="box" Property="Background" Value="{DynamicResource Tk.Accent}" />
+                            <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Tk.Accent}" />
+                            <Setter TargetName="mark" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+                            <Setter TargetName="box" Property="Opacity" Value="0.55" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 未显式指定样式的复选框（如列管理表格内嵌勾选框）也走同一套皮肤 -->
+    <Style TargetType="CheckBox" BasedOn="{StaticResource TkCheck}" />
+
+    <!-- 滑块：纯色轨道 + Accent 已选段 + 圆形滑块，不用系统 Aero 渐变 -->
+    <Style TargetType="Slider">
+        <Setter Property="Height" Value="22" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Slider">
+                    <Grid Background="Transparent">
+                        <Grid Height="14" VerticalAlignment="Center">
+                            <Border Height="4" CornerRadius="2"
+                                    Background="{DynamicResource Tk.Border}" Margin="6,0" />
+                        </Grid>
+                        <Track x:Name="PART_Track">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False" Cursor="Hand">
+                                    <RepeatButton.Template>
+                                        <ControlTemplate TargetType="RepeatButton">
+                                            <Grid Height="14" Background="Transparent">
+                                                <Border Height="4" CornerRadius="2"
+                                                        Background="{DynamicResource Tk.Accent}" Margin="6,0,0,0" />
+                                            </Grid>
+                                        </ControlTemplate>
+                                    </RepeatButton.Template>
+                                </RepeatButton>
+                            </Track.DecreaseRepeatButton>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False" Cursor="Hand">
+                                    <RepeatButton.Template>
+                                        <ControlTemplate TargetType="RepeatButton">
+                                            <Grid Height="14" Background="Transparent" />
+                                        </ControlTemplate>
+                                    </RepeatButton.Template>
+                                </RepeatButton>
+                            </Track.IncreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Width="14" Height="14" Focusable="False">
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border Width="14" Height="14" CornerRadius="7"
+                                                    Background="{DynamicResource Tk.Accent}"
+                                                    BorderBrush="{DynamicResource Tk.Surface}"
+                                                    BorderThickness="2" />
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <!-- ============ 容器 ============ -->
@@ -211,12 +531,12 @@
     </Style>
 
     <Style x:Key="TkHeaderText" TargetType="TextBlock" BasedOn="{StaticResource TkText}">
-        <Setter Property="FontFamily" Value="{DynamicResource Tk.FontHead}" />
         <Setter Property="FontSize" Value="{DynamicResource Tk.FontSizeTitle}" />
     </Style>
 
     <Style x:Key="TkCodeText" TargetType="TextBlock" BasedOn="{StaticResource TkText}">
         <Setter Property="FontFamily" Value="{DynamicResource Tk.FontCode}" />
+        <Setter Property="FontSize" Value="{DynamicResource Tk.FontSizeCode}" />
     </Style>
 
     <!-- ============ 列表 / 表格 ============ -->
@@ -260,10 +580,124 @@
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto" />
     </Style>
 
-    <Style x:Key="TkTreeItem" TargetType="TreeViewItem">
+    <!-- 未单独指定容器样式的表格行（列管理/目标列选择等 GridView）也走平铺皮肤色 -->
+    <Style TargetType="ListViewItem">
+        <Setter Property="Background" Value="Transparent" />
         <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
         <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
-        <Setter Property="FontSize" Value="{DynamicResource Tk.FontSizeList}" />
+        <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Margin" Value="0" />
+        <Setter Property="MinHeight" Value="{DynamicResource Tk.RowHeight}" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListViewItem">
+                    <Border x:Name="bd" Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                        <GridViewRowPresenter VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Hover}" />
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Selection}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 树展开三角：常驻实心三角，展开后转 90°（对齐 WinForms 自绘三角） -->
+    <Style x:Key="TkTreeExpander" TargetType="ToggleButton">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Width" Value="16" />
+        <Setter Property="Height" Value="{DynamicResource Tk.RowHeight}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Border Background="Transparent">
+                        <Path x:Name="glyph" Data="M 0,0 L 8,4 L 0,8 Z"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              RenderTransformOrigin="0.5,0.5" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="glyph" Property="RenderTransform">
+                                <Setter.Value>
+                                    <RotateTransform Angle="90" />
+                                </Setter.Value>
+                            </Setter>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 树节点：整行平铺选中底，不保留系统默认的蓝色高亮 -->
+    <Style x:Key="TkTreeItem" TargetType="TreeViewItem">
+        <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+        <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TreeViewItem">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Border x:Name="rowBg" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2"
+                                Background="{TemplateBinding Background}"
+                                MinHeight="{DynamicResource Tk.RowHeight}" />
+                        <ToggleButton x:Name="Expander" Grid.Row="0" Grid.Column="0"
+                                      Style="{StaticResource TkTreeExpander}"
+                                      Foreground="{DynamicResource Tk.Muted}"
+                                      IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"
+                                      ClickMode="Press" />
+                        <Border Grid.Row="0" Grid.Column="1" Background="Transparent" Padding="2,0,4,0">
+                            <ContentPresenter x:Name="PART_Header" ContentSource="Header"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                        <ItemsPresenter x:Name="ItemsHost" Grid.Row="1" Grid.Column="1" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsExpanded" Value="False">
+                            <Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="HasItems" Value="False">
+                            <Setter TargetName="Expander" Property="Visibility" Value="Hidden" />
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsSelected" Value="False" />
+                                <Condition Property="IsMouseOver" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="rowBg" Property="Background" Value="{DynamicResource Tk.Hover}" />
+                        </MultiTrigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="rowBg" Property="Background" Value="{DynamicResource Tk.Selection}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                            <Setter TargetName="Expander" Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <Style x:Key="TkTree" TargetType="TreeView">
@@ -272,8 +706,36 @@
         <Setter Property="ItemContainerStyle" Value="{StaticResource TkTreeItem}" />
     </Style>
 
+    <!-- 目录页签关闭按钮：悬停圆形底 + 红色 × -->
+    <Style x:Key="TkTabCloseButton" TargetType="Button">
+        <Setter Property="Width" Value="14" />
+        <Setter Property="Height" Value="14" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Margin" Value="6,0,0,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+        <Setter Property="FontSize" Value="10" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid Background="Transparent">
+                        <Ellipse x:Name="hoverBg" Fill="Transparent" />
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          TextElement.Foreground="{TemplateBinding Foreground}" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="hoverBg" Property="Fill" Value="{DynamicResource Tk.Hover}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.Danger}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 
-    <!-- 页签条里的目录页签：选中用表面底 + 顶部 Accent 条，右侧带关闭按钮 -->
+    <!-- 目录页签：选中用表面底 + 底部 2px Accent 线，正文常规字重（对齐 WinForms TabbedFileBrowserPanel） -->
     <Style x:Key="TkTabButton" TargetType="Button">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
@@ -284,17 +746,24 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="bd" Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="0,2,1,0"
-                            Padding="12,4">
-                        <ContentPresenter VerticalAlignment="Center" />
+                    <Border x:Name="bd" Background="{TemplateBinding Background}" Padding="10,0">
+                        <Grid>
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
+                            <Border x:Name="accentLine" Height="2" VerticalAlignment="Bottom"
+                                    Background="{DynamicResource Tk.Accent}" Visibility="Collapsed" />
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsMouseOver" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Hover}" />
+                        </MultiTrigger>
                         <DataTrigger Binding="{Binding IsActive}" Value="True">
                             <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Surface}" />
-                            <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Tk.Accent}" />
+                            <Setter TargetName="accentLine" Property="Visibility" Value="Visible" />
                             <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
-                            <Setter Property="FontWeight" Value="SemiBold" />
                         </DataTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -302,24 +771,28 @@
         </Setter>
     </Style>
 
-    <!-- 面包屑：淡底小胶囊 -->
-    <Style x:Key="TkCrumbButton" TargetType="Button">
-        <Setter Property="Background" Value="{DynamicResource Tk.Hover}" />
-        <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
-        <Setter Property="BorderThickness" Value="0" />
-        <Setter Property="Padding" Value="6,1" />
-        <Setter Property="MinHeight" Value="0" />
+    <!-- 页签条上的 "+" 新增按钮：悬停变 Accent 色 -->
+    <Style x:Key="TkTabAddButton" TargetType="Button">
+        <Setter Property="Width" Value="26" />
+        <Setter Property="Height" Value="22" />
+        <Setter Property="Padding" Value="0" />
         <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+        <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+        <Setter Property="FontSize" Value="11" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="bd" Background="{TemplateBinding Background}"
-                            CornerRadius="3" Padding="{TemplateBinding Padding}">
-                        <ContentPresenter VerticalAlignment="Center" />
+                    <Border Background="Transparent">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          TextElement.Foreground="{TemplateBinding Foreground}" />
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Selection}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.Accent}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.4" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -327,38 +800,61 @@
         </Setter>
     </Style>
 
-    <!-- ============ 标签页 ============ -->
+    <!-- 面包屑：Caption 字号的带下划线链接（对齐 WinForms AddBreadcrumbLinkFixed） -->
+    <Style x:Key="TkCrumbButton" TargetType="Button">
+        <Setter Property="Background" Value="{DynamicResource Tk.BreadcrumbBack}" />
+        <Setter Property="Foreground" Value="{DynamicResource Tk.BreadcrumbLink}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="4,0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="FontSize" Value="{DynamicResource Tk.FontSizeCaption}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="bd" Background="{TemplateBinding Background}"
+                            CornerRadius="3" Padding="{TemplateBinding Padding}">
+                        <TextBlock Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"
+                                   TextDecorations="Underline"
+                                   Foreground="{TemplateBinding Foreground}"
+                                   FontSize="{TemplateBinding FontSize}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.BreadcrumbHover}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ============ 标签页（阅读器页签：未选 Selection 底，选中 Accent 底） ============ -->
 
     <Style x:Key="TkTabItem" TargetType="TabItem">
-        <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+        <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
         <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
         <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TabItem">
                     <Border x:Name="bd"
-                            Background="{DynamicResource Tk.Chrome}"
+                            Background="{DynamicResource Tk.Selection}"
                             BorderBrush="{DynamicResource Tk.Border}"
-                            BorderThickness="0,0,1,0"
-                            Margin="0,4,0,0"
-                            Padding="12,5">
+                            BorderThickness="1"
+                            CornerRadius="6,6,0,0"
+                            Margin="2,2,0,0"
+                            Padding="10,4,8,3">
                         <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Surface}" />
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Accent}" />
                             <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Tk.Accent}" />
-                            <Setter TargetName="bd" Property="BorderThickness" Value="0,2,1,0" />
-                            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
-                            <Setter Property="FontWeight" Value="SemiBold" />
+                            <Setter TargetName="bd" Property="Margin" Value="2,2,0,-2" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.AccentText}" />
                         </Trigger>
-                        <MultiTrigger>
-                            <MultiTrigger.Conditions>
-                                <Condition Property="IsSelected" Value="False" />
-                                <Condition Property="IsMouseOver" Value="True" />
-                            </MultiTrigger.Conditions>
-                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Hover}" />
-                        </MultiTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -366,9 +862,150 @@
     </Style>
 
     <Style x:Key="TkTabs" TargetType="TabControl">
-        <Setter Property="Background" Value="{DynamicResource Tk.Surface}" />
+        <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderBrush" Value="{DynamicResource Tk.Border}" />
         <Setter Property="ItemContainerStyle" Value="{StaticResource TkTabItem}" />
+    </Style>
+
+    <!-- ============ 右键菜单 / 工具栏提示（纯色平铺，无系统渐变） ============ -->
+
+    <Style TargetType="ContextMenu">
+        <Setter Property="Background" Value="{DynamicResource Tk.Surface}" />
+        <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Tk.Border}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+        <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContextMenu">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{DynamicResource Tk.Radius}"
+                            Padding="4" SnapsToDevicePixels="True">
+                        <ScrollViewer CanContentScroll="False"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel IsItemsHost="True"
+                                        KeyboardNavigation.DirectionalNavigation="Cycle" />
+                        </ScrollViewer>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="MenuItem">
+        <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+        <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+        <Setter Property="Padding" Value="6,4" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Grid>
+                        <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                CornerRadius="3" Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="18" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="14" />
+                                </Grid.ColumnDefinitions>
+                                <Path x:Name="check" Grid.Column="0" Data="M 1,5 L 4,8 L 9,2"
+                                      Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      Visibility="Collapsed" />
+                                <ContentPresenter Grid.Column="1" ContentSource="Header"
+                                                  RecognizesAccessKey="True" VerticalAlignment="Center"
+                                                  Margin="0,0,16,0" />
+                                <TextBlock Grid.Column="2" Text="{TemplateBinding InputGestureText}"
+                                           Foreground="{DynamicResource Tk.Muted}"
+                                           VerticalAlignment="Center" Margin="12,0,4,0" />
+                                <Path x:Name="arrow" Grid.Column="3" Data="M 0,0 L 4,4 L 0,8 Z"
+                                      Fill="{TemplateBinding Foreground}"
+                                      HorizontalAlignment="Right" VerticalAlignment="Center"
+                                      Visibility="Collapsed" />
+                            </Grid>
+                        </Border>
+                        <Popup x:Name="PART_Popup" Placement="Right" HorizontalOffset="-2" VerticalOffset="-4"
+                               IsOpen="{TemplateBinding IsSubmenuOpen}"
+                               AllowsTransparency="True" Focusable="False" PopupAnimation="None">
+                            <Border Background="{DynamicResource Tk.Surface}"
+                                    BorderBrush="{DynamicResource Tk.Border}"
+                                    BorderThickness="1"
+                                    CornerRadius="{DynamicResource Tk.Radius}"
+                                    Padding="4" SnapsToDevicePixels="True">
+                                <ScrollViewer CanContentScroll="False"
+                                              VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Disabled">
+                                    <StackPanel IsItemsHost="True"
+                                                KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                </ScrollViewer>
+                            </Border>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="check" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="HasItems" Value="True">
+                            <Setter TargetName="arrow" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Selection}" />
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="Separator">
+        <Setter Property="Margin" Value="4,3" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Separator">
+                    <Border Height="1" Margin="{TemplateBinding Margin}"
+                            Background="{DynamicResource Tk.Divider}" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="ToolTip">
+        <Setter Property="Background" Value="{DynamicResource Tk.Surface}" />
+        <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Tk.Border}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+        <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+        <Setter Property="Padding" Value="8,5" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToolTip">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{DynamicResource Tk.Radius}"
+                            Padding="{TemplateBinding Padding}"
+                            SnapsToDevicePixels="True">
+                        <ContentPresenter />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <!-- ============ 滚动条 ============ -->

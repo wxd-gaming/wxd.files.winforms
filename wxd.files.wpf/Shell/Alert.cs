@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -25,9 +25,15 @@ namespace wxd.files.wpf
         public static MessageBoxResult ShowConfirm(Window? owner, string message, string title = "确认")
             => ShowCore(owner, message, title, null, MessageBoxButtons.YesNo);
 
-        private enum MessageBoxButtons { OK, YesNo }
+        /// <summary>三按钮确认（对齐 WinForms AlertForm.ShowConfirmThreeButton）：左→右 继续编辑/放弃/保存，主操作在最右。</summary>
+        public static MessageBoxResult ShowConfirmThreeButton(Window? owner, string message, string title,
+            string yesText = "确定", string noText = "取消", string cancelText = "继续编辑")
+            => ShowCore(owner, message, title, null, MessageBoxButtons.Three, (yesText, noText, cancelText));
 
-        private static MessageBoxResult ShowCore(Window? owner, string message, string title, Exception? ex, MessageBoxButtons buttons)
+        private enum MessageBoxButtons { OK, YesNo, Three }
+
+        private static MessageBoxResult ShowCore(Window? owner, string message, string title, Exception? ex, MessageBoxButtons buttons,
+            (string yes, string no, string cancel) threeTexts = default)
         {
             var dlg = new Window
             {
@@ -47,13 +53,14 @@ namespace wxd.files.wpf
             };
 
             var stack = new StackPanel { Margin = new Thickness(16, 14, 16, 12) };
-            stack.Children.Add(new TextBlock
+            var messageTb = new TextBlock
             {
                 Text = message,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 0, 10),
-                Foreground = (Brush)Application.Current.Resources["Tk.Text"]
-            });
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            messageTb.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+            stack.Children.Add(messageTb);
 
             if (ex != null)
             {
@@ -63,9 +70,11 @@ namespace wxd.files.wpf
                     IsReadOnly = true,
                     TextWrapping = TextWrapping.NoWrap,
                     MaxHeight = 240,
-                    FontFamily = Theme.Code,
-                    Margin = new Thickness(0, 0, 0, 10)
+                    Margin = new Thickness(0, 0, 0, 10),
+                    Style = (Style)Application.Current.Resources["TkInput"]
                 };
+                detail.SetResourceReference(Control.FontFamilyProperty, "Tk.FontCode");
+                detail.SetResourceReference(Control.FontSizeProperty, "Tk.FontSizeCode");
                 stack.Children.Add(detail);
             }
 
@@ -107,7 +116,13 @@ namespace wxd.files.wpf
                 row.Children.Add(copy);
             }
 
-            if (buttons == MessageBoxButtons.YesNo)
+            if (buttons == MessageBoxButtons.Three)
+            {
+                row.Children.Add(Make(threeTexts.cancel, MessageBoxValue.Cancel, "TkGhostButton"));
+                row.Children.Add(Make(threeTexts.no, MessageBoxValue.No, "TkGhostButton"));
+                row.Children.Add(Make(threeTexts.yes, MessageBoxValue.Yes, "TkButton"));
+            }
+            else if (buttons == MessageBoxButtons.YesNo)
             {
                 row.Children.Add(Make("取消", MessageBoxValue.No, "TkGhostButton"));
                 row.Children.Add(Make("确定", MessageBoxValue.Yes, "TkButton"));
@@ -124,7 +139,7 @@ namespace wxd.files.wpf
         }
 
         // 枚举名和 MessageBoxResult 对齐，按钮回调里直接转
-        private enum MessageBoxValue { OK = 1, Yes = 6, No = 7 }
+        private enum MessageBoxValue { OK = 1, Cancel = 2, Yes = 6, No = 7 }
 
         private static Window? GetActiveWindowSafe()
         {
