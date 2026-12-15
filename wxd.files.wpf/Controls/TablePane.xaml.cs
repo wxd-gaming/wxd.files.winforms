@@ -38,8 +38,22 @@ namespace wxd.files.wpf
             /// <summary>原始行号 = _dt.Rows / _data.Rows 下标，与 Index 恒等，保存链按此定位（保留字段以贴齐 WinForms 口径）</summary>
             public int Orig { get; set; }
             public bool IsBand { get; set; }
+            private HashSet<int>? _matchCols;
             /// <summary>过滤命中的原始列号，非空即这些格子红字加粗（口径同 WinForms）</summary>
-            public HashSet<int>? MatchCols { get; set; }
+            public HashSet<int>? MatchCols
+            {
+                get => _matchCols;
+                set
+                {
+                    if (ReferenceEquals(_matchCols, value)) return;
+                    _matchCols = value;
+                    PropertyChanged?.Invoke(this, _cellStyleArgs);
+                }
+            }
+
+            /// <summary>前景色单绑定的入口：返回自身，让 converter 能同时拿到整行状态与列号。
+            /// 状态变化时通知该属性，避免为每格挂多条绑定拖慢大表首屏。</summary>
+            public RowVm CellStyleSource => this;
 
             private bool _marked;
             /// <summary>行标记：整行左侧强调条。底色由 ListView 的选中触发负责，这里只补条。</summary>
@@ -51,6 +65,7 @@ namespace wxd.files.wpf
                     if (_marked == value) return;
                     _marked = value;
                     PropertyChanged?.Invoke(this, _markedArgs);
+                    PropertyChanged?.Invoke(this, _cellStyleArgs);
                 }
             }
 
@@ -95,6 +110,7 @@ namespace wxd.files.wpf
                     if (_highlight == value) return;
                     _highlight = value;
                     PropertyChanged?.Invoke(this, _highlightArgs);
+                    PropertyChanged?.Invoke(this, _cellStyleArgs);
                 }
             }
 
@@ -115,6 +131,7 @@ namespace wxd.files.wpf
                     if (_isRowSelected == value) return;
                     _isRowSelected = value;
                     PropertyChanged?.Invoke(this, _rowSelectedArgs);
+                    PropertyChanged?.Invoke(this, _cellStyleArgs);
                 }
             }
 
@@ -127,6 +144,7 @@ namespace wxd.files.wpf
             private static readonly PropertyChangedEventArgs _editRowArgs = new(nameof(EditRow));
             private static readonly PropertyChangedEventArgs _unsavedArgs = new(nameof(Unsaved));
             private static readonly PropertyChangedEventArgs _cellBgArgs = new(nameof(ChangedCols));
+            private static readonly PropertyChangedEventArgs _cellStyleArgs = new(nameof(CellStyleSource));
         }
 
         private readonly FileDataCache _cache;
@@ -383,6 +401,7 @@ namespace wxd.files.wpf
             _dirtyBrush = null;
             _cellTextBrush = null;
             _cellSelectionTextBrush = null;
+            _cellHighlightTextBrush = null;
         }
 
         /// <summary>启动或重启当前页签的加载；页签被快速切走时取消应用阶段，避免后台多个表格同时压 UI 线程。</summary>
@@ -806,11 +825,11 @@ namespace wxd.files.wpf
             // WinForms DataGridView 默认 MiddleLeft：数据文字垂直居中（行号列 likewise）
             text.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
             text.SetValue(TextBlock.PaddingProperty, new Thickness(2, 0, 2, 0));
-            // 普通/选中/标记前景直接继承 ListViewItem.Foreground（样式触发器切 SelectionText）；
-            // 仅过滤命中的格子用单绑定覆盖成红字，避免每格多挂 3 个前景绑定拖慢大表首屏
-            text.SetBinding(TextBlock.ForegroundProperty, new Binding(nameof(RowVm.MatchCols))
-            { Converter = new MatchColorConverter(this), ConverterParameter = col });
-            text.SetBinding(TextBlock.FontWeightProperty, new Binding(".")
+            // 前景色统一由这一条绑定按「过滤命中红 > 选中/标记 > 高亮行 > 正文」取主题画刷：
+            // Binding.DoNothing 不会回落到继承色，深色主题下会退回默认黑字
+            text.SetBinding(TextBlock.ForegroundProperty, new Binding(nameof(RowVm.CellStyleSource))
+            { Converter = new CellForegroundConverter(this), ConverterParameter = col });
+            text.SetBinding(TextBlock.FontWeightProperty, new Binding(nameof(RowVm.CellStyleSource))
             { Converter = new MatchCellConverter(this), ConverterParameter = col });
             root.AppendChild(text);
 
@@ -898,17 +917,13 @@ namespace wxd.files.wpf
                 => throw new NotSupportedException();
         }
 
-        private sealed class MatchColorConverter : IValueConverter
+        private sealed class CellForegroundConverter : IValueConverter
         {
             private readonly TablePane _owner;
-            public MatchColorConverter(TablePane owner) => _owner = owner;
+            public CellForegroundConverter(TablePane owner) => _owner = owner;
 
             public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-            {
-                if (parameter is int col && value is HashSet<int> set && set.Contains(col))
-                    return _owner.MatchBrush();
-                return Binding.DoNothing;
-            }
+                => value is RowVm row && parameter is int col ? _owner.CellForeground(row, col) : _owner.TextBrush();
 
             public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
                 => throw new NotSupportedException();
@@ -934,12 +949,25 @@ namespace wxd.files.wpf
 
         private Brush? _cellTextBrush;
         private Brush? _cellSelectionTextBrush;
+        private Brush? _cellHighlightTextBrush;
 
         private Brush TextBrush()
             => _cellTextBrush ??= Application.Current?.TryFindResource("Tk.Text") as Brush ?? Brushes.White;
 
         private Brush SelectionTextBrush()
             => _cellSelectionTextBrush ??= Application.Current?.TryFindResource("Tk.SelectionText") as Brush ?? Brushes.White;
+
+        private Brush HighlightTextBrush()
+            => _cellHighlightTextBrush ??= Application.Current?.TryFindResource("Tk.HighlightText") as Brush ?? TextBrush();
+
+        /// <summary>单元格文字色：过滤命中红 > 选中/标记 SelectionText > 高亮行 > 主题正文色。</summary>
+        private Brush CellForeground(RowVm row, int col)
+        {
+            if (row.MatchCols != null && row.MatchCols.Contains(col)) return MatchBrush();
+            if (row.IsRowSelected || row.Marked) return SelectionTextBrush();
+            if (row.Highlight) return HighlightTextBrush();
+            return TextBrush();
+        }
 
         private Brush MatchBrush()
         {
