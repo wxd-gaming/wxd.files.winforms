@@ -74,11 +74,12 @@ namespace wxd.files.wpf
             progress?.Invoke(100, "初始化完成！");
         }
 
-        /// <summary>标题栏：基础名 + 程序集版本 + 低权限提示，和 WinForms 版一致。</summary>
+        /// <summary>标题栏：基础名 + WPF 标记 + 程序集版本 + 低权限提示，不影响发布程序集/文件名。</summary>
         private static string BuildTitle()
         {
             var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            string title = ver == null ? "多窗格文件夹管理器" : $"多窗格文件夹管理器 v{ver}";
+            const string baseTitle = "多窗格文件夹管理器（WPF）";
+            string title = ver == null ? baseTitle : $"{baseTitle} v{ver}";
             return ProcessIntegrity.IsLow ? title + "（低权限：SVN 右键可能不可用）" : title;
         }
 
@@ -391,6 +392,23 @@ namespace wxd.files.wpf
             if (!IsVisible) Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             Activate();
+        }
+
+        /// <summary>同目录再次启动时由单实例事件唤起：从托盘/最小化恢复到前台。</summary>
+        internal void ActivateFromSecondLaunch()
+        {
+            if (_allowExit) return;
+            ShowMainWindow();
+            if (IsVisible)
+            {
+                try
+                {
+                    Topmost = true;
+                    Topmost = false;
+                    Activate();
+                }
+                catch { }
+            }
         }
 
         private void HideToTray()

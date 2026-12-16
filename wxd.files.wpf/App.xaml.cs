@@ -83,6 +83,18 @@ namespace wxd.files.wpf
             }
             window.Activate();
 
+            // 同目录再次双击 exe：第二个实例通过按目录命名的进程间事件通知这里，
+            // 把已收起到托盘/最小化的主窗口重新显示并激活（对齐 WinForms Form1.OnShown）。
+            SingleInstanceGuard.StartListener(() =>
+            {
+                try
+                {
+                    if (window.Dispatcher.HasShutdownStarted) return;
+                    window.Dispatcher.BeginInvoke(new Action(() => window.ActivateFromSecondLaunch()));
+                }
+                catch { /* 唤起失败不影响已有实例 */ }
+            });
+
             // 界面完全就绪后，延迟 3 秒再触发更新检查（口径同 WinForms Form1）
             var updateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             updateTimer.Tick += async (_, _) =>

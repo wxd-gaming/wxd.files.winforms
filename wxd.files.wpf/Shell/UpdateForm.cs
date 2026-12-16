@@ -37,7 +37,7 @@ namespace wxd.files.wpf
 
         private CheckResult? _lastCheckResult;
 
-        private const string HelpContent = @"📂 多窗格文件管理器 - 使用说明
+        private const string HelpContent = @"📂 多窗格文件夹管理器（WPF） - 使用说明
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 ◆ 工具栏操作
@@ -155,7 +155,7 @@ namespace wxd.files.wpf
                 verStr = ver != null ? $"v{ver}" : "未知";
             }
 
-            Title = "关于 - wxd.files.winforms";
+            Title = "关于 - wxd.files.winforms（WPF）";
             Width = 700;
             Height = 720;
             ResizeMode = ResizeMode.NoResize;
@@ -169,7 +169,7 @@ namespace wxd.files.wpf
             _topBar.SetResourceReference(Border.BackgroundProperty, "Tk.Chrome");
             _topBar.SetResourceReference(Border.BorderBrushProperty, "Tk.Divider");
             _topCanvas = new Canvas();
-            _lblTitle = new TextBlock { Text = $"wxd.files.winforms  {verStr}" };
+            _lblTitle = new TextBlock { Text = $"wxd.files.winforms（WPF）  {verStr}" };
             _lblTitle.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
             _lblTitle.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
             _lblTitle.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
@@ -374,7 +374,9 @@ namespace wxd.files.wpf
 
         private void LayoutBar()
         {
-            double width = ActualWidth > 0 ? ActualWidth : Width;
+            // 用按钮条客户区宽度，避免把窗口边框算进去导致按钮整体右偏/右侧贴边
+            double width = _barCanvas.ActualWidth > 0 ? _barCanvas.ActualWidth : _bar.ActualWidth;
+            if (width <= 0) width = Math.Max(0, Width - 16);
             double x = width - Edge;
             var buttons = new[] { _btnClose, _btnCheckUpdate, _btnChangelog, _btnForceReinstall };
             foreach (var b in buttons)
