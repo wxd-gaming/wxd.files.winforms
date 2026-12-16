@@ -248,7 +248,9 @@ namespace wxd.files.wpf
 
         private void LayoutBar()
         {
-            double width = ActualWidth > 0 ? ActualWidth : Width;
+            // 必须用按钮条客户区宽度；Window.ActualWidth 含边框，会让整组按钮右移并被右边缘裁边
+            double width = _barCanvas.ActualWidth > 0 ? _barCanvas.ActualWidth : _bar.ActualWidth;
+            if (width <= 0) width = Math.Max(0, Width - 16);
             double x = width - Edge;
             int y = RowPad;
             foreach (var b in new[] { _btnUpdate, _btnCancel, _btnSkip })

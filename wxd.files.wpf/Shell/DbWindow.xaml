@@ -1,0 +1,286 @@
+<Window x:Class="wxd.files.wpf.DbWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:wxd.files.wpf"
+        Style="{StaticResource TkWindow}"
+        Title="数据库 - MySQL"
+        Width="1320" Height="820" MinWidth="1000" MinHeight="620"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <Style x:Key="DbProfileItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Height" Value="42" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="Background" Value="{DynamicResource Tk.Surface}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" Padding="10,5,8,4">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource Tk.Selection}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DbProfileNameStyle" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{DynamicResource Tk.FontHead}" />
+            <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="Height" Value="19" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="DbProfileEndpointStyle" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+            <Setter Property="FontSize" Value="{DynamicResource Tk.FontSizeCaption}" />
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+            <Setter Property="Height" Value="15" />
+            <Setter Property="Margin" Value="0,2,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="DbTreeTextStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+            <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="DbPaneHeaderTextStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="FontFamily" Value="{DynamicResource Tk.FontHead}" />
+            <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="DbTabCloseStyle" TargetType="Button" BasedOn="{StaticResource TkTabCloseButton}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=TabItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.AccentText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <DockPanel LastChildFill="True">
+        <!-- 顶部工具条 -->
+        <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
+                BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,0,0,1">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                          Focusable="False" Padding="8,7,8,7">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="btnNew" Content="新建连接" Style="{StaticResource TkButton}"
+                            Click="OnNewConnectionClick"
+                            AutomationProperties.AutomationId="dbNewConnection" />
+                    <Button x:Name="btnEdit" Content="编辑连接" Style="{StaticResource TkGhostButton}"
+                            Margin="6,0,0,0" Click="OnEditConnectionClick"
+                            AutomationProperties.AutomationId="dbEditConnection" />
+                    <Button x:Name="btnDelete" Content="删除连接" Style="{StaticResource TkGhostButton}"
+                            Margin="6,0,0,0" Click="OnDeleteConnectionClick"
+                            AutomationProperties.AutomationId="dbDeleteConnection" />
+                    <Border Width="1" Background="{DynamicResource Tk.Divider}" Margin="9,2,9,2" />
+                    <Button x:Name="btnConnect" Content="连接" Style="{StaticResource TkGhostButton}"
+                            Click="OnConnectClick"
+                            AutomationProperties.AutomationId="dbConnect" />
+                    <Button x:Name="btnRefresh" Content="刷新" Style="{StaticResource TkGhostButton}"
+                            Margin="6,0,0,0" Click="OnRefreshClick"
+                            AutomationProperties.AutomationId="dbRefresh" />
+                    <Button x:Name="btnDriver" Content="驱动管理" Style="{StaticResource TkGhostButton}"
+                            Margin="6,0,0,0" Click="OnDriverClick"
+                            AutomationProperties.AutomationId="dbDriverManager" />
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <!-- 底部状态栏 -->
+        <Border DockPanel.Dock="Bottom" Background="{DynamicResource Tk.Chrome}"
+                BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,1,0,0">
+            <Grid Margin="10,4,10,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="lblStatus" Grid.Column="0"
+                           FontFamily="{DynamicResource Tk.Font}"
+                           FontSize="{DynamicResource Tk.FontSize}"
+                           Foreground="{DynamicResource Tk.Muted}"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.AutomationId="dbStatus" />
+                <TextBlock x:Name="lblConnInfo" Grid.Column="1" Margin="12,0,0,0"
+                           FontFamily="{DynamicResource Tk.Font}"
+                           FontSize="{DynamicResource Tk.FontSizeCaption}"
+                           Foreground="{DynamicResource Tk.Muted}"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.AutomationId="dbConnInfo" />
+            </Grid>
+        </Border>
+
+        <!-- 三栏：连接列表 / 对象树 / 工作区 -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="220" MinWidth="160" />
+                <ColumnDefinition Width="4" />
+                <ColumnDefinition Width="280" MinWidth="180" />
+                <ColumnDefinition Width="4" />
+                <ColumnDefinition Width="*" MinWidth="360" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左：连接列表 -->
+            <DockPanel Grid.Column="0" Background="{DynamicResource Tk.Surface}">
+                <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
+                        BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,0,0,1" Padding="10,5">
+                    <TextBlock Text="连接" Style="{StaticResource DbPaneHeaderTextStyle}" />
+                </Border>
+                <ListBox x:Name="listProfiles" Background="{DynamicResource Tk.Surface}"
+                         Foreground="{DynamicResource Tk.Text}"
+                         BorderThickness="0"
+                         FontFamily="{DynamicResource Tk.Font}"
+                         FontSize="{DynamicResource Tk.FontSize}"
+                         SelectionMode="Single"
+                         ItemContainerStyle="{StaticResource DbProfileItemStyle}"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         SelectionChanged="OnProfileSelectionChanged"
+                         MouseDoubleClick="OnProfileDoubleClick"
+                         AutomationProperties.AutomationId="dbProfileList">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel>
+                                <TextBlock Text="{Binding Name}" Style="{StaticResource DbProfileNameStyle}" />
+                                <TextBlock Text="{Binding Endpoint}" Style="{StaticResource DbProfileEndpointStyle}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+
+            <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          Background="{DynamicResource Tk.Window}" ResizeBehavior="PreviousAndNext"
+                          ResizeDirection="Columns" Cursor="SizeWE" />
+
+            <!-- 中：对象树 -->
+            <DockPanel Grid.Column="2" Background="{DynamicResource Tk.Surface}">
+                <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
+                        BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,0,0,1" Padding="10,5">
+                    <TextBlock Text="对象" Style="{StaticResource DbPaneHeaderTextStyle}" />
+                </Border>
+                <TreeView x:Name="treeObjects" Style="{StaticResource TkTree}"
+                          Background="{DynamicResource Tk.Surface}"
+                          Foreground="{DynamicResource Tk.Text}"
+                          BorderThickness="0"
+                          FontFamily="{DynamicResource Tk.Font}"
+                          FontSize="{DynamicResource Tk.FontSize}"
+                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                          ScrollViewer.VerticalScrollBarVisibility="Auto"
+                          ContextMenuOpening="OnTreeContextMenuOpening"
+                          AutomationProperties.AutomationId="dbObjectTree" />
+            </DockPanel>
+
+            <GridSplitter Grid.Column="3" Width="4" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          Background="{DynamicResource Tk.Window}" ResizeBehavior="PreviousAndNext"
+                          ResizeDirection="Columns" Cursor="SizeWE" />
+
+            <!-- 右：工作区页签 -->
+            <TabControl Grid.Column="4" x:Name="tabsMain" Style="{StaticResource TkToolTabs}"
+                        Background="{DynamicResource Tk.Window}"
+                        AutomationProperties.AutomationId="dbMainTabs">
+                <TabItem x:Name="tabSql" Header="SQL 查询" Style="{StaticResource TkToolTabItemLeft}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="170" MinHeight="80" />
+                            <RowDefinition Height="4" />
+                            <RowDefinition Height="*" MinHeight="120" />
+                        </Grid.RowDefinitions>
+
+                        <Border Grid.Row="0" Background="{DynamicResource Tk.Chrome}"
+                                BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,0,0,1"
+                                Padding="8,6,8,6">
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                          Focusable="False">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="btnExecute" Content="执行" Style="{StaticResource TkButton}"
+                                            Click="OnExecuteSqlClick"
+                                            AutomationProperties.AutomationId="dbSqlExecute" />
+                                    <Button x:Name="btnCancel" Content="停止" Style="{StaticResource TkGhostButton}"
+                                            Margin="6,0,0,0" IsEnabled="False" Click="OnCancelSqlClick"
+                                            AutomationProperties.AutomationId="dbSqlCancel" />
+                                    <Button x:Name="btnClearSql" Content="清空" Style="{StaticResource TkGhostButton}"
+                                            Margin="6,0,0,0" Click="OnClearSqlClick"
+                                            AutomationProperties.AutomationId="dbSqlClear" />
+                                    <TextBlock Text="Ctrl+Enter / F5 执行（选中文本时仅执行选区）"
+                                               Margin="10,0,0,0" VerticalAlignment="Center"
+                                               FontFamily="{DynamicResource Tk.Font}"
+                                               FontSize="{DynamicResource Tk.FontSizeCaption}"
+                                               Foreground="{DynamicResource Tk.Muted}" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+
+                        <Grid Grid.Row="1" Margin="8,8,8,0">
+                            <TextBox x:Name="txtSqlEditor"
+                                     Style="{StaticResource TkInput}"
+                                     AcceptsReturn="True" AcceptsTab="True"
+                                     TextWrapping="NoWrap"
+                                     VerticalScrollBarVisibility="Auto"
+                                     HorizontalScrollBarVisibility="Auto"
+                                     VerticalContentAlignment="Top"
+                                     MinHeight="0"
+                                     Padding="6,4"
+                                     FontFamily="{DynamicResource Tk.FontMono}"
+                                     FontSize="{DynamicResource Tk.FontSizeMono}"
+                                     TextChanged="OnSqlTextChanged"
+                                     PreviewKeyDown="OnSqlEditorPreviewKeyDown"
+                                     AutomationProperties.AutomationId="dbSqlEditor" />
+                            <TextBlock x:Name="sqlPlaceholder"
+                                       Text="输入 SQL，例如 SELECT VERSION();   Ctrl+Enter 执行"
+                                       IsHitTestVisible="False"
+                                       Margin="10,7,0,0"
+                                       VerticalAlignment="Top"
+                                       FontFamily="{DynamicResource Tk.Font}"
+                                       FontSize="{DynamicResource Tk.FontSize}"
+                                       Foreground="{DynamicResource Tk.Muted}" />
+                        </Grid>
+
+                        <GridSplitter Grid.Row="2" Height="4" HorizontalAlignment="Stretch"
+                                      VerticalAlignment="Stretch" Background="{DynamicResource Tk.Window}"
+                                      ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Cursor="SizeNS" />
+
+                        <Border Grid.Row="3" Margin="8,4,8,8" BorderThickness="1"
+                                CornerRadius="{DynamicResource Tk.Radius}"
+                                Background="{DynamicResource Tk.Surface}"
+                                BorderBrush="{DynamicResource Tk.Border}">
+                            <local:DbResultGrid x:Name="sqlResultGrid"
+                                                AutomationProperties.AutomationId="dbSqlResultGrid" />
+                        </Border>
+                    </Grid>
+                </TabItem>
+            </TabControl>
+        </Grid>
+    </DockPanel>
+</Window>

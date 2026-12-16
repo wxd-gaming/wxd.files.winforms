@@ -23,6 +23,7 @@ namespace wxd.files.wpf
         private TrayIcon? _trayIcon;
         private NoteWindow? _noteWindow;
         private ToolboxWindow? _toolboxWindow;
+        private DbWindow? _dbWindow;
         private bool _allowExit;
         private bool _trayHintShown;
 
@@ -123,8 +124,8 @@ namespace wxd.files.wpf
         /// <summary>五个动作按钮统一宽度 = max(文字宽 + 24, 84)，对应 WinForms FitWidth(text, 84)。</summary>
         private void EqualizeActionWidths()
         {
-            string[] texts = { "阅读器", "日志分析", "文本比对", "工具箱", "笔记" };
-            Button[] buttons = { btnReader, btnLogs, btnCompare, btnToolbox, btnNotes };
+            string[] texts = { "阅读器", "日志分析", "文本比对", "工具箱", "数据库", "笔记" };
+            Button[] buttons = { btnReader, btnLogs, btnCompare, btnToolbox, btnDatabase, btnNotes };
             var typeface = new Typeface(Theme.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
             double max = 84;
             foreach (var t in texts)
@@ -343,6 +344,22 @@ namespace wxd.files.wpf
             win.Show();
         }
 
+        private void OnOpenDatabase(object sender, RoutedEventArgs e)
+        {
+            if (_dbWindow != null)
+            {
+                if (_dbWindow.WindowState == WindowState.Minimized)
+                    _dbWindow.WindowState = WindowState.Normal;
+                _dbWindow.Activate();
+                return;
+            }
+            var win = new DbWindow();
+            win.Closed += (_, _) => { if (ReferenceEquals(_dbWindow, win)) _dbWindow = null; };
+            _dbWindow = win;
+            if (IsVisible) win.Owner = this;
+            win.Show();
+        }
+
         private void OnOpenSettings(object sender, RoutedEventArgs e)
         {
             var dlg = new SettingsForm { Owner = this };
@@ -373,6 +390,7 @@ namespace wxd.files.wpf
                         () => OnOpenLogs(this, new RoutedEventArgs()),
                         () => OnCompareText(this, new RoutedEventArgs()),
                         () => OnOpenToolbox(this, new RoutedEventArgs()),
+                        () => OnOpenDatabase(this, new RoutedEventArgs()),
                         () => OnOpenNotes(this, new RoutedEventArgs()),
                         ExitFromTray);
                 }

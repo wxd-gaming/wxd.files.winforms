@@ -374,7 +374,9 @@ namespace wxd.files.wpf
 
         private void LayoutBar()
         {
-            double width = ActualWidth > 0 ? ActualWidth : Width;
+            // 用按钮条客户区宽度，避免把窗口边框算进去导致按钮整体右偏/右侧贴边
+            double width = _barCanvas.ActualWidth > 0 ? _barCanvas.ActualWidth : _bar.ActualWidth;
+            if (width <= 0) width = Math.Max(0, Width - 16);
             double x = width - Edge;
             var buttons = new[] { _btnClose, _btnCheckUpdate, _btnChangelog, _btnForceReinstall };
             foreach (var b in buttons)

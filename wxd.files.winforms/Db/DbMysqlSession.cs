@@ -1,0 +1,498 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Data.Common;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace wxd.files.winforms
+{
+    /// <summary>
+    /// MySQL 会话：通过反射在独立可回收 ALC 中加载 MySqlConnector，所有操作只经 System.Data.Common 基类，
+    /// 共享层/UI 不引用任何 MySqlConnector 强类型。当前阶段仅实现 MySQL 基础能力。
+    /// </summary>
+    internal sealed class DbMysqlSession : IAsyncDisposable
+    {
+        private AssemblyLoadContext? _loadContext;
+        private DbConnection? _connection;
+        private bool _disposed;
+
+        public string ServerVersion { get; }
+        public string? CurrentDatabase { get; private set; }
+        public bool IsOpen => !_disposed && _connection != null && _connection.State == ConnectionState.Open;
+        private DbConnection Connection => _connection ?? throw new ObjectDisposedException(nameof(DbMysqlSession));
+
+        private DbMysqlSession(AssemblyLoadContext loadContext, DbConnection connection, string serverVersion, string? currentDatabase)
+        {
+            _loadContext = loadContext;
+            _connection = connection;
+            ServerVersion = serverVersion;
+            CurrentDatabase = currentDatabase;
+        }
+
+        public static async Task<DbMysqlSession> OpenAsync(DbConnectionProfile profile, string password,
+            CancellationToken ct = default)
+        {
+            var manager = new DbDriverManager(DbDriverCatalog.Mysql);
+            var status = manager.GetStatus();
+            if (!status.Installed)
+                throw new InvalidOperationException("MySQL 驱动尚未安装。请先在数据库窗口点击“驱动管理”，下载或导入 nupkg 后重试。");
+
+            string dir = manager.InstallDirectory;
+            string entryPath = Path.Combine(dir, "MySqlConnector.dll");
+            if (!File.Exists(entryPath))
+                throw new InvalidOperationException("MySQL 驱动文件缺失，请重新安装驱动。");
+
+            var alc = new DbDriverLoadContext(dir);
+            try
+            {
+                Assembly assembly = alc.LoadFromAssemblyPath(entryPath);
+                Type? type = assembly.GetType(DbDriverCatalog.Mysql.EntryTypeName, throwOnError: false);
+                if (type == null || !typeof(DbConnection).IsAssignableFrom(type))
+                    throw new InvalidOperationException("MySQL 驱动入口类型不正确：" + DbDriverCatalog.Mysql.EntryTypeName);
+
+                string connectionString = BuildConnectionString(profile, password);
+                object? instance = Activator.CreateInstance(type, new object?[] { connectionString });
+                var conn = instance as DbConnection
+                    ?? throw new InvalidOperationException("无法创建 MySqlConnection 实例");
+
+                try
+                {
+                    await conn.OpenAsync(ct).ConfigureAwait(false);
+                    string version = "";
+                    try { version = conn.ServerVersion ?? ""; } catch { }
+                    string db = (profile.Database ?? "").Trim();
+                    return new DbMysqlSession(alc, conn, version, db.Length == 0 ? null : db);
+                }
+                catch
+                {
+                    try { conn.Dispose(); } catch { }
+                    throw;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                try { alc.Unload(); } catch { }
+                throw;
+            }
+            catch (Exception ex)
+            {
+                try { alc.Unload(); } catch { }
+                throw new InvalidOperationException(ex.Message, ex);
+            }
+        }
+
+        public static async Task<string> TestConnectionAsync(DbConnectionProfile profile, string password,
+            CancellationToken ct = default)
+        {
+            await using var session = await OpenAsync(profile, password, ct).ConfigureAwait(false);
+            string version = session.ServerVersion;
+            if (string.IsNullOrWhiteSpace(version))
+            {
+                using var cmd = session.CreateCommand("SELECT VERSION()");
+                object? v = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                version = DbValueFormatter.IsNull(v) ? "" : Convert.ToString(v, CultureInfo.InvariantCulture) ?? "";
+            }
+            return version.Length == 0 ? "MySQL" : version;
+        }
+
+        private static string BuildConnectionString(DbConnectionProfile profile, string password)
+        {
+            string host = (profile.Host ?? "").Trim();
+            if (host.Length == 0) host = "localhost";
+            var b = new DbConnectionStringBuilder
+            {
+                ["Server"] = host,
+                ["Port"] = (profile.Port > 0 && profile.Port <= 65535 ? profile.Port : 3306)
+                    .ToString(CultureInfo.InvariantCulture),
+                ["User ID"] = profile.Username ?? "",
+                ["Password"] = password ?? "",
+                ["SslMode"] = string.IsNullOrWhiteSpace(profile.SslMode) ? "Preferred" : profile.SslMode.Trim(),
+                ["Connection Timeout"] = Math.Max(1, profile.ConnectTimeoutSeconds).ToString(CultureInfo.InvariantCulture),
+                ["Default Command Timeout"] = "0",
+                ["Allow User Variables"] = "true",
+                ["Allow Load Local Infile"] = "false",
+                ["Pooling"] = "false"
+            };
+            string database = (profile.Database ?? "").Trim();
+            if (database.Length > 0) b["Database"] = database;
+            return b.ConnectionString;
+        }
+
+        private DbCommand CreateCommand(string sql)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(DbMysqlSession));
+            DbCommand cmd = Connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.CommandTimeout = 0;
+            return cmd;
+        }
+
+        private static DbParameter AddParameter(DbCommand cmd, string name, object value)
+        {
+            DbParameter p = cmd.CreateParameter();
+            p.ParameterName = name;
+            p.Value = value ?? DBNull.Value;
+            cmd.Parameters.Add(p);
+            return p;
+        }
+
+        public async Task ChangeDatabaseAsync(string database, CancellationToken ct = default)
+        {
+            if (string.IsNullOrWhiteSpace(database)) throw new ArgumentException("数据库名不能为空", nameof(database));
+            using var cmd = CreateCommand("USE " + DbValueFormatter.QuoteIdentifier(database.Trim()));
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            CurrentDatabase = database.Trim();
+        }
+
+        public async Task<List<string>> GetDatabasesAsync(CancellationToken ct = default)
+        {
+            var list = new List<string>();
+            using var cmd = CreateCommand("SHOW DATABASES");
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (!reader.IsDBNull(0))
+                    list.Add(reader.GetString(0));
+            }
+            list.Sort(StringComparer.OrdinalIgnoreCase);
+            return list;
+        }
+
+        public async Task<List<DbTableInfo>> GetTablesAsync(string database, CancellationToken ct = default)
+        {
+            var list = new List<DbTableInfo>();
+            const string sql =
+                "SELECT TABLE_NAME, TABLE_TYPE, IFNULL(ENGINE, ''), IFNULL(TABLE_ROWS, 0), IFNULL(TABLE_COMMENT, '') " +
+                "FROM information_schema.TABLES WHERE TABLE_SCHEMA = @db ORDER BY TABLE_NAME";
+            using var cmd = CreateCommand(sql);
+            AddParameter(cmd, "@db", database);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var info = new DbTableInfo
+                {
+                    Name = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                    TableType = reader.IsDBNull(1) ? "BASE TABLE" : reader.GetString(1),
+                    Engine = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    RowsEstimate = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
+                    Comment = reader.IsDBNull(4) ? "" : reader.GetString(4)
+                };
+                if (info.Name.Length > 0) list.Add(info);
+            }
+            return list;
+        }
+
+        public async Task<List<DbColumnInfo>> GetColumnsAsync(string database, string table,
+            CancellationToken ct = default)
+        {
+            var list = new List<DbColumnInfo>();
+            const string sql =
+                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, IFNULL(COLUMN_KEY, ''), " +
+                "COLUMN_DEFAULT, IFNULL(EXTRA, ''), IFNULL(COLUMN_COMMENT, '') " +
+                "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = @db AND TABLE_NAME = @table " +
+                "ORDER BY ORDINAL_POSITION";
+            using var cmd = CreateCommand(sql);
+            AddParameter(cmd, "@db", database);
+            AddParameter(cmd, "@table", table);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var info = new DbColumnInfo
+                {
+                    Name = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                    ColumnType = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    AllowNull = !reader.IsDBNull(2) &&
+                                string.Equals(reader.GetString(2), "YES", StringComparison.OrdinalIgnoreCase),
+                    Key = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                    HasDefault = !reader.IsDBNull(4),
+                    DefaultValue = reader.IsDBNull(4) ? "" : Convert.ToString(reader.GetValue(4), CultureInfo.InvariantCulture) ?? "",
+                    Extra = reader.IsDBNull(5) ? "" : reader.GetString(5),
+                    Comment = reader.IsDBNull(6) ? "" : reader.GetString(6)
+                };
+                if (info.Name.Length > 0) list.Add(info);
+            }
+            return list;
+        }
+
+        public async Task<List<DbIndexInfo>> GetIndexesAsync(string database, string table,
+            CancellationToken ct = default)
+        {
+            var map = new Dictionary<string, DbIndexInfo>(StringComparer.OrdinalIgnoreCase);
+            var order = new List<string>();
+            const string sql =
+                "SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, IFNULL(INDEX_TYPE, '') " +
+                "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = @db AND TABLE_NAME = @table " +
+                "AND COLUMN_NAME IS NOT NULL ORDER BY INDEX_NAME, SEQ_IN_INDEX";
+            using var cmd = CreateCommand(sql);
+            AddParameter(cmd, "@db", database);
+            AddParameter(cmd, "@table", table);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                string name = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                if (name.Length == 0) continue;
+                if (!map.TryGetValue(name, out var info))
+                {
+                    info = new DbIndexInfo
+                    {
+                        Name = name,
+                        Primary = string.Equals(name, "PRIMARY", StringComparison.OrdinalIgnoreCase),
+                        Unique = !reader.IsDBNull(1) &&
+                                 Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture) == 0,
+                        IndexType = reader.IsDBNull(3) ? "" : reader.GetString(3)
+                    };
+                    map[name] = info;
+                    order.Add(name);
+                }
+                if (!reader.IsDBNull(2)) info.Columns.Add(reader.GetString(2));
+            }
+            return order.Select(n => map[n])
+                .OrderBy(i => i.Primary ? 0 : 1)
+                .ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        public async Task<string> GetTableDdlAsync(string database, string table, bool isView,
+            CancellationToken ct = default)
+        {
+            string sql = (isView ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ") +
+                         DbValueFormatter.QuoteIdentifier(database) + "." + DbValueFormatter.QuoteIdentifier(table);
+            return await ShowCreateAsync(sql, ct).ConfigureAwait(false);
+        }
+
+        public async Task<string> GetDatabaseDdlAsync(string database, CancellationToken ct = default)
+        {
+            string sql = "SHOW CREATE DATABASE " + DbValueFormatter.QuoteIdentifier(database);
+            return await ShowCreateAsync(sql, ct).ConfigureAwait(false);
+        }
+
+        private async Task<string> ShowCreateAsync(string sql, CancellationToken ct)
+        {
+            using var cmd = CreateCommand(sql);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            if (!await reader.ReadAsync(ct).ConfigureAwait(false)) return "";
+            int col = -1;
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                string name = reader.GetName(i) ?? "";
+                if (name.StartsWith("Create ", StringComparison.OrdinalIgnoreCase))
+                {
+                    col = i;
+                    break;
+                }
+            }
+            if (col < 0) col = Math.Max(0, reader.FieldCount - 1);
+            if (reader.IsDBNull(col)) return "";
+            return Convert.ToString(reader.GetValue(col), CultureInfo.InvariantCulture) ?? "";
+        }
+
+        public async Task<DbQueryResult> GetTablePageAsync(string database, string table, int page, int pageSize,
+            CancellationToken ct = default)
+        {
+            page = Math.Max(1, page);
+            pageSize = Math.Clamp(pageSize, 1, 5000);
+            long offset = (long)(page - 1) * pageSize;
+            string sql = "SELECT * FROM " + DbValueFormatter.QuoteIdentifier(database) + "." +
+                         DbValueFormatter.QuoteIdentifier(table) +
+                         " LIMIT " + pageSize.ToString(CultureInfo.InvariantCulture) +
+                         " OFFSET " + offset.ToString(CultureInfo.InvariantCulture);
+            using var cmd = CreateCommand(sql);
+            return await ReadResultAsync(cmd, pageSize, ct).ConfigureAwait(false);
+        }
+
+        public async Task<long> CountRowsAsync(string database, string table, CancellationToken ct = default)
+        {
+            string sql = "SELECT COUNT(*) FROM " + DbValueFormatter.QuoteIdentifier(database) + "." +
+                         DbValueFormatter.QuoteIdentifier(table);
+            using var cmd = CreateCommand(sql);
+            object? value = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+            if (DbValueFormatter.IsNull(value)) return 0;
+            return Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        }
+
+        public async Task<DbExecutionResult> ExecuteSqlAsync(string sql, int maxRows = 500,
+            CancellationToken ct = default)
+        {
+            var parts = SqlScriptSplitter.Split(sql);
+            if (parts.Count == 0) throw new InvalidOperationException("请输入要执行的 SQL 语句");
+
+            var sw = Stopwatch.StartNew();
+            var result = new DbExecutionResult();
+            for (int i = 0; i < parts.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                string statement = parts[i];
+                try
+                {
+                    var statementResult = new DbStatementResult { Sql = statement };
+                    using var cmd = CreateCommand(statement);
+                    if (ReturnsResultSet(statement))
+                    {
+                        statementResult.Result = await ReadResultAsync(cmd, Math.Max(1, maxRows), ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        long affected = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                        statementResult.Result = new DbQueryResult { AffectedRows = affected };
+                    }
+                    result.Statements.Add(statementResult);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new DbQueryException($"第 {i + 1} 条语句执行失败：{ex.Message}", ex);
+                }
+            }
+            sw.Stop();
+            result.Elapsed = sw.Elapsed;
+            return result;
+        }
+
+        private static bool ReturnsResultSet(string sql)
+        {
+            int i = 0;
+            int n = sql.Length;
+            while (i < n)
+            {
+                char c = sql[i];
+                if (char.IsWhiteSpace(c) || c == '(')
+                {
+                    i++;
+                    continue;
+                }
+                if (c == '-' && i + 1 < n && sql[i + 1] == '-')
+                {
+                    i += 2;
+                    while (i < n && sql[i] != '\n' && sql[i] != '\r') i++;
+                    continue;
+                }
+                if (c == '#')
+                {
+                    i++;
+                    while (i < n && sql[i] != '\n' && sql[i] != '\r') i++;
+                    continue;
+                }
+                if (c == '/' && i + 1 < n && sql[i + 1] == '*')
+                {
+                    i += 2;
+                    while (i + 1 < n && !(sql[i] == '*' && sql[i + 1] == '/')) i++;
+                    if (i + 1 < n) i += 2;
+                    continue;
+                }
+                break;
+            }
+            if (i >= n) return false;
+            int start = i;
+            while (i < n && (char.IsLetter(sql[i]) || sql[i] == '_')) i++;
+            string word = sql[start..i].ToUpperInvariant();
+            return word is "SELECT" or "SHOW" or "DESCRIBE" or "DESC" or "EXPLAIN" or "WITH"
+                or "ANALYZE" or "CHECK" or "CHECKSUM" or "HELP" or "TABLE" or "VALUES" or "CALL";
+        }
+
+        private static async Task<DbQueryResult> ReadResultAsync(DbCommand cmd, int maxRows, CancellationToken ct)
+        {
+            var result = new DbQueryResult();
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            int fieldCount = reader.FieldCount;
+            for (int i = 0; i < fieldCount; i++)
+            {
+                string name = "";
+                string type = "";
+                try { name = reader.GetName(i); } catch { }
+                try { type = reader.GetDataTypeName(i); } catch { }
+                result.Columns.Add(new DbResultColumn { Name = name, DataType = type });
+            }
+            if (fieldCount == 0)
+            {
+                result.AffectedRows = reader.RecordsAffected;
+                return result;
+            }
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (result.Rows.Count >= maxRows)
+                {
+                    result.Truncated = true;
+                    break;
+                }
+                var row = new object?[fieldCount];
+                for (int i = 0; i < fieldCount; i++)
+                {
+                    if (reader.IsDBNull(i))
+                    {
+                        row[i] = null;
+                        continue;
+                    }
+                    object? value = reader.GetValue(i);
+                    if (value is byte[] bytes && bytes.Length > 65536)
+                        row[i] = $"<BLOB {bytes.Length:N0} 字节>";
+                    else
+                        row[i] = value;
+                }
+                result.Rows.Add(row);
+            }
+            return result;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            var connection = _connection;
+            _connection = null;
+            var loadContext = _loadContext;
+            _loadContext = null;
+            if (connection != null)
+            {
+                try { await connection.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+            if (loadContext != null)
+            {
+                try { loadContext.Unload(); } catch { }
+            }
+        }
+
+        private sealed class DbDriverLoadContext : AssemblyLoadContext
+        {
+            private readonly string _directory;
+
+            public DbDriverLoadContext(string directory)
+                : base("wxd-db-driver-" + Guid.NewGuid().ToString("N"), isCollectible: true)
+            {
+                _directory = directory;
+            }
+
+            protected override Assembly? Load(AssemblyName assemblyName)
+            {
+                if (string.IsNullOrEmpty(assemblyName.Name)) return null;
+                string path = Path.Combine(_directory, assemblyName.Name + ".dll");
+                if (File.Exists(path)) return LoadFromAssemblyPath(path);
+                return null;
+            }
+
+            protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
+            {
+                string name = unmanagedDllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                    ? unmanagedDllName
+                    : unmanagedDllName + ".dll";
+                foreach (string candidate in new[]
+                         {
+                             Path.Combine(_directory, name),
+                             Path.Combine(_directory, "native", name)
+                         })
+                {
+                    if (File.Exists(candidate)) return LoadUnmanagedDllFromPath(candidate);
+                }
+                return IntPtr.Zero;
+            }
+        }
+    }
+}
