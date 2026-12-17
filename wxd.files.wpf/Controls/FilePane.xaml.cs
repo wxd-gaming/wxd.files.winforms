@@ -1080,7 +1080,7 @@ namespace wxd.files.wpf
                     {
                         left = Math.Max(0, nLeft);
                         top = Math.Max(0, cTop);
-                        width = Math.Max(120, cLeft + cWidth - left - 6);
+                        width = Math.Max(220, cLeft + cWidth - left - 6);
                         height = Math.Max(22, cHeight - 2);
                     }
                     else if (_viewMode == ViewList || _viewMode == ViewSmallIcon)
@@ -1088,7 +1088,8 @@ namespace wxd.files.wpf
                         left = Math.Max(0, nLeft);
                         height = Math.Max(22, nHeight + 4);
                         top = Math.Max(0, nTop + nHeight / 2 - height / 2);
-                        width = Math.Max(80, cLeft + cWidth - left - 4);
+                        double viewportWidth = Math.Max(120, lst.ActualWidth - left - 8);
+                        width = Math.Min(Math.Max(220, nWidth + 12), viewportWidth);
                     }
                     else
                     {
@@ -1096,8 +1097,8 @@ namespace wxd.files.wpf
                         left = Math.Max(0, nLeft);
                         height = Math.Max(22, nHeight + 4);
                         top = Math.Max(0, nTop - 2);
-                        double maxWidth = Math.Max(32, cLeft + cWidth - left - 2);
-                        width = Math.Min(Math.Max(80, nWidth + 4), maxWidth);
+                        double viewportWidth = Math.Max(120, lst.ActualWidth - left - 8);
+                        width = Math.Min(Math.Max(220, nWidth + 12), viewportWidth);
                     }
                 }
                 else
@@ -1111,7 +1112,19 @@ namespace wxd.files.wpf
             txtRename.HorizontalAlignment = HorizontalAlignment.Left; txtRename.VerticalAlignment = VerticalAlignment.Top;
             txtRename.Visibility = Visibility.Visible;
             txtRename.Focus();
-            txtRename.SelectAll();
+            var selection = GetRenameSelection(entry.RawName, entry.IsDir);
+            txtRename.Select(selection.start, selection.length);
+            txtRename.ScrollToHome();
+        }
+
+        private static (int start, int length) GetRenameSelection(string name, bool isDir)
+        {
+            if (string.IsNullOrEmpty(name)) return (0, 0);
+            if (isDir) return (0, name.Length);
+            int dot = name.LastIndexOf('.');
+            // .gitignore 这类以点开头的隐藏文件名按整体选择；普通文件只选主文件名，保留扩展名
+            if (dot <= 0) return (0, name.Length);
+            return (0, dot);
         }
 
         private static TextBlock? FindItemNameTextBlock(DependencyObject root, Entry entry)

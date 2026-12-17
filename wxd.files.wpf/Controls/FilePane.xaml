@@ -265,8 +265,17 @@
                     </ListView.View>
                 </ListView>
 
-                <!-- 重命名覆盖层（F2），定位到选中行 -->
+                <!-- 重命名覆盖层（F2）：定位到选中项名称区域；不透明底保证原名可读 -->
                 <TextBox x:Name="txtRename" Visibility="Collapsed" Style="{StaticResource TkInput}"
+                         Background="{DynamicResource Tk.DataSurface}"
+                         Foreground="{DynamicResource Tk.Text}"
+                         CaretBrush="{DynamicResource Tk.Text}"
+                         SelectionBrush="{DynamicResource Tk.Selection}"
+                         SelectionTextBrush="{DynamicResource Tk.SelectionText}"
+                         FontFamily="{DynamicResource Tk.Font}"
+                         FontSize="{DynamicResource Tk.FontSizeList}"
+                         VerticalContentAlignment="Center"
+                         Padding="4,0"
                          MinHeight="22" KeyDown="OnRenameKeyDown" LostFocus="OnRenameLostFocus" />
 
                 <!-- 加载遮罩：M2.12 -->
