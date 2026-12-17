@@ -1067,8 +1067,43 @@ namespace wxd.files.wpf
             double left = 22, top = 0, width = 200, height = 22;
             if (container != null)
             {
-                var p = container.TransformToVisual(lst).Transform(new Point(0, 0));
-                top = p.Y; width = Math.Max(80, container.ActualWidth - 24); height = Math.Max(20, container.ActualHeight - 2);
+                var origin = container.TransformToVisual(lst).Transform(new Point(0, 0));
+                double cLeft = origin.X, cTop = origin.Y;
+                double cWidth = Math.Max(1, container.ActualWidth), cHeight = Math.Max(1, container.ActualHeight);
+                var nameTb = FindItemNameTextBlock(container, entry);
+                if (nameTb != null)
+                {
+                    var nameOrigin = nameTb.TransformToVisual(lst).Transform(new Point(0, 0));
+                    double nLeft = nameOrigin.X, nTop = nameOrigin.Y;
+                    double nWidth = Math.Max(1, nameTb.ActualWidth), nHeight = Math.Max(1, nameTb.ActualHeight);
+                    if (_viewMode == ViewDetails)
+                    {
+                        left = Math.Max(0, nLeft);
+                        top = Math.Max(0, cTop);
+                        width = Math.Max(120, cLeft + cWidth - left - 6);
+                        height = Math.Max(22, cHeight - 2);
+                    }
+                    else if (_viewMode == ViewList || _viewMode == ViewSmallIcon)
+                    {
+                        left = Math.Max(0, nLeft);
+                        height = Math.Max(22, nHeight + 4);
+                        top = Math.Max(0, nTop + nHeight / 2 - height / 2);
+                        width = Math.Max(80, cLeft + cWidth - left - 4);
+                    }
+                    else
+                    {
+                        // LargeIcon / Tile：名称在图标下方或右侧，定位到名称文本区域而不是整个图标容器
+                        left = Math.Max(0, nLeft);
+                        height = Math.Max(22, nHeight + 4);
+                        top = Math.Max(0, nTop - 2);
+                        double maxWidth = Math.Max(32, cLeft + cWidth - left - 2);
+                        width = Math.Min(Math.Max(80, nWidth + 4), maxWidth);
+                    }
+                }
+                else
+                {
+                    top = cTop; width = Math.Max(80, cWidth - 24); height = Math.Max(20, cHeight - 2);
+                }
             }
             txtRename.Text = entry.RawName;
             txtRename.Margin = new Thickness(left, top, 0, 0);
@@ -1077,6 +1112,25 @@ namespace wxd.files.wpf
             txtRename.Visibility = Visibility.Visible;
             txtRename.Focus();
             txtRename.SelectAll();
+        }
+
+        private static TextBlock? FindItemNameTextBlock(DependencyObject root, Entry entry)
+        {
+            TextBlock? fallback = null;
+            var stack = new Stack<DependencyObject>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                var d = stack.Pop();
+                if (d is TextBlock tb && string.Equals(tb.Text, entry.Name, StringComparison.Ordinal))
+                {
+                    if (ReferenceEquals(tb.DataContext, entry)) return tb;
+                    fallback ??= tb;
+                }
+                int count = VisualTreeHelper.GetChildrenCount(d);
+                for (int i = 0; i < count; i++) stack.Push(VisualTreeHelper.GetChild(d, i));
+            }
+            return fallback;
         }
 
         private void OnRenameKeyDown(object sender, KeyEventArgs e)
