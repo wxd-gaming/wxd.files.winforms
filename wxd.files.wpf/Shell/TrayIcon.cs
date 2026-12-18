@@ -63,12 +63,13 @@ namespace wxd.files.wpf
         private readonly Action _openCompare;
         private readonly Action _openToolbox;
         private readonly Action _openNotes;
+        private readonly Action _openShot;
         private readonly Action _exit;
         private bool _disposed;
         private bool _hintShown;
 
         public TrayIcon(Window window, Action showMain, Action openReader, Action openLogs,
-            Action openCompare, Action openToolbox, Action openNotes, Action exit)
+            Action openCompare, Action openToolbox, Action openNotes, Action openShot, Action exit)
         {
             _window = window;
             _showMain = showMain;
@@ -77,6 +78,7 @@ namespace wxd.files.wpf
             _openCompare = openCompare;
             _openToolbox = openToolbox;
             _openNotes = openNotes;
+            _openShot = openShot;
             _exit = exit;
             _hwnd = new WindowInteropHelper(window).Handle;
             if (_hwnd == IntPtr.Zero) throw new InvalidOperationException("主窗口句柄尚未创建");
@@ -168,6 +170,7 @@ namespace wxd.files.wpf
             menu.Items.Add(ActionItem("文本比对", _openCompare));
             menu.Items.Add(ActionItem("工具箱", _openToolbox));
             menu.Items.Add(ActionItem("笔记", _openNotes));
+            menu.Items.Add(ActionItem("截屏标注", _openShot));
             menu.Items.Add(new Separator());
             menu.Items.Add(ActionItem("退出", () =>
             {

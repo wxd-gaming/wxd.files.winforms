@@ -123,6 +123,91 @@ namespace wxd.files.winforms
 
         #endregion
 
+        #region 截屏设置
+
+        private const string ShotHotkeyEnabledKey = "ShotHotkeyEnabled";
+
+        /// <summary>全局截屏热键开关，默认开启。</summary>
+        public static bool ShotHotkeyEnabled
+        {
+            get => GetStringValue(ShotHotkeyEnabledKey, "true") == "true";
+            set => SetStringValue(ShotHotkeyEnabledKey, value ? "true" : "false");
+        }
+
+        private const string ShotHotkeyModsKey = "ShotHotkeyMods";
+        private const string ShotHotkeyVkKey = "ShotHotkeyVk";
+
+        /// <summary>热键修饰位：MOD_ALT=1 / MOD_CONTROL=2 / MOD_SHIFT=4 / MOD_WIN=8，默认 12（Win+Shift）。</summary>
+        public static int ShotHotkeyMods
+        {
+            get => GetIntValue(ShotHotkeyModsKey, 12, 0, 15);
+            set => SetIntValue(ShotHotkeyModsKey, value);
+        }
+
+        /// <summary>热键主键虚拟键码，默认 0x41（A），即 Win+Shift+A。</summary>
+        public static int ShotHotkeyVk
+        {
+            get => GetIntValue(ShotHotkeyVkKey, 0x41, 0, 254);
+            set => SetIntValue(ShotHotkeyVkKey, value);
+        }
+
+        private const string ShotSkipOverlayKey = "ShotSkipOverlayLayers";
+
+        /// <summary>
+        /// 自动跳过疑似水印/桌面叠加层（分层 + 点击穿透 + 置顶 + 铺满屏），
+        /// 让这类区域退回原始屏幕抓取。关掉后水印层会当普通窗口一起抓。
+        /// </summary>
+        public static bool ShotSkipOverlayLayers
+        {
+            get => GetStringValue(ShotSkipOverlayKey, "true") == "true";
+            set => SetStringValue(ShotSkipOverlayKey, value ? "true" : "false");
+        }
+
+        private const string ShotSkipWindowsKey = "ShotSkipWindows";
+
+        /// <summary>强制跳过的窗口名单：分号分隔，可用 class:/title:/proc: 前缀限定，默认子串匹配。</summary>
+        public static string ShotSkipWindows
+        {
+            get => GetStringValue(ShotSkipWindowsKey, "");
+            set => SetStringValue(ShotSkipWindowsKey, value ?? "");
+        }
+
+        private const string ShotKeepWindowsKey = "ShotKeepWindows";
+
+        /// <summary>强制保留的窗口名单（格式同上），用于救回被启发式误判成水印层的正常窗口。</summary>
+        public static string ShotKeepWindows
+        {
+            get => GetStringValue(ShotKeepWindowsKey, "");
+            set => SetStringValue(ShotKeepWindowsKey, value ?? "");
+        }
+
+        private const string ShotSaveDirectoryKey = "ShotSaveDirectory";
+
+        /// <summary>截屏另存的最近目录。</summary>
+        public static string ShotSaveDirectory
+        {
+            get => GetStringValue(ShotSaveDirectoryKey, "");
+            set => SetStringValue(ShotSaveDirectoryKey, value ?? "");
+        }
+
+        private const string ShotPenColorKey = "ShotPenColor";
+        private const string ShotPenWidthKey = "ShotPenWidth";
+
+        /// <summary>标注画笔颜色索引与线宽档位（编辑器记忆上次选择）。</summary>
+        public static int ShotPenColor
+        {
+            get => GetIntValue(ShotPenColorKey, 0, 0, 5);
+            set => SetIntValue(ShotPenColorKey, value);
+        }
+
+        public static int ShotPenWidth
+        {
+            get => GetIntValue(ShotPenWidthKey, 1, 0, 2);
+            set => SetIntValue(ShotPenWidthKey, value);
+        }
+
+        #endregion
+
         #region 文件夹感知数据（.wxd-work/config.json 文件存储，可随文件夹移植）
 
         private const string WxdWorkDirName = ".wxd-work";

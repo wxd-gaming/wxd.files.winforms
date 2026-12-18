@@ -19,6 +19,31 @@ namespace wxd.files.wpf
         {
             EnsureWritableTemp();
 
+            // 截屏自检：不建主窗、不走单实例，跑完直接退出
+            string[] argv = Environment.GetCommandLineArgs();
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--shot-selftest", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                ShotSelfTest.Run(dir);
+                Shutdown();
+                return;
+            }
+
+            // 编辑器界面像素验收：离屏渲染带示例标注的编辑器窗口，存 PNG 后退出
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--shot-ui-preview", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                // 验收里会先关掉编辑器再弹遮罩，默认 OnLastWindowClose 会中途关进程导致窗口来不及排版
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                ShotSelfTest.UiPreview(dir);
+                Shutdown();
+                return;
+            }
+
             // 所有 Window（含之后新建的对话框）在 Loaded 后统一下发深色标题栏，避免漏调 Theme.ApplyCaption
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                 new RoutedEventHandler((s, _) =>
