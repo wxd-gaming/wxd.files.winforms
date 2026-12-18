@@ -13,7 +13,9 @@
         private Panel _topDivider = new();
         private Label _lblSaveTime = new();  // 保存时间标签
         private Label _lblReadOnlyHint = new(); // 只读提示标签
-        private readonly Action<string>? _onSave;
+        private readonly Func<string, bool>? _onSave;
+        // 「已保存」必须等写盘回调真的成功才亮，否则弹窗里会和「保存失败」同时出现
+        private bool _lastSaveFailed;
 
         public string CellValue => _txtValue.Text.Replace(GlobalConst.CrLf, GlobalConst.Lf);
 
@@ -31,7 +33,7 @@
         }
 
         public CellEditDialog(string initialValue, int row, int col, string fileName = "", string colName = "",
-            Action<string>? onSave = null, bool readOnly = false, string readOnlyMessage = "",
+            Func<string, bool>? onSave = null, bool readOnly = false, string readOnlyMessage = "",
             bool closeOnSave = false, string? customTitle = null)
         {
             _onSave = onSave;
@@ -109,8 +111,12 @@
                 }
                 else
                 {
-                    _lblSaveTime.Text = $"已保存 {DateTime.Now:HH:mm:ss}";
-                    _onSave?.Invoke(CellValue);
+                    bool saved = _onSave?.Invoke(CellValue) ?? false;
+                    _lastSaveFailed = !saved;
+                    _lblSaveTime.Text = saved
+                        ? $"已保存 {DateTime.Now:HH:mm:ss}"
+                        : $"未保存 {DateTime.Now:HH:mm:ss}";
+                    _lblSaveTime.ForeColor = saved ? SaveTimeColor() : Theme.P.Danger;
                     LayoutBottom();
                 }
             };
@@ -166,6 +172,8 @@
                 (_pnlBottom.Height - _lblReadOnlyHint.Height) / 2);
         }
 
+        private static Color SaveTimeColor() => Theme.Signal(Color.FromArgb(22, 163, 74));
+
         /// <summary>取色全部走当前皮肤令牌；换皮肤或翻明暗时由 Theme.Changed 重新走一遍。</summary>
         private void ApplyTheme()
         {
@@ -180,7 +188,7 @@
             _txtValue.ForeColor = p.Text;
             _txtValue.Font = Theme.Code;
 
-            _lblSaveTime.ForeColor = Theme.Signal(Color.FromArgb(22, 163, 74));
+            _lblSaveTime.ForeColor = _lastSaveFailed ? Theme.P.Danger : SaveTimeColor();
             _lblReadOnlyHint.ForeColor = p.Danger;
 
             _segView.RefreshTheme();

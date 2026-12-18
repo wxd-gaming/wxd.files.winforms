@@ -128,6 +128,41 @@ namespace wxd.files.winforms
         public static bool SaveFileDirect(string filePath, DataTable dataTable, char delimiter = ',')
             => WriteToDisk(filePath, dataTable, delimiter);
 
+        /// <summary>
+        /// 把写盘异常翻译成分门别类的失败原因，并保留原始异常文本。
+        /// 以前 IOException/UnauthorizedAccessException 一律说成"被 Excel 占用"，
+        /// 只读属性、路径失效、磁盘满都被同一句话盖掉，用户和排障都看不到真原因。
+        /// </summary>
+        public static string DescribeWriteFailure(Exception ex, string filePath, string? extra = null)
+        {
+            int win32 = System.Runtime.InteropServices.Marshal.GetHRForException(ex) & 0xFFFF;
+            string reason = ex switch
+            {
+                DirectoryNotFoundException or PathTooLongException or System.IO.DriveNotFoundException => PathUnavailableReason,
+                UnauthorizedAccessException => PermissionReason,
+                IOException when win32 is 32 or 33 => OccupiedReason,
+                IOException when win32 == 5 => PermissionReason,
+                IOException when win32 == 112 => DiskFullReason,
+                IOException when win32 is 2 or 3 or 21 or 22 or 53 or 67 or 1200 or 161 => PathUnavailableReason,
+                IOException => OccupiedReason,
+                _ => $"{ex.GetType().Name}"
+            };
+
+            var sb = new StringBuilder();
+            sb.Append("无法保存 ").Append(Path.GetFileName(filePath)).Append(GlobalConst.NewLine);
+            sb.Append("原因：").Append(reason).Append(GlobalConst.NewLine);
+            sb.Append("详情：").Append(ex.Message).Append(GlobalConst.NewLine);
+            sb.Append("位置：").Append(filePath);
+            if (!string.IsNullOrEmpty(extra))
+                sb.Append(GlobalConst.NewLine).Append(extra);
+            return sb.ToString();
+        }
+
+        private const string OccupiedReason = "文件正被其他程序占用（如 Excel 打开并锁定），写入被拒绝。";
+        private const string PermissionReason = "没有写入该位置的权限（文件被设为只读、目录权限限制，或程序以低完整性运行）。";
+        private const string PathUnavailableReason = "目标路径不可用（文件已改名或移动，或所在磁盘、网络位置已断开）。";
+        private const string DiskFullReason = "目标磁盘空间不足，写入未完成。";
+
         /// <summary>统一落盘逻辑（无状态）</summary>
         private static bool WriteToDisk(string fullPath, DataTable dataTable, char delimiter)
         {
