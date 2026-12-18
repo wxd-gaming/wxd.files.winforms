@@ -116,7 +116,8 @@ namespace wxd.files.wpf
 
         private void LayoutBar()
         {
-            double width = ActualWidth > 0 ? ActualWidth : Width;
+            double width = _barCanvas.ActualWidth > 0 ? _barCanvas.ActualWidth : _bar.ActualWidth;
+            if (width <= 0) width = Math.Max(0, Width - 16);
             string text = _btnClose.Content as string ?? "";
             double w = DialogUi.FitWidth(text);
             _btnClose.Width = w;

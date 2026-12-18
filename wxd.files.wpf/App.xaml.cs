@@ -17,6 +17,33 @@ namespace wxd.files.wpf
 
         protected override async void OnStartup(StartupEventArgs e)
         {
+            EnsureWritableTemp();
+
+            // 截屏自检：不建主窗、不走单实例，跑完直接退出
+            string[] argv = Environment.GetCommandLineArgs();
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--shot-selftest", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                ShotSelfTest.Run(dir);
+                Shutdown();
+                return;
+            }
+
+            // 编辑器界面像素验收：离屏渲染带示例标注的编辑器窗口，存 PNG 后退出
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--shot-ui-preview", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                // 验收里会先关掉编辑器再弹遮罩，默认 OnLastWindowClose 会中途关进程导致窗口来不及排版
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                ShotSelfTest.UiPreview(dir);
+                Shutdown();
+                return;
+            }
+
             // 所有 Window（含之后新建的对话框）在 Loaded 后统一下发深色标题栏，避免漏调 Theme.ApplyCaption
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                 new RoutedEventHandler((s, _) =>
@@ -83,6 +110,18 @@ namespace wxd.files.wpf
             }
             window.Activate();
 
+            // 同目录再次双击 exe：第二个实例通过按目录命名的进程间事件通知这里，
+            // 把已收起到托盘/最小化的主窗口重新显示并激活（对齐 WinForms Form1.OnShown）。
+            SingleInstanceGuard.StartListener(() =>
+            {
+                try
+                {
+                    if (window.Dispatcher.HasShutdownStarted) return;
+                    window.Dispatcher.BeginInvoke(new Action(() => window.ActivateFromSecondLaunch()));
+                }
+                catch { /* 唤起失败不影响已有实例 */ }
+            });
+
             // 界面完全就绪后，延迟 3 秒再触发更新检查（口径同 WinForms Form1）
             var updateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             updateTimer.Tick += async (_, _) =>
@@ -92,6 +131,50 @@ namespace wxd.files.wpf
                 catch { /* 静默 */ }
             };
             updateTimer.Start();
+        }
+
+        /// <summary>
+        /// 从低完整性的宿主（如被标记为 Low 的目录里的进程）启动时，本进程会被降到低完整性，
+        /// 而 %TEMP% 是中完整性、没有 Low 写权限，普通写入全部抛 UnauthorizedAccessException。
+        /// WPF 的列头调整光标必须先把 .cur 写进临时文件再加载（Cursor.LoadFromStream →
+        /// FileHelper.CreateAndOpenTemporaryFile），于是首列 GridViewColumnHeader 在首次 Measure 里
+        /// 直接抛异常，表现为启动时弹一次异常框、列头拖拽不可用。
+        /// 这里在窗口创建前把进程级 TMP/TEMP 顶到一个探测过真能写的同级目录，探测不到就保持系统默认。
+        /// 只影响本进程，不改系统环境变量，也不动任何文件权限。
+        /// </summary>
+        private static void EnsureWritableTemp()
+        {
+            var systemTemp = Path.GetTempPath();
+            if (IsWritableDir(systemTemp)) return; // 正常情况一律不动
+
+            var baseDir = AppContext.BaseDirectory;
+            foreach (var dir in new[]
+            {
+                Path.Combine(baseDir, ".wxd-work", "tmp"),
+                Path.Combine(baseDir, "wxd-tmp")
+            })
+            {
+                if (!IsWritableDir(dir)) continue;
+                Environment.SetEnvironmentVariable("TMP", dir);
+                Environment.SetEnvironmentVariable("TEMP", dir);
+                return;
+            }
+        }
+
+        private static bool IsWritableDir(string dir)
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+                var probe = Path.Combine(dir, "wxd-probe-" + Guid.NewGuid().ToString("N") + ".tmp");
+                File.WriteAllBytes(probe, Array.Empty<byte>());
+                File.Delete(probe);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         /// <summary>UI 线程异常：记录并提示后继续运行，不直接杀进程（和 WinForms 版语义一致）。</summary>

@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:wxd.files.wpf"
         Style="{StaticResource TkWindow}"
-        Title="多窗格文件夹管理器"
+        Title="多窗格文件夹管理器（WPF）"
         Width="1300" Height="750" MinWidth="600" MinHeight="450"
         WindowState="Maximized"
         WindowStartupLocation="CenterScreen">

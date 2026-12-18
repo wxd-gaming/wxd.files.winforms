@@ -4185,7 +4185,7 @@ namespace wxd.files.winforms
                                 _fileData.Rows[originalRowIndex].Cells[originalColumnIndex] = newValue;
 
                             // 2. 回写文件
-                            SaveCsvFile();
+                            bool saved = SaveCsvFile();
 
                             // 3. 只在 DataGridView 中更新对应的显示单元格，不重建整个 Grid
                             int displayColIndex = _visibleColumnIndices.Count > 0
@@ -4198,7 +4198,9 @@ namespace wxd.files.winforms
                                 if (hitRow >= 0 && displayColIndex < _dataGrid.Rows[hitRow].Cells.Count)
                                     _dataGrid.Rows[hitRow].Cells[displayColIndex].Value = newValue;
                             }
+                            return saved;
                         }
+                        return false;
                     });
                     dialog.Show(this);
                 }
@@ -4226,7 +4228,7 @@ namespace wxd.files.winforms
                                     if (originalRowIndex < _fileData.Rows.Count
                                         && originalColumnIndex < _fileData.Rows[originalRowIndex].Cells.Count)
                                         _fileData.Rows[originalRowIndex].Cells[originalColumnIndex] = newValue;
-                                    SaveExcelFile();
+                                    bool saved = SaveExcelFile();
 
                                     int displayColIndex = _visibleColumnIndices.Count > 0
                                         ? _visibleColumnIndices.IndexOf(originalColumnIndex)
@@ -4237,7 +4239,9 @@ namespace wxd.files.winforms
                                         if (hitRow >= 0 && displayColIndex < _dataGrid.Rows[hitRow].Cells.Count)
                                             _dataGrid.Rows[hitRow].Cells[displayColIndex].Value = newValue;
                                     }
+                                    return saved;
                                 }
+                                return false;
                             });
                         dialog.Show(this);
                     }
@@ -4456,17 +4460,9 @@ namespace wxd.files.winforms
             }
             catch (Exception ex)
             {
-                string friendlyMsg;
-                if (ex is IOException || ex is UnauthorizedAccessException)
-                {
-                    friendlyMsg = "文件被其他程序占用（如Excel已打开此文件），无法保存。\n" +
-                                  "请关闭其他程序后重试，或另存到其他位置。";
-                }
-                else
-                {
-                    friendlyMsg = $"保存失败：{ex.Message}";
-                }
-                AlertForm.Show(this, friendlyMsg, "保存失败", AlertType.Warning);
+                AlertForm.Show(this, FileDataCache.DescribeWriteFailure(ex, _filePath,
+                        "请关闭占用该文件的程序后重试，或另存到其他位置（修改仍在内存中，会自动重试）。"),
+                    "保存失败", AlertType.Warning);
 
                 // 标记脏数据并启动重试定时器（设置 _hasUnsavedChanges、状态栏提示、启动定时器）
                 MarkDirtyAndStartSaveTimer();
@@ -4518,18 +4514,9 @@ namespace wxd.files.winforms
                         // 还原失败也保留备份文件，用户可手动恢复
                     }
                 }
-                string friendlyMsg;
-                if (ex is IOException || ex is UnauthorizedAccessException)
-                {
-                    friendlyMsg = "文件被其他程序占用（如Excel已打开此文件），无法保存。\n" +
-                                  "请关闭其他程序后重试。\n" +
-                                  "备份文件已保留在：" + backupPath;
-                }
-                else
-                {
-                    friendlyMsg = $"保存失败：{ex.Message}";
-                }
-                AlertForm.Show(this, friendlyMsg, "保存失败", AlertType.Warning);
+                string extra = (File.Exists(backupPath) ? "备份文件已保留在：" + backupPath + GlobalConst.NewLine : "") +
+                               "请关闭占用该文件的程序后重试（修改仍在内存中，会自动重试）。";
+                AlertForm.Show(this, FileDataCache.DescribeWriteFailure(ex, _filePath, extra), "保存失败", AlertType.Warning);
 
                 // 标记脏数据并启动重试定时器（设置 _hasUnsavedChanges、状态栏提示、启动定时器）
                 MarkDirtyAndStartSaveTimer();

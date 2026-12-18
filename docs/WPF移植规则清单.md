@@ -1,4 +1,4 @@
-# WPF 移植规则清单（WinForms 行为规则 → WPF 对照）
+﻿# WPF 移植规则清单（WinForms 行为规则 → WPF 对照）
 
 > 目的：功能对照表（WPF移植对照表.md）回答「有什么」，本清单回答「每条功能**精确怎么运转**」——常量、公式、时序、顺序、默认值、边界行为、文案口径。移植前先查本清单，实现必须逐条命中；对不上就是偏离，必须写清原因。
 > 格式：`Bx.y 规则名 —— 精确规则。[证据 文件:行号]`，每组末尾给 WPF 对照。
@@ -182,7 +182,7 @@
 - B7.3 单元格编辑窗 —— RichTextBox：BorderStyle=None、默认 WordWrap=false、ScrollBars=Both、AcceptsTab=true、字体 Theme.Code、底 Surface；尺寸 800×600 CenterParent 可缩放。[CED:64-152](file:///D:/work/wxd.files.winforms/wxd.files.winforms/CellEditDialog.cs#L64-L152)
 - B7.4 分段切换 —— ThemeSegmented「默认格式/自动换行」ActiveIndex=0，点击 i==1 才 WordWrap=true（两态都保持 ScrollBars.Both）。[CED:80-85](file:///D:/work/wxd.files.winforms/wxd.files.winforms/CellEditDialog.cs#L80-L85)
 - B7.5 标题格式 —— 有 fileName：「单元格编辑 — {文件名} — 列：{colDisplay}，第 {row+1} 行」；无 fileName：「编辑单元格 — 行 {row+1}  列 {colDisplay}({col})」（两空格）；colDisplay=colName 非空则用之，否则 col<26 用 Excel 字母 A-Z，否则「Col{col}」。[CED:55-62](file:///D:/work/wxd.files.winforms/wxd.files.winforms/CellEditDialog.cs#L55-L62)
-- B7.6 保存行为 —— 非 closeOnSave：先设「已保存 {DateTime.Now:HH:mm:ss}」再 _onSave(CellValue) 并重排底栏（不关窗）；closeOnSave：先 _onSave 再 DialogResult=OK+Close。[CED:99-116](file:///D:/work/wxd.files.winforms/wxd.files.winforms/CellEditDialog.cs#L99-L116)
+- B7.6 保存行为 —— `onSave` 为 `Func<string,bool>`（返回是否真的落盘）。非 closeOnSave：先 `_onSave(CellValue)`，成功才设「已保存 {DateTime.Now:HH:mm:ss}」（绿），失败设「未保存 …」并用 `Theme.P.Danger`，再重排底栏（不关窗）；closeOnSave：先 `_onSave` 再 DialogResult=OK+Close。[CED:99-120](file:///D:/work/wxd.files.winforms/wxd.files.winforms/CellEditDialog.cs#L99-L120)
 - B7.7 CRLF 归一 —— 提交值 CellValue=文本.Replace("\r\n","\n")；显示前 NormalizeLineBreaksForDisplay：\r\n→\n、\r→\n、\n→\r\n 三步归一为 CRLF。[CED:18](file:///D:/work/wxd.files.winforms/wxd.files.winforms/CellEditDialog.cs#L18), [:23-31](file:///D:/work/wxd.files.winforms/wxd.files.winforms/CellEditDialog.cs#L23-L31)
 - B7.8 只读与标题覆盖 —— readOnly 时保存钮禁用、底栏左侧显示 readOnlyMessage（Danger 色）；customTitle 非空时直接作窗口标题并提前 return（跳过默认标题拼装），closeOnSave 时取消钮文本改「取消」（默认「关闭」）；保存时间标签 140×28 右对齐绿色 Signal(22,163,74) 贴在保存钮左侧。[CED:47-53](file:///D:/work/wxd.files.winforms/wxd.files.winforms/CellEditDialog.cs#L47-L53), [:92-130](file:///D:/work/wxd.files.winforms/wxd.files.winforms/CellEditDialog.cs#L92-L130), [:160-167](file:///D:/work/wxd.files.winforms/wxd.files.winforms/CellEditDialog.cs#L160-L167)
 - B7.9 列管理窗外观 —— 980×520、最小 600×300、CenterParent、禁缩放；ListView Details+GridLines+CheckBoxes+FullRowSelect+HideSelection=false+HeaderStyle=Nonclickable；底栏顺序 管理模板/引用模板/关联设置/取消/确定(primary)，AcceptButton=确定。[CMD:174-247](file:///D:/work/wxd.files.winforms/wxd.files.winforms/ColumnManagerDialog.cs#L174-L247)
@@ -290,7 +290,7 @@
 - C6.12 删除当前行（Delete） —— embedded → Alert「当前状态不支持删除行」；正编辑该行 → Alert「请先完成或取消当前行的编辑再删除。」；冻结行 → Alert「冻结行不允许删除。请先调整冻结行设置。」；确认框「确认删除第 {orig+1} 行？此操作不可撤销。」（标题「确认删除」，Yes 才继续）；静默取消排序；删除后重建+清标记+刷新+恢复；**立即 `SaveCurrentFile()`**。[TBC:970-975,6210-6278]
 - C6.13 CSV 回写 —— 全量遍历 `_dataTable`；值含分隔符/`"`/`\n`/`\r` 才包双引号并把 `"` 双写 `""`；行用分隔符 join + `AppendLine`；`Encoding.UTF8.GetBytes`（无 BOM）；`FileStream(FileMode.Create, FileAccess.Write, FileShare.ReadWrite)`。[TBC:4435-4455]
 - C6.14 Excel 回写 —— 备份名 `{filePath}.{yyyyMMddHHmmssfff}.bak`；`File.Copy(overwrite:true)` → `File.Delete(原文件)` → `MiniExcel.SaveAs(path, _dataTable, printHeader:false)` → 成功删备份；失败：删新文件、`File.Move(backup, 原文件)` 还原（还原失败保留备份）。[TBC:4485-4504]
-- C6.15 保存失败文案与重试 —— IOException/UnauthorizedAccess：CSV「文件被其他程序占用（如Excel已打开此文件），无法保存。\n请关闭其他程序后重试，或另存到其他位置。」；Excel「文件被其他程序占用（如Excel已打开此文件），无法保存。\n请关闭其他程序后重试。\n备份文件已保留在：{backupPath}」；其他异常「保存失败：{ex.Message}」；均弹「保存失败」Warning 后 `MarkDirtyAndStartSaveTimer()`。[TBC:4457-4474,4521-4537]
+- C6.15 保存失败文案与重试 —— 写盘异常统一走 `FileDataCache.DescribeWriteFailure(ex, filePath, extra)`：按 Win32 码分类（32/33 占用、5 权限、112 磁盘满、2/3/21/22/53/67/1200/161 路径不可用、其他 IOException 归占用），输出「无法保存 {文件名}／原因：…／详情：{ex.Message}／位置：{完整路径}」再加调用方补充行——CSV「请关闭占用该文件的程序后重试，或另存到其他位置（修改仍在内存中，会自动重试）。」，Excel 先「备份文件已保留在：{backupPath}」（仅备份仍存在时）再「请关闭占用该文件的程序后重试（修改仍在内存中，会自动重试）。」；均弹「保存失败」Warning 后 `MarkDirtyAndStartSaveTimer()`。[TBC:4457-4474,4521-4537]
 - C6.16 3s 防抖重试 —— `SaveDebounceMs=3000`；`MarkDirtyAndStartSaveTimer`：置 `_hasUnsavedChanges`、Stop+Start 定时器、`ShowDirtyIndicator`；Tick → Stop + `TryFlushToDisk()`；`TryFlushToDisk`：`_cache.SaveFile(path,_dataTable,_delimiter)` 成功 → 清脏、清 `_unsavedRowIndices`、`HideDirtyIndicator`、`RefreshGridLayout+Restore`、`_cache.NotifyFileSaved`；失败 → 定时器重排。[TBC:96,575-581,6293-6326]
 - C6.17 未保存视觉 —— 按 `RowTag.OriginalRowIndex ∈ _unsavedRowIndices` 匹配：整行 `CellTint(255,253,210)`/选中 `255,250,180`，改过的格转 `255,180,180`/选中 `255,140,140`；未保存行跳过关联色检查。[TBC:4617-4638]
 - C6.18 状态栏脏提示 —— 「⚠ 文件被占用，{N} 行修改未保存（等待重试...）」，`Theme.Signal(200,130,30)`；成功保存 `HideDirtyIndicator` 清空并复原色。[TBC:6344-6360]
@@ -518,6 +518,7 @@
 - D.7 ConflictDialog —— **未移植**（无冲突询问 UI；Ask 回调无人接）。
 - D.8 WindowsShellContextMenu/SimpleShellContextMenu —— **未移植**（WPF 无任何调用）。
 - D.9 NewItemService —— **待核**：逻辑层应已随 csproj 链接（WPF 侧未发现调用点）。
+- D.10 VCS 状态回调的刷新口径 —— **遵循（本轮修复）**：`VcsStatusCache` 事件回来只就地改已显示条目的前缀与画刷（FP:RefreshVcsDecorations→PrepVcs FP:499-516, 813-816），与 WinForms `FileBrowserPanel.OnVcsStatusRefreshed`/`CsvReaderForm.OnVcsStatusRefreshed`（BeginUpdate/EndUpdate + 改 node.Text）一致；以前是 `Repopulate()`：`_items.Clear()`+逐条 Add 让 ListView 整列重建，表现为状态一刷新列表就闪、选中与滚动位置丢失。配套两点：① `Entry` 实现 `INotifyPropertyChanged`（Name/NameBrush 带相等守卫），否则就地改完界面看不到、只能靠重建"顺便"刷新；② 同色共用冻结画刷（FP:BrushOf FP:527-539、RW:BrushOf ReaderWindow.xaml.cs:200-208），每次新建 `SolidColorBrush` 会让绑定判定"值变了"而整列/整树重绘。主题切换同样走这条（FP:OnThemeChanged FP:799），不再整表重扫；`Prep` 拆成 PrepVcs + 图标补算，VCS-only 刷新不碰 Shell 图标。验收：`wxd.files.wpf.TableTests/VcsRefreshTests.cs`（导航后触发 5 次回调，断言无 Reset/Add/Remove、前缀已写入、BrushOf/VcsTextBrush 同参返回同一实例）。**注**：离线像素探针未能复现用户看到的持续闪烁，需实机确认。
 
 ---
 
@@ -1138,6 +1139,7 @@
 - SettingsForm（H6）：**未移植** —— 完全缺失。[wpf/wxd.files.wpf.csproj:35]
 - Alert（H7）：**偏离** —— wpf/Shell/Alert.cs 只有 OK/YesNo 两态，无三按钮、无 58px 页眉与图标字形/配色、无 200-600 自适应、无复制后「已复制」1500ms 还原（复制按钮文案「复制详情」且不置灰）、Esc 语义待核。[wpf/Shell/Alert.cs:16-127]
 - Toast（H8）：**遵循** —— 色条三色/2000+260ms/6 条堆叠/16px 边距 8px 间隙/NOACTIVATE+TOOLWINDOW/焦点归还/Shorten 一致；淡出用 DoubleAnimation 260ms 等价 Timer；差异：WinForms 记 GetFocus 也还焦点，WPF 只还 foreground；尺寸由 SizeToContent 而非 340px 测量。[wpf/Shell/Toast.cs:21-193]
+- 临时目录兜底（H10 追加）：**WPF 侧新增** —— 进程被降到低完整性（exe 从带 `Mandatory Label\Low` 标签的目录继承，本仓库即是）时，`%TEMP%` 是中完整性且无 Low 写权限，`Cursor.LoadFromStream` → `FileHelper.CreateAndOpenTemporaryFile("WPF")` 抛 `UnauthorizedAccessException`，从 `GridViewColumnHeader.HookupGripperEvents` → `ApplyTemplate` → 首次 `Measure` 一路炸到 `Window.Show()`（表现为启动弹异常框 + 列头拖拽失效）。修法：`App.OnStartup` 第一行 `EnsureWritableTemp()`——先探系统 `%TEMP%` 是否真能写（能写就完全不动环境变量），不能写才把进程级 `TMP`/`TEMP` 指向 `<BaseDirectory>\.wxd-work\tmp`（再退 `<BaseDirectory>\wxd-tmp`）。只改本进程，不动系统环境变量、不改任何文件权限。验收：`wxd.files.wpf.TableTests/TempFallbackTests.cs`（把 TMP/TEMP 指到"文件当目录"的假路径后必须切走且切到可写目录；本来可写时必须保持原值）。
 - WindowIcons（H9）：**未移植** —— 资源已 EmbeddedResource 但 WPF 无读取代码，窗口无图标。[wpf/wxd.files.wpf.csproj:35]
 - Program/单实例（H10）：**部分遵循** —— 三段异常+_handlingFatal 递归保护+崩溃日志目录一致；差异：日志版本串写死「wpf v1.0.0」、无 GDI 计数（合理偏离）；SingleInstanceGuard 共用同一份源（TryAcquire/Signal 语义相同），但 App 未调 StartListener、唤起后无接收方；MessageBox 标题「wxd-gaming」偏离「多窗格文件夹管理器」。[wpf/App.xaml.cs:20-100]
 - Update 体系（H11）：**未移植** —— UpdateHelper/UpdateForm/UpdateNotifyForm/ChangelogForm/HelpForm 全部 Exclude，UpdateLastCheckTime 等三键无读写方。[wpf/wxd.files.wpf.csproj:35]

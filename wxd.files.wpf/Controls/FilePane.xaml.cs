@@ -29,10 +29,17 @@ namespace wxd.files.wpf
         private enum SortDirection { Ascending, Descending }
 
         /// <summary>列表行数据。Name 为显示名（含 VCS 前缀），RawName 供排序/过滤/比较。</summary>
-        private sealed class Entry
+        private sealed class Entry : INotifyPropertyChanged
         {
             public string RawName { get; set; } = "";
-            public string Name { get; set; } = "";
+
+            private string _name = "";
+            public string Name
+            {
+                get => _name;
+                set { if (_name == value) return; _name = value; PropertyChanged?.Invoke(this, _nameArgs); }
+            }
+
             public string FullPath { get; set; } = "";
             public bool IsDir { get; set; }
             public DateTime ModifiedAt { get; set; }
@@ -41,7 +48,17 @@ namespace wxd.files.wpf
             public string Size { get; set; } = "";
             public ImageSource? Icon { get; set; }
             public ImageSource? Big { get; set; }
-            public Brush NameBrush { get; set; } = Brushes.Transparent;
+
+            private Brush _nameBrush = Brushes.Transparent;
+            public Brush NameBrush
+            {
+                get => _nameBrush;
+                set { if (ReferenceEquals(_nameBrush, value)) return; _nameBrush = value; PropertyChanged?.Invoke(this, _nameBrushArgs); }
+            }
+
+            public event PropertyChangedEventHandler? PropertyChanged;
+            private static readonly PropertyChangedEventArgs _nameArgs = new(nameof(Name));
+            private static readonly PropertyChangedEventArgs _nameBrushArgs = new(nameof(NameBrush));
         }
 
         private sealed class PaneTab : INotifyPropertyChanged
@@ -473,37 +490,52 @@ namespace wxd.files.wpf
 
         private void Prep(Entry e)
         {
-            // VCS 前缀/颜色（M2.37）
+            PrepVcs(e);
+            if (NeedsBig) e.Big = ShellImages.Large(e.FullPath, e.IsDir) ?? e.Icon;
+            else e.Big = e.Icon;
+        }
+
+        /// <summary>只刷 VCS 前缀与颜色（不碰图标）：状态回调走这条，避免整表 Clear+重加造成闪烁与选中/滚动丢失。</summary>
+        private void PrepVcs(Entry e)
+        {
             if (!e.IsDir)
             {
                 var st = VcsStatusCache.GetFileStatus(e.FullPath);
                 var prefix = VcsStatusCache.GetStatusPrefix(st);
                 e.Name = string.IsNullOrEmpty(prefix) ? e.RawName : prefix + e.RawName;
                 e.NameBrush = st != FileVcsStatus.Normal
-                    ? ToBrush(Theme.ReadableOnSurfaces(Theme.Signal(ToColor(VcsStatusCache.GetStatusColor(st)))))
+                    ? BrushOf(Theme.ReadableOnSurfaces(Theme.Signal(ToColor(VcsStatusCache.GetStatusColor(st)))))
                     : TableBrush(e.RawName);
             }
             else
             {
                 e.Name = e.RawName;
-                e.NameBrush = Freeze(Theme.P.Text);
+                e.NameBrush = BrushOf(Theme.P.Text);
             }
-            if (NeedsBig) e.Big = ShellImages.Large(e.FullPath, e.IsDir) ?? e.Icon;
-            else e.Big = e.Icon;
         }
-
         private bool NeedsBig => _viewMode == ViewLargeIcon || _viewMode == ViewTile;
 
         // 表文件用 Link 色（可点开），其余正文色
         private Brush TableBrush(string name)
         {
             var ext = Path.GetExtension(name).ToLowerInvariant();
-            return Freeze(ext is ".csv" or ".xlsx" or ".xls" or ".xlsm" ? Theme.P.Link : Theme.P.Text);
+            return BrushOf(ext is ".csv" or ".xlsx" or ".xls" or ".xlsm" ? Theme.P.Link : Theme.P.Text);
         }
 
         private static Color ToColor(System.Drawing.Color c) => Color.FromArgb(c.A, c.R, c.G, c.B);
-        private static SolidColorBrush ToBrush(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
-        private static SolidColorBrush Freeze(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+
+        // 同色共用一个冻结画刷：每次重算都新建 SolidColorBrush 会让绑定看到"值变了"，整列重绘一次
+        private static readonly Dictionary<Color, SolidColorBrush> _brushCache = new();
+        private static SolidColorBrush BrushOf(Color c)
+        {
+            if (!_brushCache.TryGetValue(c, out var b))
+            {
+                b = new SolidColorBrush(c);
+                b.Freeze();
+                _brushCache[c] = b;
+            }
+            return b;
+        }
 
         // ==================== 过滤逻辑（M2.10，与 WinForms FilterItems/MatchTerm 逐字一致，无 3 字门槛） ====================
 
@@ -764,13 +796,23 @@ namespace wxd.files.wpf
 
         // ==================== 主题 / VCS 刷新 ====================
 
-        private void OnThemeChanged() => Repopulate();
+        private void OnThemeChanged() => RefreshVcsDecorations();
 
         private void OnVcsRefreshed(object? sender, VcsDirectoryStatus status)
         {
             if (!string.Equals(status.DirectoryPath, _currentDir, StringComparison.OrdinalIgnoreCase)) return;
             if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(() => OnVcsRefreshed(sender, status)); return; }
-            Repopulate();
+            RefreshVcsDecorations();
+        }
+
+        /// <summary>
+        /// 就地刷已显示条目的前缀/颜色（口径同 WinForms FileBrowserPanel.OnVcsStatusRefreshed）。
+        /// 这里以前是 Repopulate()：Clear+逐条重加会让 ListView 整列重建，表现为状态一刷新列表就闪一下，
+        /// 选中项和滚动位置也会跟着丢。
+        /// </summary>
+        private void RefreshVcsDecorations()
+        {
+            foreach (var e in _items) PrepVcs(e);
         }
 
         // ==================== 双击 / 打开（M2.21/M2.30） ====================
@@ -1067,8 +1109,44 @@ namespace wxd.files.wpf
             double left = 22, top = 0, width = 200, height = 22;
             if (container != null)
             {
-                var p = container.TransformToVisual(lst).Transform(new Point(0, 0));
-                top = p.Y; width = Math.Max(80, container.ActualWidth - 24); height = Math.Max(20, container.ActualHeight - 2);
+                var origin = container.TransformToVisual(lst).Transform(new Point(0, 0));
+                double cLeft = origin.X, cTop = origin.Y;
+                double cWidth = Math.Max(1, container.ActualWidth), cHeight = Math.Max(1, container.ActualHeight);
+                var nameTb = FindItemNameTextBlock(container, entry);
+                if (nameTb != null)
+                {
+                    var nameOrigin = nameTb.TransformToVisual(lst).Transform(new Point(0, 0));
+                    double nLeft = nameOrigin.X, nTop = nameOrigin.Y;
+                    double nWidth = Math.Max(1, nameTb.ActualWidth), nHeight = Math.Max(1, nameTb.ActualHeight);
+                    if (_viewMode == ViewDetails)
+                    {
+                        left = Math.Max(0, nLeft);
+                        top = Math.Max(0, cTop);
+                        width = Math.Max(220, cLeft + cWidth - left - 6);
+                        height = Math.Max(22, cHeight - 2);
+                    }
+                    else if (_viewMode == ViewList || _viewMode == ViewSmallIcon)
+                    {
+                        left = Math.Max(0, nLeft);
+                        height = Math.Max(22, nHeight + 4);
+                        top = Math.Max(0, nTop + nHeight / 2 - height / 2);
+                        double viewportWidth = Math.Max(120, lst.ActualWidth - left - 8);
+                        width = Math.Min(Math.Max(220, nWidth + 12), viewportWidth);
+                    }
+                    else
+                    {
+                        // LargeIcon / Tile：名称在图标下方或右侧，定位到名称文本区域而不是整个图标容器
+                        left = Math.Max(0, nLeft);
+                        height = Math.Max(22, nHeight + 4);
+                        top = Math.Max(0, nTop - 2);
+                        double viewportWidth = Math.Max(120, lst.ActualWidth - left - 8);
+                        width = Math.Min(Math.Max(220, nWidth + 12), viewportWidth);
+                    }
+                }
+                else
+                {
+                    top = cTop; width = Math.Max(80, cWidth - 24); height = Math.Max(20, cHeight - 2);
+                }
             }
             txtRename.Text = entry.RawName;
             txtRename.Margin = new Thickness(left, top, 0, 0);
@@ -1076,7 +1154,38 @@ namespace wxd.files.wpf
             txtRename.HorizontalAlignment = HorizontalAlignment.Left; txtRename.VerticalAlignment = VerticalAlignment.Top;
             txtRename.Visibility = Visibility.Visible;
             txtRename.Focus();
-            txtRename.SelectAll();
+            var selection = GetRenameSelection(entry.RawName, entry.IsDir);
+            txtRename.Select(selection.start, selection.length);
+            txtRename.ScrollToHome();
+        }
+
+        private static (int start, int length) GetRenameSelection(string name, bool isDir)
+        {
+            if (string.IsNullOrEmpty(name)) return (0, 0);
+            if (isDir) return (0, name.Length);
+            int dot = name.LastIndexOf('.');
+            // .gitignore 这类以点开头的隐藏文件名按整体选择；普通文件只选主文件名，保留扩展名
+            if (dot <= 0) return (0, name.Length);
+            return (0, dot);
+        }
+
+        private static TextBlock? FindItemNameTextBlock(DependencyObject root, Entry entry)
+        {
+            TextBlock? fallback = null;
+            var stack = new Stack<DependencyObject>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                var d = stack.Pop();
+                if (d is TextBlock tb && string.Equals(tb.Text, entry.Name, StringComparison.Ordinal))
+                {
+                    if (ReferenceEquals(tb.DataContext, entry)) return tb;
+                    fallback ??= tb;
+                }
+                int count = VisualTreeHelper.GetChildrenCount(d);
+                for (int i = 0; i < count; i++) stack.Push(VisualTreeHelper.GetChild(d, i));
+            }
+            return fallback;
         }
 
         private void OnRenameKeyDown(object sender, KeyEventArgs e)

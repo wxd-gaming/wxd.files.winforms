@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -19,20 +20,28 @@ namespace wxd.files.wpf
         private readonly TextBlock _lblReadOnly = new();
         private readonly ToggleButton _segDefault = new();
         private readonly ToggleButton _segWrap = new();
-        private readonly Action<string>? _onSave;
+        private readonly Func<string, bool>? _onSave;
         private readonly bool _closeOnSave;
 
         public string CellValue
         {
             get
             {
-                var t = new TextRange(_txt.Document.ContentStart, _txt.Document.ContentEnd).Text;
-                return t.Replace("\r\n", "\n");
+                var text = new StringBuilder();
+                bool firstBlock = true;
+                foreach (Block block in _txt.Document.Blocks)
+                {
+                    if (!firstBlock) text.Append('\n');
+                    firstBlock = false;
+                    var blockText = new TextRange(block.ContentStart, block.ContentEnd).Text;
+                    text.Append(blockText.Replace("\r\n", "\n").Replace("\r", "\n"));
+                }
+                return text.ToString();
             }
         }
 
         public CellEditDialog(string initialValue, int row, int col, string fileName = "", string colName = "",
-            Action<string>? onSave = null, bool readOnly = false, string readOnlyMessage = "",
+            Func<string, bool>? onSave = null, bool readOnly = false, string readOnlyMessage = "",
             bool closeOnSave = false, string? customTitle = null)
         {
             _onSave = onSave;
@@ -93,8 +102,7 @@ namespace wxd.files.wpf
             _txt.SetResourceReference(TextBoxBase.CaretBrushProperty, "Tk.Text");
             _txt.SetResourceReference(TextBoxBase.SelectionBrushProperty, "Tk.Selection");
             _txt.SetResourceReference(TextBoxBase.SelectionTextBrushProperty, "Tk.SelectionText");
-            var norm = (initialValue ?? "").Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", "\r\n");
-            new TextRange(_txt.Document.ContentStart, _txt.Document.ContentEnd).Text = norm;
+            SetDocumentText(_txt, initialValue);
 
             // 底部按钮条
             var bottom = new Border
@@ -120,8 +128,11 @@ namespace wxd.files.wpf
                 }
                 else
                 {
-                    _lblSaveTime.Text = $"已保存 {DateTime.Now:HH:mm:ss}";
-                    _onSave?.Invoke(CellValue);
+                    bool saved = _onSave?.Invoke(CellValue) ?? false;
+                    _lblSaveTime.Text = saved
+                        ? $"已保存 {DateTime.Now:HH:mm:ss}"
+                        : $"未保存 {DateTime.Now:HH:mm:ss}";
+                    _lblSaveTime.SetResourceReference(TextBlock.ForegroundProperty, saved ? "Tk.SuccessFg" : "Tk.DangerFg");
                 }
             };
             var btnClose = new Button { Content = closeOnSave && !string.IsNullOrEmpty(customTitle) ? "取消" : "关闭", Style = (Style)FindResource("TkGhostButton"), MinWidth = 76, Margin = new Thickness(8, 0, 0, 0) };
@@ -162,6 +173,18 @@ namespace wxd.files.wpf
         {
             base.OnSourceInitialized(e);
             Theme.ApplyCaption(this);
+        }
+
+        private static void SetDocumentText(RichTextBox richTextBox, string? text)
+        {
+            var normalized = (text ?? "").Replace("\r\n", "\n").Replace("\r", "\n");
+            richTextBox.Document.Blocks.Clear();
+            foreach (var line in normalized.Split('\n'))
+            {
+                richTextBox.Document.Blocks.Add(string.IsNullOrEmpty(line)
+                    ? new Paragraph()
+                    : new Paragraph(new Run(line)));
+            }
         }
 
         private void SetWrap(bool wrap)

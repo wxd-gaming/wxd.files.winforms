@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using wxd.files.winforms;
 
@@ -27,6 +28,15 @@ namespace wxd.files.wpf
         private readonly ComboBox _cboFontSize = new();
         private readonly CheckBox _chkTray = new();
         private readonly TextBlock _lblTrayHint = new();
+
+        // 截屏页
+        private readonly CheckBox _chkShotHotkey = new();
+        private readonly TextBox _txtShotKey = new() { IsReadOnly = true };
+        private readonly TextBlock _lblShotKeyState = new();
+        private readonly CheckBox _chkShotOverlay = new();
+        private readonly TextBox _txtShotSkip = new();
+        private readonly TextBox _txtShotKeep = new();
+        private bool _winHeld;
 
         // 背景图页
         private readonly Image _previewImage = new();
@@ -76,6 +86,8 @@ namespace wxd.files.wpf
             ShowInTaskbar = false;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             SetResourceReference(StyleProperty, "TkWindow");
+            // 录到一半直接关窗的话，热键会停在"放开"状态，这里兜底补注册
+            Closed += (_, _) => MainWin?.ResumeShotHotkey();
 
             var root = new DockPanel();
 
@@ -153,7 +165,7 @@ namespace wxd.files.wpf
             var grid = new Grid { Margin = new Thickness(Pad, 0, Pad, 12) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < 16; i++)
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             int row = 0;
@@ -261,8 +273,157 @@ namespace wxd.files.wpf
             Grid.SetRow(trayRow, row); Grid.SetColumnSpan(trayRow, 2);
             grid.Children.Add(trayRow); row++;
 
+            // ==================== 截屏 ====================
+            var shotDivider = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 12) };
+            shotDivider.SetResourceReference(Border.BackgroundProperty, "Tk.Divider");
+            Grid.SetRow(shotDivider, row); Grid.SetColumnSpan(shotDivider, 2);
+            grid.Children.Add(shotDivider); row++;
+
+            var lblShotHeader = Header("截屏");
+            lblShotHeader.Margin = new Thickness(0, 0, 0, 6);
+            Grid.SetRow(lblShotHeader, row); Grid.SetColumnSpan(lblShotHeader, 2);
+            grid.Children.Add(lblShotHeader); row++;
+
+            _chkShotHotkey.Content = "启用全局截屏热键";
+            _chkShotHotkey.Style = (Style)FindResource("TkCheck");
+            _chkShotHotkey.Margin = new Thickness(0, 0, 0, 8);
+            _chkShotHotkey.HorizontalAlignment = HorizontalAlignment.Left;
+            _chkShotHotkey.Checked += (_, _) => OnShotHotkeyToggle();
+            _chkShotHotkey.Unchecked += (_, _) => OnShotHotkeyToggle();
+            Grid.SetRow(_chkShotHotkey, row); Grid.SetColumnSpan(_chkShotHotkey, 2);
+            grid.Children.Add(_chkShotHotkey); row++;
+
+            var lblKeyCaption = Caption("热键：");
+            Grid.SetRow(lblKeyCaption, row); Grid.SetColumn(lblKeyCaption, 0);
+            grid.Children.Add(lblKeyCaption);
+            var keyRow = new Grid { Margin = new Thickness(0, 0, 0, 12), Height = RowH };
+            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(168) });
+            keyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _txtShotKey.Style = (Style)FindResource("TkInput");
+            _txtShotKey.HorizontalContentAlignment = HorizontalAlignment.Center;
+            _txtShotKey.VerticalContentAlignment = VerticalAlignment.Center;
+            _txtShotKey.PreviewKeyDown += OnShotKeyDown;
+            _txtShotKey.PreviewKeyUp += (_, ev) =>
+            {
+                var up = ev.Key == Key.System ? ev.SystemKey : ev.Key;
+                if (up == Key.LWin || up == Key.RWin) _winHeld = false;
+            };
+            _txtShotKey.GotFocus += (_, _) =>
+            {
+                MainWin?.SuspendShotHotkey();
+                _lblShotKeyState.Text = "录入中：直接按组合键，Esc 取消（此时全局热键暂时放开）";
+            };
+            _txtShotKey.LostFocus += (_, _) => RefreshShotKeyState();
+            Grid.SetColumn(_txtShotKey, 0);
+            keyRow.Children.Add(_txtShotKey);
+            var lblKeyHint = new TextBlock
+            {
+                Text = "点框后按组合键，Esc 取消",
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            lblKeyHint.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            lblKeyHint.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            Grid.SetColumn(lblKeyHint, 1);
+            keyRow.Children.Add(lblKeyHint);
+            Grid.SetRow(keyRow, row); Grid.SetColumn(keyRow, 1);
+            grid.Children.Add(keyRow); row++;
+
+            _lblShotKeyState.Margin = new Thickness(0, 0, 0, 8);
+            _lblShotKeyState.TextTrimming = TextTrimming.CharacterEllipsis;
+            _lblShotKeyState.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            _lblShotKeyState.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            Grid.SetRow(_lblShotKeyState, row); Grid.SetColumnSpan(_lblShotKeyState, 2);
+            grid.Children.Add(_lblShotKeyState); row++;
+
+            _chkShotOverlay.Content = "自动跳过水印/叠加层窗口（按窗口干净合成）";
+            _chkShotOverlay.Style = (Style)FindResource("TkCheck");
+            _chkShotOverlay.Margin = new Thickness(0, 0, 0, 8);
+            _chkShotOverlay.HorizontalAlignment = HorizontalAlignment.Left;
+            _chkShotOverlay.Checked += (_, _) => OnShotOverlayToggle();
+            _chkShotOverlay.Unchecked += (_, _) => OnShotOverlayToggle();
+            Grid.SetRow(_chkShotOverlay, row); Grid.SetColumnSpan(_chkShotOverlay, 2);
+            grid.Children.Add(_chkShotOverlay); row++;
+
+            var lblSkipCaption = Caption("排除：");
+            Grid.SetRow(lblSkipCaption, row); Grid.SetColumn(lblSkipCaption, 0);
+            grid.Children.Add(lblSkipCaption);
+            _txtShotSkip.Style = (Style)FindResource("TkInput");
+            _txtShotSkip.Height = RowH;
+            _txtShotSkip.Margin = new Thickness(0, 0, 0, 8);
+            _txtShotSkip.ToolTip = "分号分隔，按 类名/标题/进程名 子串匹配；可加 class: title: proc: 前缀限定";
+            _txtShotSkip.LostFocus += (_, _) => CsvSettings.ShotSkipWindows = _txtShotSkip.Text.Trim();
+            Grid.SetRow(_txtShotSkip, row); Grid.SetColumn(_txtShotSkip, 1);
+            grid.Children.Add(_txtShotSkip); row++;
+
+            var lblKeepCaption = Caption("保留：");
+            Grid.SetRow(lblKeepCaption, row); Grid.SetColumn(lblKeepCaption, 0);
+            grid.Children.Add(lblKeepCaption);
+            _txtShotKeep.Style = (Style)FindResource("TkInput");
+            _txtShotKeep.Height = RowH;
+            _txtShotKeep.Margin = new Thickness(0, 0, 0, 8);
+            _txtShotKeep.ToolTip = "格式同上，用于救回被当成水印层误跳过的正常全屏窗口";
+            _txtShotKeep.LostFocus += (_, _) => CsvSettings.ShotKeepWindows = _txtShotKeep.Text.Trim();
+            Grid.SetRow(_txtShotKeep, row); Grid.SetColumn(_txtShotKeep, 1);
+            grid.Children.Add(_txtShotKeep); row++;
+
             // 自动布局时让第一列标题行占满宽度
             return grid;
+        }
+
+        private static MainWindow? MainWin => System.Windows.Application.Current?.MainWindow as MainWindow;
+
+        private void RefreshShotKeyState()
+        {
+            var mw = MainWin;
+            if (mw == null) { _lblShotKeyState.Text = ""; return; }
+            if (_txtShotKey.IsKeyboardFocused) return;   // 还在录入，别覆盖提示
+            mw.ResumeShotHotkey();
+            _lblShotKeyState.Text = mw.ShotHotkeyStatus;
+        }
+
+        private void OnShotHotkeyToggle()
+        {
+            if (_syncing) return;
+            CsvSettings.ShotHotkeyEnabled = _chkShotHotkey.IsChecked == true;
+            var mw = MainWin;
+            if (mw != null && _chkShotHotkey.IsChecked == true) mw.ResumeShotHotkey();
+            else mw?.SyncShotHotkey();
+            _lblShotKeyState.Text = mw?.ShotHotkeyStatus ?? "";
+        }
+
+        private void OnShotOverlayToggle()
+        {
+            if (_syncing) return;
+            CsvSettings.ShotSkipOverlayLayers = _chkShotOverlay.IsChecked == true;
+        }
+
+        /// <summary>在录入框里按下的组合键即刻生效：写设置 → 重注册热键 → 回填文本。</summary>
+        private void OnShotKeyDown(object sender, KeyEventArgs e)
+        {
+            e.Handled = true;
+            var k = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (k == Key.LWin || k == Key.RWin) { _winHeld = true; return; }
+            if (k == Key.Escape) { RefreshUi(); _txtShotKey.Focus(); return; }
+
+            uint mods = 0;
+            var m = Keyboard.Modifiers;
+            if ((m & ModifierKeys.Control) != 0) mods |= ShotHotkey.MOD_CONTROL;
+            if ((m & ModifierKeys.Alt) != 0) mods |= ShotHotkey.MOD_ALT;
+            if ((m & ModifierKeys.Shift) != 0) mods |= ShotHotkey.MOD_SHIFT;
+            if (_winHeld) mods |= ShotHotkey.MOD_WIN;
+            uint vk = ShotHotkey.VkFromKey(k);
+            if (vk == 0 || mods == 0) return;
+
+            CsvSettings.ShotHotkeyMods = (int)mods;
+            CsvSettings.ShotHotkeyVk = (int)vk;
+            CsvSettings.ShotHotkeyEnabled = true;
+            _chkShotHotkey.IsChecked = true;
+            _txtShotKey.Text = ShotHotkey.Format(mods, vk);
+            MainWin?.SyncShotHotkey();
+            Keyboard.ClearFocus();   // 结束录入交还焦点，否则热键还处在"录入期间放开"状态
+            _lblShotKeyState.Text = MainWin?.ShotHotkeyStatus ?? "";
         }
 
         private Grid BuildBgPage()
@@ -543,6 +704,13 @@ namespace wxd.files.wpf
                 _cboFontFamily.SelectedIndex = famIdx;
                 _chkTray.IsChecked = CsvSettings.TrayIconEnabled;
                 UpdateTrayHint();
+
+                _chkShotHotkey.IsChecked = CsvSettings.ShotHotkeyEnabled;
+                _txtShotKey.Text = ShotHotkey.Format((uint)CsvSettings.ShotHotkeyMods, (uint)CsvSettings.ShotHotkeyVk);
+                if (!_txtShotKey.IsKeyboardFocused) _lblShotKeyState.Text = MainWin?.ShotHotkeyStatus ?? "";
+                _chkShotOverlay.IsChecked = CsvSettings.ShotSkipOverlayLayers;
+                _txtShotSkip.Text = CsvSettings.ShotSkipWindows;
+                _txtShotKeep.Text = CsvSettings.ShotKeepWindows;
             }
             finally
             {

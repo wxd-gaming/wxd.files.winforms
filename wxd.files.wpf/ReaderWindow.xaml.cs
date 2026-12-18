@@ -197,7 +197,19 @@ namespace wxd.files.wpf
             catch { return ""; }
         }
 
-        private static Brush BrushOf(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+        // 同色共用一个冻结画刷：VCS 刷新会给每个文件节点重算画刷，每次新建对象都会被当成"值变了"，
+        // 于是整棵树跟着重绘一遍（列表看起来一直在闪）
+        private static readonly Dictionary<Color, Brush> _brushCache = new();
+        private static Brush BrushOf(Color c)
+        {
+            if (!_brushCache.TryGetValue(c, out var b))
+            {
+                b = new SolidColorBrush(c);
+                b.Freeze();
+                _brushCache[c] = b;
+            }
+            return b;
+        }
 
         private static bool IsVcsDir(string name) => name == ".svn" || name == ".git" || name == ".wxd-work";
 

@@ -83,6 +83,69 @@ function Resolve-ApiToken {
     return $inputToken
 }
 
+# 取 git 自己已经存好的凭据（Windows 凭据管理器），这样 GitHub token 不必再抄一份到
+# 环境变量或命令行里。credential.interactive=false：没存过就直接失败返回，不弹交互窗卡住脚本。
+function Resolve-GitStoredCredential {
+    param([string]$HostName)
+
+    $nl = [char]10
+    $query = "protocol=https" + $nl + "host=" + $HostName + $nl + $nl
+    try {
+        $lines = @($query | & git -c credential.interactive=false credential fill 2>$null)
+        foreach ($line in $lines) {
+            if ($line -like "password=*") {
+                $value = $line.Substring(9).Trim()
+                if ($value) { return $value }
+            }
+        }
+    } catch { }
+    return $null
+}
+
+# 手工拼 multipart 上传，不走 curl.exe：curl 的 -F/-H 会带 access_token 进进程命令行，
+# 本机任意进程都能从进程列表读到，日志里也可能留下。
+function Invoke-MultipartUpload {
+    param(
+        [string]$Uri,
+        [hashtable]$Fields,
+        [string]$FileField,
+        [string]$FilePath,
+        [string]$FileName,
+        [hashtable]$Headers = $null
+    )
+
+    $boundary = "wxdrel" + [Guid]::NewGuid().ToString("N")
+    $CRLF = [string][char]13 + [string][char]10
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $stream = New-Object System.IO.MemoryStream
+
+    try {
+        $parts = New-Object System.Collections.Generic.List[string]
+        foreach ($key in $Fields.Keys) {
+            $parts.Add("--" + $boundary + $CRLF)
+            $parts.Add('Content-Disposition: form-data; name="' + $key + '"' + $CRLF + $CRLF)
+            $parts.Add([string]$Fields[$key] + $CRLF)
+        }
+        $parts.Add("--" + $boundary + $CRLF)
+        $parts.Add('Content-Disposition: form-data; name="' + $FileField + '"; filename="' + $FileName + '"' + $CRLF)
+        $parts.Add("Content-Type: application/octet-stream" + $CRLF + $CRLF)
+
+        foreach ($part in $parts) {
+            $bytes = $utf8.GetBytes($part)
+            $stream.Write($bytes, 0, $bytes.Length)
+        }
+        $fileBytes = [System.IO.File]::ReadAllBytes($FilePath)
+        $stream.Write($fileBytes, 0, $fileBytes.Length)
+        $tail = $utf8.GetBytes($CRLF + "--" + $boundary + "--" + $CRLF)
+        $stream.Write($tail, 0, $tail.Length)
+
+        return Invoke-RestMethod -Uri $Uri -Method Post -Body $stream.ToArray() `
+            -ContentType ("multipart/form-data; boundary=" + $boundary) -Headers $Headers
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 # Find the git remote that points at the GitHub repo; create one if absent.
 function Resolve-GithubRemoteName {
     foreach ($line in (& git remote -v 2>$null)) {
@@ -113,8 +176,18 @@ if (-not $GiteeToken) {
 }
 
 # GitHub is optional: without a token the script still publishes to Gitee only.
+# 顺序：环境变量 → git 已存的凭据（凭据管理器，publish-github 一直走这条）→ 才交互索要。
+# 从凭据管理器取到的那份只留在本进程，不回写环境变量，避免多一份长期存在的副本。
 $GithubToken = if ($GiteeOnly) { $null } else {
-    Resolve-ApiToken -EnvName "GITHUB_TOKEN" -DisplayName "GitHub" -ScopeHint "repo (classic token)"
+    $fromEnv = [Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "Process")
+    if (-not $fromEnv) { $fromEnv = [Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "User") }
+    if ($fromEnv) { $fromEnv } else { Resolve-GitStoredCredential -HostName "github.com" }
+}
+if (-not $GithubToken -and -not $GiteeOnly) {
+    Write-Host "[INFO] No GITHUB_TOKEN env var and no stored git credential for github.com." -ForegroundColor Yellow
+    $GithubToken = Resolve-ApiToken -EnvName "GITHUB_TOKEN" -DisplayName "GitHub" -ScopeHint "repo (classic token)"
+} elseif ($GithubToken -and -not [Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "User")) {
+    Write-Host "[INFO] GitHub credential taken from the git credential store (process only)." -ForegroundColor DarkGray
 }
 
 # Check csproj file
@@ -397,30 +470,13 @@ Write-Host
 Write-Host "[6/8] Uploading EXE as attachment..." -ForegroundColor Cyan
 
 try {
-    # Use curl.exe (built-in on Win10 1803+ / Win11) for reliable multipart upload
     $uploadUrl = "https://gitee.com/api/v5/repos/$GiteeOwner/$GiteeRepo/releases/$releaseId/attach_files"
 
-    $responseFile = Join-Path $env:TEMP "gitee_upload_response.txt"
-    $httpCodeFile = Join-Path $env:TEMP "gitee_upload_httpcode.txt"
+    $null = Invoke-MultipartUpload -Uri $uploadUrl `
+        -Fields @{ access_token = $GiteeToken } `
+        -FileField "file" -FilePath $ExePath -FileName $ExeName
 
-    $httpCode = & curl.exe -s -w "%{http_code}" -X POST $uploadUrl `
-        -F "access_token=$GiteeToken" `
-        -F "file=@$ExePath;filename=$ExeName" `
-        -o $responseFile 2>&1
-
-    $responseBody = ""
-    if (Test-Path $responseFile) {
-        $responseBody = Get-Content $responseFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-        Remove-Item $responseFile -Force -ErrorAction SilentlyContinue
-    }
-
-    if ($httpCode -eq "201" -or $httpCode -eq "200") {
-        Write-Host "[6/8] EXE uploaded successfully!" -ForegroundColor Green
-    } else {
-        Write-Host "[WARN] EXE upload failed (HTTP $httpCode)" -ForegroundColor Yellow
-        Write-Host "  Response: $responseBody" -ForegroundColor Gray
-        Write-Host "  You can upload $ExeName manually on the Release page later." -ForegroundColor Yellow
-    }
+    Write-Host "[6/8] EXE uploaded successfully!" -ForegroundColor Green
 } catch {
     $errorMsg = $_.Exception.Message
     Write-Host "[WARN] EXE upload failed: $errorMsg" -ForegroundColor Yellow
@@ -434,7 +490,7 @@ $githubReleaseUrl = $null
 
 if (-not $GithubToken) {
     Write-Host
-    Write-Host "[7/8] [8/8] GitHub publishing skipped (no GITHUB_TOKEN)." -ForegroundColor Yellow
+    Write-Host "[7/8] [8/8] GitHub publishing skipped (no GITHUB_TOKEN and no stored git credential)." -ForegroundColor Yellow
 } else {
     # api.github.com 只接受 TLS 1.2，PS 5.1 默认协议可能更低
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -492,7 +548,7 @@ if (-not $GithubToken) {
         $errorMsg = $_.Exception.Message
         Write-Host "[WARN] GitHub Release creation failed: $errorMsg" -ForegroundColor Yellow
         if ($errorMsg -match "401|403|Bad credentials") {
-            Write-Host "  Please check that GITHUB_TOKEN is correct and has 'repo' scope." -ForegroundColor Yellow
+            Write-Host "  Please check that the GitHub credential (GITHUB_TOKEN or the git credential store) is correct and has 'repo' scope." -ForegroundColor Yellow
         }
     }
 
@@ -500,7 +556,7 @@ if (-not $GithubToken) {
         Write-Host
         Write-Host "[8/8] Uploading EXE to GitHub Release..." -ForegroundColor Cyan
 
-        $responseFile = Join-Path $env:TEMP "github_upload_response.txt"
+        $ghUploadUrl = "https://uploads.github.com/repos/$GithubOwner/$GithubRepo/releases/$ghReleaseId/assets?name=$ExeName"
 
         try {
             # 同名附件会 422，先删旧的再传，保证重复执行也能得到最新文件
@@ -511,25 +567,15 @@ if (-not $GithubToken) {
                 }
             }
 
-            $ghUploadUrl = "https://uploads.github.com/repos/$GithubOwner/$GithubRepo/releases/$ghReleaseId/assets?name=$ExeName"
+            # GitHub 收原始字节体即可，不需要 curl；token 只走请求头，不进命令行
+            $exeBytes = [System.IO.File]::ReadAllBytes($ExePath)
+            $ghAsset = Invoke-RestMethod -Uri $ghUploadUrl -Method Post -Body $exeBytes `
+                -ContentType "application/octet-stream" -Headers $ghHeaders
 
-            $httpCode = & curl.exe -s -w "%{http_code}" -X POST $ghUploadUrl `
-                -H "Authorization: token $GithubToken" `
-                -H "Content-Type: application/octet-stream" `
-                --data-binary "@$ExePath" `
-                -o $responseFile 2>&1
-
-            $responseBody = ""
-            if (Test-Path $responseFile) {
-                $responseBody = Get-Content $responseFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-                Remove-Item $responseFile -Force -ErrorAction SilentlyContinue
-            }
-
-            if ($httpCode -eq "201") {
-                Write-Host "[8/8] EXE uploaded to GitHub successfully!" -ForegroundColor Green
+            if ($ghAsset.id) {
+                Write-Host "[8/8] EXE uploaded to GitHub successfully! ($($ghAsset.size) bytes)" -ForegroundColor Green
             } else {
-                Write-Host "[WARN] GitHub EXE upload failed (HTTP $httpCode)" -ForegroundColor Yellow
-                Write-Host "  Response: $responseBody" -ForegroundColor Gray
+                Write-Host "[WARN] GitHub EXE upload returned no asset id." -ForegroundColor Yellow
                 Write-Host "  You can upload $ExeName manually on the Release page later." -ForegroundColor Yellow
             }
         } catch {

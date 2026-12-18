@@ -3,4 +3,5 @@
   <Project Path="wxd.files.winforms.RegressionTests/wxd.files.winforms.RegressionTests.csproj" />
   <Project Path="wxd.files.wpf/wxd.files.wpf.csproj" />
   <Project Path="wxd.files.wpf.ContrastTests/wxd.files.wpf.ContrastTests.csproj" />
+  <Project Path="wxd.files.wpf.TableTests/wxd.files.wpf.TableTests.csproj" />
 </Solution>

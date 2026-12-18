@@ -138,12 +138,20 @@ namespace wxd.files.wpf
             public string LineText => Data.DisplayLineNumber?.ToString() ?? "—";
             public List<string> Cells => Data.Cells;
 
+            /// <summary>单元格列表被就地改写后通知已实例化的格子重新取文本、颜色和字重。</summary>
+            public void NotifyCellsChanged()
+            {
+                PropertyChanged?.Invoke(this, _cellsArgs);
+                PropertyChanged?.Invoke(this, _cellStyleArgs);
+            }
+
             public event PropertyChangedEventHandler? PropertyChanged;
             private static readonly PropertyChangedEventArgs _rowSelectedArgs = new(nameof(IsRowSelected));
             private static readonly PropertyChangedEventArgs _markedArgs = new(nameof(Marked));
             private static readonly PropertyChangedEventArgs _editRowArgs = new(nameof(EditRow));
             private static readonly PropertyChangedEventArgs _unsavedArgs = new(nameof(Unsaved));
             private static readonly PropertyChangedEventArgs _cellBgArgs = new(nameof(ChangedCols));
+            private static readonly PropertyChangedEventArgs _cellsArgs = new(nameof(Cells));
             private static readonly PropertyChangedEventArgs _cellStyleArgs = new(nameof(CellStyleSource));
         }
 
@@ -170,9 +178,14 @@ namespace wxd.files.wpf
         private string? _duplicateWarningText;
         private bool _syncingSelection;
         private bool _syncingScroll;
-        private bool _followPending;
         private int _followRetries;
+        private readonly DispatcherTimer _followTimer;
+        private long _scrollInteractionTick;
+        private bool _decoratedCellTemplates;
         private double _pushedToLeft = double.NaN;
+        private ScrollViewer? _mainScroller;
+        private ScrollViewer? _frozenScroller;
+        private double _followTargetOffset;
 
         // 列关联：判定逻辑与 WinForms 共用 ColumnLinkChecker，这里只管取数与染色
         private List<ColumnLinkConfig> _columnLinks = new();
@@ -217,6 +230,7 @@ namespace wxd.files.wpf
         private bool _committing;                           // 防 Enter/失焦重入
         private readonly HashSet<int> _unsavedRows = new(); // 写盘失败待重试的原始行（C6.16/C6.17）
         private bool _hasUnsavedChanges;
+        private bool _pendingStructuralSave;
         private DispatcherTimer? _retrySave;               // 3s 防抖重试（C6.16）
         private Brush? _brushEdit;   // 编辑/未保存未改格：CellTint(255,253,210)
         private Brush? _brushChanged; // 改过的格：CellTint(255,180,180)
@@ -228,8 +242,18 @@ namespace wxd.files.wpf
         private bool _columnManagementDisabled;
         private string? _embeddedInfoText;
         private readonly List<RowVm> _selectedVms = new();
+        private Func<int, int, bool, Brush?>? _externalCellBackground;
         /// <summary>宿主逐格着色钩子：(内容显示行号, 原始列号, 是否选中) → 画刷；返回 null 表示不接管该格。</summary>
-        internal Func<int, int, bool, Brush?>? ExternalCellBackground;
+        internal Func<int, int, bool, Brush?>? ExternalCellBackground
+        {
+            get => _externalCellBackground;
+            set
+            {
+                if (ReferenceEquals(_externalCellBackground, value)) return;
+                _externalCellBackground = value;
+                RefreshCellTemplateMode();
+            }
+        }
         /// <summary>宿主左键点击内容格钩子：(内容显示行号, 原始列号)（对齐 WinForms CellMouseClick 转发）。</summary>
         internal Action<int, int>? ExternalCellClick;
         /// <summary>宿主左键点击行号列钩子：(内容显示行号)（对齐 WinForms RowHeaderMouseClick）。</summary>
@@ -272,6 +296,13 @@ namespace wxd.files.wpf
             frozenPane.SizeChanged += (_, _) => { if (frozenPane.ActualWidth > 0) hdrLeftHost.Width = frozenPane.ActualWidth - 6; };
             Loaded += OnPaneLoaded;
             Unloaded += OnPaneUnloaded;
+            gridRight.Loaded += (_, _) => _mainScroller = FindScroll(gridRight) ?? _mainScroller;
+            gridLeft.Loaded += (_, _) => _frozenScroller = FindScroll(gridLeft) ?? _frozenScroller;
+            _followTimer = new DispatcherTimer(DispatcherPriority.Render)
+            {
+                Interval = TimeSpan.FromMilliseconds(16)
+            };
+            _followTimer.Tick += (_, _) => { _followTimer.Stop(); ApplyFrozenFollow(); };
             _tipTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
             _tipTimer.Tick += (_, _) => { _tipTimer.Stop(); ShowTip(); };
             gridRight.PreviewMouseMove += OnCellHover;
@@ -333,6 +364,8 @@ namespace wxd.files.wpf
 
         private void OnPaneLoaded(object sender, RoutedEventArgs e)
         {
+            _mainScroller ??= FindScroll(gridRight);
+            _frozenScroller ??= FindScroll(gridLeft);
             Theme.Changed -= OnThemeChanged;
             Theme.Changed += OnThemeChanged;
             if (_themeRevision != Theme.Revision)
@@ -349,6 +382,7 @@ namespace wxd.files.wpf
             Theme.Changed -= OnThemeChanged;
             _debounce.Stop();
             _tipTimer.Stop();
+            _followTimer.Stop();
             HideTip();
             _retrySave?.Stop();
             if (_loadRunning)
@@ -366,7 +400,7 @@ namespace wxd.files.wpf
             if (_inlineEditBox != null) { _inlineEditBox.Visibility = Visibility.Collapsed; _inlineEditBox.Tag = -1; }
             try { _loadCts?.Cancel(); } catch { }
             _loadCts = null;
-            try { _debounce.Stop(); _tipTimer.Stop(); _retrySave?.Stop(); } catch { }
+            try { _debounce.Stop(); _tipTimer.Stop(); _followTimer.Stop(); _retrySave?.Stop(); } catch { }
             HideTip();
             Theme.Changed -= OnThemeChanged;
             try
@@ -377,8 +411,11 @@ namespace wxd.files.wpf
                 bandRight.ItemsSource = null;
             }
             catch { }
+            _mainScroller = null;
+            _frozenScroller = null;
             _dt = null;
             _data = null;
+            _pendingStructuralSave = false;
             _all = Array.Empty<RowVm>();
             _order = Array.Empty<int>();
             _visibleLines = new HashSet<int>();
@@ -527,6 +564,7 @@ namespace wxd.files.wpf
                 _linkPlan = ColumnLinkChecker.BuildPlan(_columnLinks, _linkRel, Path.GetFileName(_filePath), cols);
                 if (_columnLinks.Count > 0) RefreshLinkLookups();
             }
+            RefreshCellTemplateMode();
         }
 
         /// <summary>嵌入模式：设置外部列可见性状态，下一次 SetDataTable 生效（对齐 WinForms SetColumnVisibility）。</summary>
@@ -546,7 +584,23 @@ namespace wxd.files.wpf
         public FileTableData? GetFileData() => _data;
 
         /// <summary>主表 ScrollViewer（内容区纵/横滚动同步用）。</summary>
-        internal ScrollViewer? MainScroll => FindScroll(gridRight);
+        internal ScrollViewer? MainScroll => _mainScroller ??= FindScroll(gridRight);
+
+        private ScrollViewer? FrozenScroller() => _frozenScroller ??= FindScroll(gridLeft);
+
+        private void EnsureScrollers()
+        {
+            _mainScroller ??= FindScroll(gridRight);
+            _frozenScroller ??= FindScroll(gridLeft);
+        }
+
+        private double RowHeightPx()
+        {
+            if (gridRight.TryFindResource("Tk.RowHeight") is double configured && configured > 0) return configured;
+            if (gridRight.ItemContainerGenerator.ContainerFromIndex(0) is FrameworkElement realized && realized.ActualHeight > 0)
+                return realized.ActualHeight;
+            return 24;
+        }
 
         internal int ContentRowCount => gridRight.Items.Count;
 
@@ -800,8 +854,8 @@ namespace wxd.files.wpf
         }
 
         /// <summary>
-        /// 每列一个模板：只读态是文本，行编辑态（EditRow=true）叠一个 TextBox 就地改（C6.3）。
-        /// 底色按 未保存/编辑改过 > 关联 缺色 的优先级（C5.6/C6.17/C9.3）统一走 CellBgConverter。
+        /// 每列一个模板。普通浏览态只绑文本并继承行前景/底色；编辑、过滤、关联或宿主差异着色
+        /// 才切回逐格 converter，避免大表滚动时为每个回收格重复计算颜色和字重。
         /// </summary>
         private DataTemplate CellTemplate(int col)
         {
@@ -810,14 +864,25 @@ namespace wxd.files.wpf
             var root = new FrameworkElementFactory(typeof(Border));
             // GridViewRowPresenter 给每个单元格硬加 6px 左右边距，用负边距把根 Border 撑回整列宽
             root.SetValue(FrameworkElement.MarginProperty, new Thickness(-6, 0, -6, 0));
-            root.SetBinding(Border.BackgroundProperty, new Binding(".")
-            { Converter = new CellBgConverter(this), ConverterParameter = col });
+            if (_decoratedCellTemplates)
+                root.SetBinding(Border.BackgroundProperty, new Binding(nameof(RowVm.CellStyleSource))
+                { Converter = new CellBgConverter(this), ConverterParameter = col });
+            else
+                root.SetValue(Border.BackgroundProperty, Brushes.Transparent);
             root.SetValue(Border.BorderThicknessProperty, new Thickness(0, 0, 1, 1));
             root.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
 
             var text = new FrameworkElementFactory(typeof(TextBlock));
-            text.SetBinding(TextBlock.TextProperty, new Binding(".")
-            { Converter = new CellTextConverter(), ConverterParameter = col });
+            if (_decoratedCellTemplates)
+            {
+                text.SetBinding(TextBlock.TextProperty, new Binding(nameof(RowVm.CellStyleSource))
+                { Converter = new CellTextConverter(), ConverterParameter = col });
+            }
+            else
+            {
+                text.SetBinding(TextBlock.TextProperty, new Binding($"Cells[{col}]")
+                { Mode = BindingMode.OneWay });
+            }
             text.SetValue(TextBlock.TagProperty, col);
             text.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
             text.SetValue(TextOptions.TextFormattingModeProperty, TextFormattingMode.Display);
@@ -825,17 +890,39 @@ namespace wxd.files.wpf
             // WinForms DataGridView 默认 MiddleLeft：数据文字垂直居中（行号列 likewise）
             text.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
             text.SetValue(TextBlock.PaddingProperty, new Thickness(2, 0, 2, 0));
-            // 前景色统一由这一条绑定按「过滤命中红 > 选中/标记 > 高亮行 > 正文」取主题画刷：
-            // Binding.DoNothing 不会回落到继承色，深色主题下会退回默认黑字
-            text.SetBinding(TextBlock.ForegroundProperty, new Binding(nameof(RowVm.CellStyleSource))
-            { Converter = new CellForegroundConverter(this), ConverterParameter = col });
-            text.SetBinding(TextBlock.FontWeightProperty, new Binding(nameof(RowVm.CellStyleSource))
-            { Converter = new MatchCellConverter(this), ConverterParameter = col });
+            if (_decoratedCellTemplates)
+            {
+                // 前景色统一由这一条绑定按「过滤命中红 > 选中/标记 > 高亮行 > 正文」取主题画刷：
+                // Binding.DoNothing 不会回落到继承色，深色主题下会退回默认黑字
+                text.SetBinding(TextBlock.ForegroundProperty, new Binding(nameof(RowVm.CellStyleSource))
+                { Converter = new CellForegroundConverter(this), ConverterParameter = col });
+                text.SetBinding(TextBlock.FontWeightProperty, new Binding(nameof(RowVm.CellStyleSource))
+                { Converter = new MatchCellConverter(this), ConverterParameter = col });
+            }
             root.AppendChild(text);
 
             var template = new DataTemplate { VisualTree = root };
             template.Seal();
             return template;
+        }
+
+        private bool CellDecorationsNeeded(int? contentHitsOverride = null)
+            => _linkPlan.Any || _externalCellBackground != null || _hasUnsavedChanges
+                || _pendingStructuralSave || _editOrigRow >= 0 || _unsavedRows.Count > 0
+                || _matchedRows.Count > 0 || contentHitsOverride > 0;
+
+        /// <summary>只替换已有数据列模板，不重建列头，避免改变滚动位置、列宽和排序交互状态。</summary>
+        private void RefreshCellTemplateMode()
+        {
+            bool decorated = CellDecorationsNeeded();
+            if (decorated == _decoratedCellTemplates) return;
+            _decoratedCellTemplates = decorated;
+            foreach (var column in viewLeft.Columns)
+                if (column.Header is GridViewColumnHeader header && header.Tag is int leftCol)
+                    column.CellTemplate = CellTemplate(leftCol);
+            foreach (var column in viewRight.Columns)
+                if (column.Header is GridViewColumnHeader rightHeader && rightHeader.Tag is int rightCol)
+                    column.CellTemplate = CellTemplate(rightCol);
         }
 
         /// <summary>未保存/编辑态的格底色。改过的格红、未改格黄，无编辑态才回落关联缺色（C5.6 优先级链）。</summary>
@@ -1053,6 +1140,8 @@ namespace wxd.files.wpf
 
         private void OnCellHover(object sender, MouseEventArgs e)
         {
+            // 滚动条拖动期间鼠标和网格同在移动，逐点做可视化树命中查找会把帧预算吃光；静一帧后再恢复 Tips
+            if (Environment.TickCount64 - _scrollInteractionTick < 120) return;
             var cell = FindCellTextBlock(e.OriginalSource as DependencyObject);
             var row = cell?.DataContext as RowVm;
             int col = cell?.Tag is int i ? i : -1;
@@ -1074,6 +1163,7 @@ namespace wxd.files.wpf
 
         private void OnBandCellHover(object sender, MouseEventArgs e)
         {
+            if (Environment.TickCount64 - _scrollInteractionTick < 120) return;
             var cell = FindCellTextBlock(e.OriginalSource as DependencyObject);
             var row = cell?.DataContext as RowVm;
             int col = cell?.Tag is int i ? i : -1;
@@ -1691,7 +1781,7 @@ namespace wxd.files.wpf
                 gridRight.SelectedIndex = i;
                 gridLeft.SelectedIndex = i;
                 gridRight.UpdateLayout();
-                FindScroll(gridRight)?.ScrollToVerticalOffset(Math.Max(0, i - 5));
+                MainScroll?.ScrollToVerticalOffset(Math.Max(0, (i - 5) * RowHeightPx()));
             }
             finally { _applyingSelection = false; }
         }
@@ -1869,6 +1959,7 @@ namespace wxd.files.wpf
 
         private void BuildColumns(int columnCount)
         {
+            _decoratedCellTemplates = CellDecorationsNeeded();
             var dataCols = new List<GridViewColumn>();
             for (int i = 0; i < columnCount; i++)
             {
@@ -1967,6 +2058,7 @@ namespace wxd.files.wpf
         {
             var data = _data;
             if (data == null) return;
+            EnsureScrollers();
 
             string plain = txtFilter.Text.Trim();
             string advText = txtAdv.Text.Trim();
@@ -2034,6 +2126,7 @@ namespace wxd.files.wpf
 
             _visibleLines = visibleLines;
             _allVisibleLines = allVisible;
+            RefreshCellTemplateMode();
             bool needRefresh = contentHighlight || advActive || _sortColumn >= 0 || _markedLines.Count > 0 || _hadMatchCells || contentHits > 0;
             _hadMatchCells = contentHits > 0;
             if (_sortColumn >= 0) SortIndices(kept, _sortColumn, _sortAscending);
@@ -2108,7 +2201,7 @@ namespace wxd.files.wpf
                 if (rx > 0 && hdrRight.Children.Count > 0)
                 {
                     // 横偏移非 0 时首格是“当前可见列”，与列头第 0 格不同列，差值不可比；只在未横滚时校正
-                    var mainSv = FindScroll(gridRight);
+                    var mainSv = MainScroll;
                     if (mainSv == null || mainSv.HorizontalOffset < 0.5)
                     {
                         double hx = hdrRight.Children[0].TransformToAncestor(this).Transform(new Point(0, 0)).X;
@@ -2122,7 +2215,7 @@ namespace wxd.files.wpf
                 }
                 if (rx > 0 && bandRightHost.Visibility == Visibility.Visible)
                 {
-                    var mainSv2 = FindScroll(gridRight);
+                    var mainSv2 = MainScroll;
                     if (mainSv2 == null || mainSv2.HorizontalOffset < 0.5)
                     {
                         double bx = FirstCellX(bandRight);
@@ -2252,101 +2345,99 @@ namespace wxd.files.wpf
         /// <summary>主表滚动时：冻结列栏跟纵向，冻结行带跟横向，列才能一直对齐。</summary>
         private void OnGridScroll(object sender, ScrollChangedEventArgs e)
         {
-            RepositionInlineEditorIfOpen();
+            if (_inlineEditBox?.Visibility == Visibility.Visible) RepositionInlineEditorIfOpen();
             if (_syncingScroll || e.OriginalSource is not ScrollViewer sv) return;
-            bool right = IsInside(sv, gridRight);
-            if (!right && !IsInside(sv, gridLeft)) return;
 
-            if (right)
+            if (ReferenceEquals(sv, _mainScroller))
             {
-                // 列头/冻结带的 extent、viewport 与主表不同（6px 补偿 + 纵滚动条宽），最大横偏移会偏小；
-                // 用尾部占位把两者最大偏移补到与主表相同，任意偏移下都逐像素同位
-                double cellsW = (hdrRight.Children.Count - 1) * DataColWidth;
-                double pad = Math.Max(0, sv.ExtentWidth - cellsW + (hdrRightHost.ActualWidth - sv.ViewportWidth));
-                if (_hdrPad != null) _hdrPad.Width = pad;
-                bandRight.Margin = new Thickness(bandRight.Margin.Left, 0, pad, 0);
-                hdrRightScroll.ScrollToHorizontalOffset(sv.HorizontalOffset);
-                bandRightScroll.ScrollToHorizontalOffset(sv.HorizontalOffset);
-                RequestFrozenFollow();
+                // 只有横向 extent/viewport 或横偏移真正变化时才重排列头和冻结带；纯纵向滚动不再制造两轮布局。
+                if (e.HorizontalChange != 0 || e.ExtentWidthChange != 0 || e.ViewportWidthChange != 0)
+                    SyncHorizontalStrips(sv);
+                if (e.VerticalChange != 0) RequestFrozenFollow(sv.VerticalOffset);
                 return;
             }
 
+            if (!ReferenceEquals(sv, _frozenScroller)) return;
+            if (e.VerticalChange == 0) return;
+            _scrollInteractionTick = Environment.TickCount64;
             // 左栏只是跟随方：延后回报的“回声”不能再推回主表，否则刚设的偏移会被旧值抹掉
             if (Math.Abs(_pushedToLeft - sv.VerticalOffset) < 1.5) { _pushedToLeft = double.NaN; return; }
             if (!gridLeft.IsKeyboardFocusWithin) return;
-            var main = FindScroll(gridRight);
+            var main = MainScroll;
             if (main == null) return;
             _syncingScroll = true;
             try { main.ScrollToVerticalOffset(sv.VerticalOffset); }
             finally { _syncingScroll = false; }
         }
 
-        /// <summary>
-        /// 冻结列栏的纵向跟随排到布局收敛之后：ScrollChanged 在布局途中触发，此时读到的偏移和
-        /// 能给另一个 ScrollViewer 设的值都还不可信（会被虚拟化面板回吐成 0），只能延后按主表当下值对齐。
-        /// </summary>
-        private void RequestFrozenFollow()
+        private void SyncHorizontalStrips(ScrollViewer sv)
         {
-            if (_followPending) return;
-            _followPending = true;
-            _followRetries = 0;
-            DispatchFollow();
+            // 列头/冻结带的 extent、viewport 与主表不同（6px 补偿 + 纵滚动条宽），最大横偏移会偏小；
+            // 用尾部占位把两者最大偏移补到与主表相同，任意偏移下都逐像素同位
+            double cellsW = Math.Max(0, hdrRight.Children.Count - 1) * DataColWidth;
+            double pad = Math.Max(0, sv.ExtentWidth - cellsW + (hdrRightHost.ActualWidth - sv.ViewportWidth));
+            if (_hdrPad != null && Math.Abs(_hdrPad.Width - pad) > 0.05) _hdrPad.Width = pad;
+            var bandMargin = bandRight.Margin;
+            if (Math.Abs(bandMargin.Right - pad) > 0.05)
+                bandRight.Margin = new Thickness(bandMargin.Left, 0, pad, 0);
+
+            if (Math.Abs(hdrRightScroll.HorizontalOffset - sv.HorizontalOffset) > 0.05)
+                hdrRightScroll.ScrollToHorizontalOffset(sv.HorizontalOffset);
+            if (Math.Abs(bandRightScroll.HorizontalOffset - sv.HorizontalOffset) > 0.05)
+                bandRightScroll.ScrollToHorizontalOffset(sv.HorizontalOffset);
         }
 
-        private void DispatchFollow()
+        /// <summary>
+        /// 冻结列栏的纵向跟随按帧合并：拖动一次会连发几十个 ScrollChanged，逐个改左栏偏移会把布局
+        /// 挤成两遍；16ms 只保留最新目标，既跟得上拖动，又避免每事件重排。
+        /// </summary>
+        private void RequestFrozenFollow(double targetOffset)
         {
-            Dispatcher.BeginInvoke(new Action(() =>
+            _scrollInteractionTick = Environment.TickCount64;
+            if (!frozenPane.IsVisible) return;
+            _followTargetOffset = targetOffset;
+            _followRetries = 0;
+            if (!_followTimer.IsEnabled) _followTimer.Start();
+        }
+
+        private void ApplyFrozenFollow()
+        {
+            EnsureScrollers();
+            var other = _frozenScroller;
+            if (other == null)
             {
-                var main = FindScroll(gridRight);
-                var other = FindScroll(gridLeft);
-                if (main == null || other == null)
-                {
-                    // 冻结栏刚显示时内部 ScrollViewer 还没实体化，下一轮再补；页签隐藏则就此收手
-                    if (_followRetries++ < 8) DispatchFollow();
-                    else _followPending = false;
-                    return;
-                }
-                _followPending = false;
-                _followRetries = 0;
-                double want = main.VerticalOffset;
-                if (Math.Abs(other.VerticalOffset - want) < 0.5) return;
-                _syncingScroll = true;
-                try
-                {
-                    other.ScrollToVerticalOffset(want);
-                    _pushedToLeft = want;
-                }
-                finally { _syncingScroll = false; }
-            }), DispatcherPriority.Background);
+                // 冻结栏刚显示时内部 ScrollViewer 还没实体化，下一帧再补；连续补不到就放弃本次跟随
+                if (_followRetries++ < 8) _followTimer.Start();
+                return;
+            }
+            _followRetries = 0;
+            double want = _followTargetOffset;
+            if (Math.Abs(other.VerticalOffset - want) < 0.5) return;
+            _syncingScroll = true;
+            try
+            {
+                other.ScrollToVerticalOffset(want);
+                _pushedToLeft = want;
+            }
+            finally { _syncingScroll = false; }
         }
 
         /// <summary>冻结栏上的滚轮也归主表，避免两栏各自滚出半行错位。</summary>
         private void OnFrozenMouseWheel(object sender, MouseWheelEventArgs e)
         {
-            var main = FindScroll(gridRight);
+            var main = MainScroll;
             if (main == null) return;
-            main.ScrollToVerticalOffset(main.VerticalOffset - Math.Sign(e.Delta) * 3);
+            main.ScrollToVerticalOffset(main.VerticalOffset - Math.Sign(e.Delta) * 3 * RowHeightPx());
             e.Handled = true;
         }
 
         /// <summary>列头栏上的滚轮转给主表纵向滚动（列头自身只跟横偏移，不接受纵向滚轮）。</summary>
         private void OnHeaderMouseWheel(object sender, MouseWheelEventArgs e)
         {
-            var main = FindScroll(gridRight);
+            var main = MainScroll;
             if (main == null) return;
-            main.ScrollToVerticalOffset(main.VerticalOffset - Math.Sign(e.Delta) * 3);
+            main.ScrollToVerticalOffset(main.VerticalOffset - Math.Sign(e.Delta) * 3 * RowHeightPx());
             e.Handled = true;
-        }
-
-        /// <summary>沿可视树向上判断节点是否属于某个控件（列头/正文共用一个 ScrollViewer，得看归属）。</summary>
-        private static bool IsInside(DependencyObject node, DependencyObject ancestor)
-        {
-            while (node != null)
-            {
-                if (ReferenceEquals(node, ancestor)) return true;
-                node = VisualTreeHelper.GetParent(node);
-            }
-            return false;
         }
 
         private static ScrollViewer? FindScroll(DependencyObject node)
@@ -2729,6 +2820,7 @@ namespace wxd.files.wpf
             vm.EditRow = true;
             _editOrigRow = origRow;
             _editCol = col >= 0 ? col : 0;
+            RefreshCellTemplateMode();
             FocusEditCell(vm, _editCol);
             SetEditHint();
         }
@@ -2754,9 +2846,9 @@ namespace wxd.files.wpf
             else if (!commit && vm != null)
             {
                 RollbackRow(vm, origRow, snapshot, isNew);
-                gridLeft.Items.Refresh();
-                gridRight.Items.Refresh();
+                vm.NotifyCellsChanged();
             }
+            RefreshCellTemplateMode();
             SetEditHint();
         }
 
@@ -2797,9 +2889,13 @@ namespace wxd.files.wpf
 
             if (!changed && !wasNew) { vm.ChangedCols = null; return; }
             vm.ChangedCols = null;
-            bool saved = SaveCurrentFile();
+            vm.NotifyCellsChanged();
+            bool canPatchInView = !wasNew && origRow >= _frozenRows && _sortColumn < 0
+                && txtFilter.Text.Trim().Length == 0 && txtAdv.Text.Trim().Length == 0;
+            bool saved = canPatchInView ? SaveCurrentFileInPlace() : SaveCurrentFile();
             if (saved) { _unsavedRows.Remove(origRow); }
             else { _unsavedRows.Add(origRow); vm.Unsaved = true; ShowDirtyIndicator(); }
+            RefreshCellTemplateMode();
         }
 
         /// <summary>取消（C6.9）：新增行删掉，否则用快照逐格回滚（防残留值在后续保存写盘）。</summary>
@@ -2840,6 +2936,7 @@ namespace wxd.files.wpf
             }
             if (saved)
             {
+                _pendingStructuralSave = false;
                 _hasUnsavedChanges = false;
                 _unsavedRows.Clear();
                 HideDirtyIndicator();
@@ -2849,17 +2946,65 @@ namespace wxd.files.wpf
             else
             {
                 // CSV 写盘失败时 _cache 内部吞异常返回 false，此处按占用提示走重试（对齐 C6.15）
+                _pendingStructuralSave = true;
                 MarkDirtyAndStartSaveTimer();
             }
             return saved;
         }
 
+        /// <summary>单格/单行补丁保存：磁盘已代表当前内存模型，只需失效缓存并通知其他页签，不重新解析、不重建表格。</summary>
+        private bool SaveCurrentFileInPlace()
+        {
+            if (_dt == null) return false;
+            bool saved;
+            try
+            {
+                saved = FileDataCache.SaveFileDirect(_filePath, _dt, Delimiter);
+            }
+            catch (Exception ex)
+            {
+                ShowSaveFailure(ex);
+                return false;
+            }
+            if (!saved)
+            {
+                MarkDirtyAndStartSaveTimer();
+                return false;
+            }
+
+            _pendingStructuralSave = false;
+            _hasUnsavedChanges = false;
+            foreach (int orig in _unsavedRows)
+                if (orig >= 0 && orig < _all.Length) _all[orig].Unsaved = false;
+            _unsavedRows.Clear();
+            _retrySave?.Stop();
+            _dirtyBrush = null;
+            CheckUniqueColumnDuplicates(false);
+            RefreshSavedStatus();
+            _cache.InvalidateFile(_filePath);
+            _cache.NotifyFileSaved(_filePath);
+            return true;
+        }
+
+        private void RefreshSavedStatus()
+        {
+            int visCols = 0;
+            for (int i = 0; i < _visibleCols.Length; i++) if (_visibleCols[i]) visCols++;
+            txtStatus.ClearValue(TextBlock.ForegroundProperty);
+            txtStatus.Text = _isEmbeddedMode && _embeddedInfoText != null
+                ? _embeddedInfoText
+                : $"显示 {visCols} 列, {_order.Length} 行";
+            if (_duplicateWarningText != null)
+            {
+                txtStatus.Text = _duplicateWarningText;
+                txtStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.DangerFg");
+            }
+        }
+
         private void ShowSaveFailure(Exception ex)
         {
-            string msg = ex is IOException || ex is UnauthorizedAccessException
-                ? "文件被其他程序占用（如Excel已打开此文件），无法保存。\n请关闭其他程序后重试，或另存到其他位置。"
-                : $"保存失败：{ex.Message}";
-            Alert.Show(Window.GetWindow(this), msg, "保存失败");
+            Alert.Show(Window.GetWindow(this), FileDataCache.DescribeWriteFailure(ex, _filePath,
+                "请关闭占用该文件的程序后重试，或另存到其他位置（修改仍在内存中，会自动重试）。"), "保存失败");
             MarkDirtyAndStartSaveTimer();
         }
 
@@ -2905,18 +3050,13 @@ namespace wxd.files.wpf
         private void TryFlushToDisk()
         {
             if (!_hasUnsavedChanges || _dt == null) return;
-            bool saved;
-            try { saved = _cache.SaveFile(_filePath, _dt, Delimiter); }
-            catch { saved = false; }
-            if (saved)
+            if (_pendingStructuralSave)
             {
-                _hasUnsavedChanges = false;
-                _unsavedRows.Clear();
-                HideDirtyIndicator();
-                ReloadFromModel();
-                _cache.NotifyFileSaved(_filePath);
+                SaveCurrentFile();
+                if (!_hasUnsavedChanges) return;
             }
-            else _retrySave?.Start();
+            else if (SaveCurrentFileInPlace()) return;
+            _retrySave?.Start();
         }
 
         private void ShowDirtyIndicator()
@@ -3179,6 +3319,7 @@ namespace wxd.files.wpf
             EnterRowEditMode(origIdx + 1, 0);
             bool saved = SaveCurrentFile();
             if (!saved) { _unsavedRows.Add(origIdx + 1); if (origIdx + 1 < _all.Length) _all[origIdx + 1].Unsaved = true; }
+            RefreshCellTemplateMode();
         }
 
         /// <summary>删除当前行（C6.12）：编辑中/冻结行拦截，确认后立即落盘。</summary>
@@ -3204,6 +3345,7 @@ namespace wxd.files.wpf
             RebuildAllFromModel();
             ClearMarks();
             SaveCurrentFile();
+            RefreshCellTemplateMode();
         }
 
         /// <summary>行操作前的排序取消确认（C4.4/C12.6）。</summary>
@@ -3253,7 +3395,7 @@ namespace wxd.files.wpf
             int origRow = row.Orig;
             bool readOnly = false;
             string roMsg = "";
-            Action<string>? onSave = null;
+            Func<string, bool>? onSave = null;
             if (_fileType == TableFileType.Csv)
             {
                 if (_isEmbeddedMode) { readOnly = true; roMsg = "当前状态不支持修改"; }
@@ -3274,15 +3416,36 @@ namespace wxd.files.wpf
             dlg.Show();
         }
 
-        private void ApplyPopupEdit(int origRow, int col, string value)
+        private bool ApplyPopupEdit(int origRow, int col, string value)
         {
-            if (_dt != null && origRow >= 0 && origRow < _dt.Rows.Count && col < _dt.Columns.Count)
+            if (_dt == null || _data == null || origRow < 0 || col < 0) return false;
+            if (origRow >= _dt.Rows.Count || col >= _dt.Columns.Count) return false;
+            if (origRow >= _data.Rows.Count || origRow >= _all.Length) return false;
+            if (_all[origRow].IsNewRow)
+            {
                 _dt.Rows[origRow][col] = value;
-            if (_data != null && origRow >= 0 && origRow < _data.Rows.Count && col < _data.Rows[origRow].Cells.Count)
-                _data.Rows[origRow].Cells[col] = value;
-            if (origRow >= 0 && origRow < _all.Length && col < _all[origRow].Data.Cells.Count)
-                _all[origRow].Data.Cells[col] = value;
-            SaveCurrentFile();
+                var newCells = _data.Rows[origRow].Cells;
+                while (newCells.Count <= col) newCells.Add("");
+                newCells[col] = value;
+                return SaveCurrentFile();
+            }
+
+            _dt.Rows[origRow][col] = value;
+            var cells = _data.Rows[origRow].Cells;
+            while (cells.Count <= col) cells.Add("");
+            cells[col] = value;
+            _all[origRow].NotifyCellsChanged();
+
+            bool saved = SaveCurrentFileInPlace();
+            if (saved) _unsavedRows.Remove(origRow);
+            else
+            {
+                _unsavedRows.Add(origRow);
+                _all[origRow].Unsaved = true;
+                ShowDirtyIndicator();
+            }
+            RefreshCellTemplateMode();
+            return saved;
         }
 
         private Button MakeDialogButton(string text, string styleKey, Action? act)
@@ -3579,7 +3742,7 @@ namespace wxd.files.wpf
                     gridLeft.SelectedIndex = i;
                     gridRight.UpdateLayout();
                     // 口径同 WinForms RevealRow：目标行上方留 5 行上下文
-                    FindScroll(gridRight)?.ScrollToVerticalOffset(Math.Max(0, i - 5));
+                    MainScroll?.ScrollToVerticalOffset(Math.Max(0, (i - 5) * RowHeightPx()));
                     return true;
                 }
             }

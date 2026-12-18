@@ -21,6 +21,8 @@ namespace wxd.files.wpf
         private readonly List<FilePane> _panes = new();
         private readonly List<Button> _cmdActionButtons = new();
         private TrayIcon? _trayIcon;
+        private ShotHotkey? _shotHotkey;
+        private ShotKeyHook? _shotKeyHook;
         private NoteWindow? _noteWindow;
         private ToolboxWindow? _toolboxWindow;
         private DbWindow? _dbWindow;
@@ -40,6 +42,10 @@ namespace wxd.files.wpf
             Closed += (_, _) =>
             {
                 Theme.Changed -= OnThemeChanged;
+                _shotHotkey?.Dispose();
+                _shotHotkey = null;
+                _shotKeyHook?.Dispose();
+                _shotKeyHook = null;
                 _trayIcon?.Dispose();
                 _trayIcon = null;
                 SaveAllState();
@@ -75,11 +81,12 @@ namespace wxd.files.wpf
             progress?.Invoke(100, "初始化完成！");
         }
 
-        /// <summary>标题栏：基础名 + 程序集版本 + 低权限提示，和 WinForms 版一致。</summary>
+        /// <summary>标题栏：基础名 + WPF 标记 + 程序集版本 + 低权限提示，不影响发布程序集/文件名。</summary>
         private static string BuildTitle()
         {
             var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            string title = ver == null ? "多窗格文件夹管理器" : $"多窗格文件夹管理器 v{ver}";
+            const string baseTitle = "多窗格文件夹管理器（WPF）";
+            string title = ver == null ? baseTitle : $"{baseTitle} v{ver}";
             return ProcessIntegrity.IsLow ? title + "（低权限：SVN 右键可能不可用）" : title;
         }
 
@@ -87,7 +94,67 @@ namespace wxd.files.wpf
         {
             base.OnSourceInitialized(e);
             Theme.ApplyCaption(this);
+            SyncShotHotkey();
         }
+
+        /// <summary>热键当前状态文本，设置界面直接显示；空串表示还没注册过。</summary>
+        internal string ShotHotkeyStatus { get; private set; } = "";
+
+        /// <summary>按设置档注册/注销全局截屏热键。占用失败只提示一次，不拦启动。</summary>
+        internal void SyncShotHotkey()
+        {
+            _shotHotkey?.Dispose();
+            _shotHotkey = null;
+            _shotKeyHook?.Dispose();
+            _shotKeyHook = null;
+            string label = ShotHotkey.Format((uint)CsvSettings.ShotHotkeyMods, (uint)CsvSettings.ShotHotkeyVk);
+            if (!CsvSettings.ShotHotkeyEnabled)
+            {
+                ShotHotkeyStatus = $"热键 {label} 已在设置中关闭";
+                return;
+            }
+            var hk = ShotHotkey.TryRegister(this, (uint)CsvSettings.ShotHotkeyMods, (uint)CsvSettings.ShotHotkeyVk,
+                () => ShotService.Start(this), out string? err);
+            // 远程会话里注入键不走热键派发，所以无论热键成没成都再挂一份按键监听；
+            // 两边同时命中也没关系，ShotService._busy 会把第二次挡掉。
+            var hook = ShotKeyHook.TryInstall(this, (uint)CsvSettings.ShotHotkeyMods, (uint)CsvSettings.ShotHotkeyVk,
+                () => ShotService.Start(this), out string? hookErr);
+            _shotHotkey = hk;
+            _shotKeyHook = hook;
+            if (hk == null && hook == null)
+            {
+                ShotHotkeyStatus = $"热键 {label} 注册失败：{err ?? "未知原因"}，可改用其它组合键或从托盘菜单截屏";
+                Toast.ShowToast(ShotHotkeyStatus, ToastKind.Warning, 5000);
+            }
+            else if (hk != null && hook != null)
+            {
+                ShotHotkeyStatus = $"热键 {label} 已生效（含按键监听，远程会话也可触发）";
+            }
+            else if (hook != null)
+            {
+                ShotHotkeyStatus = $"热键 {label} 已生效（按键监听模式；系统热键不可用：{err}）";
+            }
+            else
+            {
+                ShotHotkeyStatus = $"热键 {label} 已生效（按键监听装不上：{hookErr}）";
+            }
+        }
+
+        /// <summary>
+        /// 改键录入期间放开全局热键：正在生效的组合键会被系统截走，输入框根本收不到那次按键，
+        /// 用户就会觉得"改不了键"。录完（输入框失焦或设置窗关闭）由 ResumeShotHotkey 补注册。
+        /// </summary>
+        internal void SuspendShotHotkey()
+        {
+            _shotHotkey?.Dispose();
+            _shotHotkey = null;
+            _shotKeyHook?.Dispose();
+            _shotKeyHook = null;
+        }
+
+        internal void ResumeShotHotkey() { if (_shotHotkey == null && _shotKeyHook == null) SyncShotHotkey(); }
+
+        private void StartShot() => ShotService.Start(this);
 
         private void OnThemeChanged()
         {
@@ -392,6 +459,7 @@ namespace wxd.files.wpf
                         () => OnOpenToolbox(this, new RoutedEventArgs()),
                         () => OnOpenDatabase(this, new RoutedEventArgs()),
                         () => OnOpenNotes(this, new RoutedEventArgs()),
+                        StartShot,
                         ExitFromTray);
                 }
                 catch { _trayIcon = null; }
@@ -409,6 +477,23 @@ namespace wxd.files.wpf
             if (!IsVisible) Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             Activate();
+        }
+
+        /// <summary>同目录再次启动时由单实例事件唤起：从托盘/最小化恢复到前台。</summary>
+        internal void ActivateFromSecondLaunch()
+        {
+            if (_allowExit) return;
+            ShowMainWindow();
+            if (IsVisible)
+            {
+                try
+                {
+                    Topmost = true;
+                    Topmost = false;
+                    Activate();
+                }
+                catch { }
+            }
         }
 
         private void HideToTray()
