@@ -29,10 +29,17 @@ namespace wxd.files.wpf
         private enum SortDirection { Ascending, Descending }
 
         /// <summary>列表行数据。Name 为显示名（含 VCS 前缀），RawName 供排序/过滤/比较。</summary>
-        private sealed class Entry
+        private sealed class Entry : INotifyPropertyChanged
         {
             public string RawName { get; set; } = "";
-            public string Name { get; set; } = "";
+
+            private string _name = "";
+            public string Name
+            {
+                get => _name;
+                set { if (_name == value) return; _name = value; PropertyChanged?.Invoke(this, _nameArgs); }
+            }
+
             public string FullPath { get; set; } = "";
             public bool IsDir { get; set; }
             public DateTime ModifiedAt { get; set; }
@@ -41,7 +48,17 @@ namespace wxd.files.wpf
             public string Size { get; set; } = "";
             public ImageSource? Icon { get; set; }
             public ImageSource? Big { get; set; }
-            public Brush NameBrush { get; set; } = Brushes.Transparent;
+
+            private Brush _nameBrush = Brushes.Transparent;
+            public Brush NameBrush
+            {
+                get => _nameBrush;
+                set { if (ReferenceEquals(_nameBrush, value)) return; _nameBrush = value; PropertyChanged?.Invoke(this, _nameBrushArgs); }
+            }
+
+            public event PropertyChangedEventHandler? PropertyChanged;
+            private static readonly PropertyChangedEventArgs _nameArgs = new(nameof(Name));
+            private static readonly PropertyChangedEventArgs _nameBrushArgs = new(nameof(NameBrush));
         }
 
         private sealed class PaneTab : INotifyPropertyChanged
@@ -473,37 +490,52 @@ namespace wxd.files.wpf
 
         private void Prep(Entry e)
         {
-            // VCS 前缀/颜色（M2.37）
+            PrepVcs(e);
+            if (NeedsBig) e.Big = ShellImages.Large(e.FullPath, e.IsDir) ?? e.Icon;
+            else e.Big = e.Icon;
+        }
+
+        /// <summary>只刷 VCS 前缀与颜色（不碰图标）：状态回调走这条，避免整表 Clear+重加造成闪烁与选中/滚动丢失。</summary>
+        private void PrepVcs(Entry e)
+        {
             if (!e.IsDir)
             {
                 var st = VcsStatusCache.GetFileStatus(e.FullPath);
                 var prefix = VcsStatusCache.GetStatusPrefix(st);
                 e.Name = string.IsNullOrEmpty(prefix) ? e.RawName : prefix + e.RawName;
                 e.NameBrush = st != FileVcsStatus.Normal
-                    ? ToBrush(Theme.ReadableOnSurfaces(Theme.Signal(ToColor(VcsStatusCache.GetStatusColor(st)))))
+                    ? BrushOf(Theme.ReadableOnSurfaces(Theme.Signal(ToColor(VcsStatusCache.GetStatusColor(st)))))
                     : TableBrush(e.RawName);
             }
             else
             {
                 e.Name = e.RawName;
-                e.NameBrush = Freeze(Theme.P.Text);
+                e.NameBrush = BrushOf(Theme.P.Text);
             }
-            if (NeedsBig) e.Big = ShellImages.Large(e.FullPath, e.IsDir) ?? e.Icon;
-            else e.Big = e.Icon;
         }
-
         private bool NeedsBig => _viewMode == ViewLargeIcon || _viewMode == ViewTile;
 
         // 表文件用 Link 色（可点开），其余正文色
         private Brush TableBrush(string name)
         {
             var ext = Path.GetExtension(name).ToLowerInvariant();
-            return Freeze(ext is ".csv" or ".xlsx" or ".xls" or ".xlsm" ? Theme.P.Link : Theme.P.Text);
+            return BrushOf(ext is ".csv" or ".xlsx" or ".xls" or ".xlsm" ? Theme.P.Link : Theme.P.Text);
         }
 
         private static Color ToColor(System.Drawing.Color c) => Color.FromArgb(c.A, c.R, c.G, c.B);
-        private static SolidColorBrush ToBrush(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
-        private static SolidColorBrush Freeze(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+
+        // 同色共用一个冻结画刷：每次重算都新建 SolidColorBrush 会让绑定看到"值变了"，整列重绘一次
+        private static readonly Dictionary<Color, SolidColorBrush> _brushCache = new();
+        private static SolidColorBrush BrushOf(Color c)
+        {
+            if (!_brushCache.TryGetValue(c, out var b))
+            {
+                b = new SolidColorBrush(c);
+                b.Freeze();
+                _brushCache[c] = b;
+            }
+            return b;
+        }
 
         // ==================== 过滤逻辑（M2.10，与 WinForms FilterItems/MatchTerm 逐字一致，无 3 字门槛） ====================
 
@@ -764,13 +796,23 @@ namespace wxd.files.wpf
 
         // ==================== 主题 / VCS 刷新 ====================
 
-        private void OnThemeChanged() => Repopulate();
+        private void OnThemeChanged() => RefreshVcsDecorations();
 
         private void OnVcsRefreshed(object? sender, VcsDirectoryStatus status)
         {
             if (!string.Equals(status.DirectoryPath, _currentDir, StringComparison.OrdinalIgnoreCase)) return;
             if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(() => OnVcsRefreshed(sender, status)); return; }
-            Repopulate();
+            RefreshVcsDecorations();
+        }
+
+        /// <summary>
+        /// 就地刷已显示条目的前缀/颜色（口径同 WinForms FileBrowserPanel.OnVcsStatusRefreshed）。
+        /// 这里以前是 Repopulate()：Clear+逐条重加会让 ListView 整列重建，表现为状态一刷新列表就闪一下，
+        /// 选中项和滚动位置也会跟着丢。
+        /// </summary>
+        private void RefreshVcsDecorations()
+        {
+            foreach (var e in _items) PrepVcs(e);
         }
 
         // ==================== 双击 / 打开（M2.21/M2.30） ====================
