@@ -238,6 +238,11 @@ namespace wxd.files.winforms
             res["Tk.Success"] = Frozen(successFill);
             res["Tk.SuccessText"] = Frozen(Colors.White);
             res["Tk.SuccessFg"] = Frozen(EnsureContrast(Signal(Color.FromRgb(22, 163, 74)), surfaces));
+            // SQL 编辑器语法着色：与正文同底，逐个过 AA
+            res["Tk.SqlKeyword"] = Frozen(EnsureContrast(Signal(Color.FromRgb(37, 99, 235)), surfaces));
+            res["Tk.SqlFunction"] = Frozen(EnsureContrast(Signal(Color.FromRgb(124, 58, 237)), surfaces));
+            res["Tk.SqlString"] = Frozen(EnsureContrast(Signal(Color.FromRgb(22, 163, 74)), surfaces));
+            res["Tk.SqlNumber"] = Frozen(EnsureContrast(Signal(Color.FromRgb(217, 119, 6)), surfaces));
             // 面包屑底色用表面色混入少量 Accent（浅色淡彩、深色暗彩），链接色对底和悬停底都过 AA
             var crumbBack = Mix(P.Surface, P.Accent, Dark ? 0.12 : 0.10);
             var crumbHover = Mix(P.Surface, P.Accent, Dark ? 0.20 : 0.18);

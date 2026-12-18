@@ -121,7 +121,32 @@ namespace wxd.files.winforms
             };
             string database = (profile.Database ?? "").Trim();
             if (database.Length > 0) b["Database"] = database;
+            AppendUrlParameters(b, profile.UrlParameters);
             return b.ConnectionString;
+        }
+
+        /// <summary>这些键决定取消语义与本地文件读取安全策略，不允许被 URL 参数覆盖。</summary>
+        private static readonly string[] BlockedUrlParameterKeys =
+        {
+            "Allow Load Local Infile", "Default Command Timeout", "Pooling"
+        };
+
+        private static void AppendUrlParameters(DbConnectionStringBuilder builder, string? urlParameters)
+        {
+            string extra = (urlParameters ?? "").Trim();
+            if (extra.Length == 0) return;
+            foreach (string raw in extra.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int eq = raw.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = raw[..eq].Trim();
+                string value = raw[(eq + 1)..].Trim();
+                if (key.Length == 0) continue;
+                if (Array.Exists(BlockedUrlParameterKeys,
+                        k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                builder[key] = value;
+            }
         }
 
         private DbCommand CreateCommand(string sql)
@@ -295,21 +320,86 @@ namespace wxd.files.winforms
         public async Task<DbQueryResult> GetTablePageAsync(string database, string table, int page, int pageSize,
             CancellationToken ct = default)
         {
+            return await QueryTableAsync(database, table, null, null, null, page, pageSize, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>表数据分页查询：可指定列白名单、WHERE、ORDER BY（均为用户输入的 SQL 片段）。</summary>
+        public async Task<DbQueryResult> QueryTableAsync(string database, string table,
+            IReadOnlyList<string>? columns, string? where, string? orderBy, int page, int pageSize,
+            CancellationToken ct = default)
+        {
             page = Math.Max(1, page);
             pageSize = Math.Clamp(pageSize, 1, 5000);
             long offset = (long)(page - 1) * pageSize;
-            string sql = "SELECT * FROM " + DbValueFormatter.QuoteIdentifier(database) + "." +
+            string sql = "SELECT " + BuildSelectList(columns) +
+                         " FROM " + DbValueFormatter.QuoteIdentifier(database) + "." +
                          DbValueFormatter.QuoteIdentifier(table) +
+                         BuildWhereClause(where, nameof(where)) +
+                         BuildOrderByClause(orderBy, nameof(orderBy)) +
                          " LIMIT " + pageSize.ToString(CultureInfo.InvariantCulture) +
                          " OFFSET " + offset.ToString(CultureInfo.InvariantCulture);
             using var cmd = CreateCommand(sql);
             return await ReadResultAsync(cmd, pageSize, ct).ConfigureAwait(false);
         }
 
+        /// <summary>拼装当前 WHERE/ORDER BY 用的 SQL（供状态栏展示与导出复用）。</summary>
+        public static string BuildTableSql(string database, string table, IReadOnlyList<string>? columns,
+            string? where, string? orderBy)
+        {
+            return "SELECT " + BuildSelectList(columns) +
+                   " FROM " + DbValueFormatter.QuoteIdentifier(database) + "." +
+                   DbValueFormatter.QuoteIdentifier(table) +
+                   BuildWhereClause(where, nameof(where)) +
+                   BuildOrderByClause(orderBy, nameof(orderBy));
+        }
+
+        private static string BuildSelectList(IReadOnlyList<string>? columns)
+        {
+            if (columns == null || columns.Count == 0) return "*";
+            var parts = new List<string>(columns.Count);
+            foreach (string column in columns)
+            {
+                string name = (column ?? "").Trim();
+                if (name.Length == 0) continue;
+                parts.Add(DbValueFormatter.QuoteIdentifier(name));
+            }
+            return parts.Count == 0 ? "*" : string.Join(", ", parts);
+        }
+
+        private static string BuildWhereClause(string? where, string paramName)
+        {
+            string text = (where ?? "").Trim();
+            if (text.Length == 0) return "";
+            ValidateFragment(text, paramName);
+            return " WHERE " + text;
+        }
+
+        private static string BuildOrderByClause(string? orderBy, string paramName)
+        {
+            string text = (orderBy ?? "").Trim();
+            if (text.Length == 0) return "";
+            ValidateFragment(text, paramName);
+            return " ORDER BY " + text;
+        }
+
+        /// <summary>WHERE/ORDER BY 是直接拼进语句的用户片段：禁分号与注释，免得吞掉后面的 LIMIT。</summary>
+        private static void ValidateFragment(string text, string paramName)
+        {
+            if (text.IndexOf(';') >= 0 || text.Contains("--") || text.Contains("#") ||
+                text.Contains("/*") || text.Contains("*/"))
+                throw new ArgumentException("条件里不能包含分号或注释符号", paramName);
+        }
+
         public async Task<long> CountRowsAsync(string database, string table, CancellationToken ct = default)
         {
+            return await CountRowsAsync(database, table, null, ct).ConfigureAwait(false);
+        }
+
+        public async Task<long> CountRowsAsync(string database, string table, string? where,
+            CancellationToken ct = default)
+        {
             string sql = "SELECT COUNT(*) FROM " + DbValueFormatter.QuoteIdentifier(database) + "." +
-                         DbValueFormatter.QuoteIdentifier(table);
+                         DbValueFormatter.QuoteIdentifier(table) + BuildWhereClause(where, nameof(where));
             using var cmd = CreateCommand(sql);
             object? value = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
             if (DbValueFormatter.IsNull(value)) return 0;
@@ -328,9 +418,14 @@ namespace wxd.files.winforms
             {
                 ct.ThrowIfCancellationRequested();
                 string statement = parts[i];
+                var statementResult = new DbStatementResult
+                {
+                    Sql = statement,
+                    StatementType = FirstKeyword(statement)
+                };
+                var statementWatch = Stopwatch.StartNew();
                 try
                 {
-                    var statementResult = new DbStatementResult { Sql = statement };
                     using var cmd = CreateCommand(statement);
                     if (ReturnsResultSet(statement))
                     {
@@ -341,7 +436,6 @@ namespace wxd.files.winforms
                         long affected = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                         statementResult.Result = new DbQueryResult { AffectedRows = affected };
                     }
-                    result.Statements.Add(statementResult);
                 }
                 catch (OperationCanceledException)
                 {
@@ -349,15 +443,27 @@ namespace wxd.files.winforms
                 }
                 catch (Exception ex)
                 {
-                    throw new DbQueryException($"第 {i + 1} 条语句执行失败：{ex.Message}", ex);
+                    statementWatch.Stop();
+                    statementResult.Elapsed = statementWatch.Elapsed;
+                    statementResult.Error = ex.Message;
+                    result.Statements.Add(statementResult);
+                    throw new DbQueryException($"第 {i + 1} 条语句执行失败：{ex.Message}", ex)
+                    {
+                        Partial = result,
+                        FailedIndex = i
+                    };
                 }
+                statementWatch.Stop();
+                statementResult.Elapsed = statementWatch.Elapsed;
+                result.Statements.Add(statementResult);
             }
             sw.Stop();
             result.Elapsed = sw.Elapsed;
             return result;
         }
 
-        private static bool ReturnsResultSet(string sql)
+        /// <summary>跳过前导空白与注释后取出首个关键字（大写）；取不到返回空串。</summary>
+        private static string FirstKeyword(string sql)
         {
             int i = 0;
             int n = sql.Length;
@@ -390,10 +496,15 @@ namespace wxd.files.winforms
                 }
                 break;
             }
-            if (i >= n) return false;
+            if (i >= n) return "";
             int start = i;
             while (i < n && (char.IsLetter(sql[i]) || sql[i] == '_')) i++;
-            string word = sql[start..i].ToUpperInvariant();
+            return sql[start..i].ToUpperInvariant();
+        }
+
+        private static bool ReturnsResultSet(string sql)
+        {
+            string word = FirstKeyword(sql);
             return word is "SELECT" or "SHOW" or "DESCRIBE" or "DESC" or "EXPLAIN" or "WITH"
                 or "ANALYZE" or "CHECK" or "CHECKSUM" or "HELP" or "TABLE" or "VALUES" or "CALL";
         }

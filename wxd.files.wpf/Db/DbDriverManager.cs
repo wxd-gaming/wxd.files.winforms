@@ -134,7 +134,52 @@ namespace wxd.files.winforms
 
         public string PackagesCacheDirectory => Path.Combine(DriversRoot, "packages");
 
+        /// <summary>随程序包发布的离线 nupkg 目录（存在时可在无网络下自动安装驱动）。</summary>
+        public static string BundledPackagesDirectory =>
+            Path.Combine(AppContext.BaseDirectory, ".wxd-work", "db-driver-packages");
+
         public bool IsInstalled => GetStatus().Installed;
+
+        /// <summary>收集本地可用的 nupkg（随包目录 + 已下载缓存），供离线安装使用。</summary>
+        public IReadOnlyList<string> FindLocalPackageFiles()
+        {
+            var files = new List<string>();
+            foreach (string dir in new[] { BundledPackagesDirectory, PackagesCacheDirectory })
+            {
+                if (!Directory.Exists(dir)) continue;
+                try
+                {
+                    files.AddRange(Directory.GetFiles(dir, "*.nupkg"));
+                }
+                catch
+                {
+                    // 目录不可读时跳过，交由上层回退到在线下载
+                }
+            }
+            return files;
+        }
+
+        /// <summary>驱动缺失时用本地 nupkg 静默安装；包不齐或校验失败返回 false，不抛异常。</summary>
+        public async Task<bool> TryInstallFromLocalPackagesAsync(IProgress<DbDriverProgress>? progress = null,
+            CancellationToken ct = default)
+        {
+            if (IsInstalled) return true;
+            var files = FindLocalPackageFiles();
+            if (files.Count == 0) return false;
+            try
+            {
+                await InstallFromLocalPackagesAsync(files, progress, ct).ConfigureAwait(false);
+                return IsInstalled;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         public DbDriverStatus GetStatus()
         {

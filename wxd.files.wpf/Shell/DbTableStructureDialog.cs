@@ -7,6 +7,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using wxd.files.winforms;
 
 namespace wxd.files.wpf
@@ -24,7 +25,7 @@ namespace wxd.files.wpf
             public Border IndexHost = null!;
             public TextBlock IndexText = null!;
             public TextBox NameEdit = null!;
-            public TextBox TypeEdit = null!;
+            public ComboBox TypeEdit = null!;
             public CheckBox NullCheck = null!;
             public CheckBox PkCheck = null!;
             public CheckBox AutoCheck = null!;
@@ -45,6 +46,17 @@ namespace wxd.files.wpf
 
         private static readonly double[] ColumnWidths = { 36, 160, 170, 48, 48, 52, 150 };
         private static readonly double[] IndexWidths = { 36, 190, 64 };
+
+        /// <summary>列类型候选：整数 → 数值 → 字符串 → 二进制 → 日期时间 → 其他（MySQL/MariaDB 常用类型）。</summary>
+        private static readonly string[] ColumnTypes =
+        {
+            "int", "bigint", "smallint", "tinyint", "mediumint", "bit", "bool",
+            "decimal", "float", "double",
+            "varchar", "char", "text", "tinytext", "mediumtext", "longtext",
+            "varbinary", "binary", "blob", "tinyblob", "mediumblob", "longblob",
+            "enum", "set", "json", "uuid",
+            "date", "datetime", "timestamp", "time", "year"
+        };
 
         private readonly DbMysqlSession _session;
         private readonly string _database;
@@ -225,7 +237,7 @@ namespace wxd.files.wpf
             var bar = BuildPageBar(
                 out _btnAddColumn, "添加列", "dbStructAddColumn",
                 out _btnDeleteColumn, "删除选中列", "dbStructDeleteColumn",
-                "取消“可空”即 NOT NULL；默认值留空=无默认，字符串自动加引号；应用前会显示 DDL 预览并确认");
+                "类型可下拉选择、输入即过滤；取消“可空”即 NOT NULL；默认值留空=无默认，字符串自动加引号；应用前会显示 DDL 预览并确认");
             _btnAddColumn.Click += (_, _) => AddColumnRow();
             _btnDeleteColumn.Click += (_, _) => DeleteSelectedColumn();
             DockPanel.SetDock(bar, Dock.Top);
@@ -373,6 +385,197 @@ namespace wxd.files.wpf
             return tb;
         }
 
+        /// <summary>类型输入框：可下拉候选，输入即过滤；候选里只放基础类型名，长度/精度由用户补在括号里。</summary>
+        private static ComboBox MakeTypeCombo(string text, string tooltip)
+        {
+            var cb = new ComboBox
+            {
+                IsEditable = true,
+                IsTextSearchEnabled = false,
+                StaysOpenOnEdit = true,
+                Height = ToolUi.RowH,
+                MinHeight = 0,
+                Margin = new Thickness(2),
+                ToolTip = tooltip,
+                MaxDropDownHeight = 240
+            };
+            cb.SetResourceReference(FrameworkElement.StyleProperty, "TkCombo");
+            cb.SetResourceReference(Control.FontFamilyProperty, "Tk.Font");
+            cb.SetResourceReference(Control.FontSizeProperty, "Tk.FontSize");
+            cb.ItemsSource = ColumnTypes.ToList();
+            cb.Text = text ?? "";
+            AttachTypeFilter(cb, text ?? "");
+            return cb;
+        }
+
+        private static void AttachTypeFilter(ComboBox cb, string initialText)
+        {
+            bool updating = false;
+            bool scheduled = false;
+            bool lastWasSelection = false;
+            bool pickPending = false;
+            int pickGeneration = 0;
+            string keepText = initialText;
+
+            TextBox? Edit() => cb.Template?.FindName("PART_EditableTextBox", cb) as TextBox;
+
+            void SetItems(IReadOnlyList<string> items)
+            {
+                if (SameTypes(cb.ItemsSource, items)) return;
+                updating = true;
+                try { cb.ItemsSource = items.ToList(); }
+                finally { updating = false; }
+            }
+
+            // 换候选、选中候选都可能改写可编辑文本，只在真的被改掉时还原，并保住用户光标
+            void RestoreText(string value, int caret)
+            {
+                var edit = Edit();
+                if (edit == null) return;
+                bool textDiffers = !string.Equals(edit.Text, value, StringComparison.Ordinal);
+                bool comboDiffers = !string.Equals(cb.Text, value, StringComparison.Ordinal);
+                if (!textDiffers && !comboDiffers) return;
+                updating = true;
+                try
+                {
+                    // ComboBox.Text 是 DDL 拼装的取值来源，必须与编辑框保持一致
+                    if (comboDiffers) cb.Text = value;
+                    if (textDiffers) edit.Text = value;
+                    edit.CaretIndex = Math.Clamp(caret, 0, value.Length);
+                }
+                finally { updating = false; }
+            }
+
+            void ScheduleFilter()
+            {
+                if (scheduled) return;
+                scheduled = true;
+                int generation = pickGeneration;
+                // 等本次输入落定后再过滤，TextChanged 里读到的光标还是旧值
+                cb.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                {
+                    scheduled = false;
+                    if (updating || generation != pickGeneration) return;
+                    var edit = Edit();
+                    if (edit == null) return;
+                    string typed = edit.Text;
+                    int caret = edit.CaretIndex;
+                    lastWasSelection = false;
+                    keepText = typed;
+                    SetItems(MatchColumnTypes(typed));
+                    RestoreText(typed, caret);
+                    if (cb.IsKeyboardFocusWithin) cb.IsDropDownOpen = true;
+                }));
+            }
+
+            void PickComposed(string picked)
+            {
+                pickGeneration++;
+                string final = ComposeTypeText(picked, keepText);
+                lastWasSelection = true;
+                keepText = final;
+                RestoreText(final, final.Length);
+            }
+
+            void RestoreAllTypes()
+            {
+                if (updating || !lastWasSelection) return;
+                SetItems(ColumnTypes);
+                RestoreText(keepText, keepText.Length);
+            }
+
+            void Hook()
+            {
+                var edit = Edit();
+                if (edit == null) return;
+
+                edit.TextChanged += (_, _) =>
+                {
+                    if (updating) return;
+                    bool wasPick = pickPending;
+                    pickPending = false;
+                    // 只有紧跟在选中候选之后的那次文本变化才算“选中”，否则会把用户输入当成选中
+                    if (wasPick && cb.SelectedItem is string picked
+                                 && string.Equals(edit.Text, picked, StringComparison.Ordinal))
+                    {
+                        PickComposed(picked);
+                        return;
+                    }
+                    ScheduleFilter();
+                };
+
+                cb.SelectionChanged += (_, _) =>
+                {
+                    if (updating || cb.SelectedItem is not string picked) return;
+                    pickPending = true;
+                    PickComposed(picked);
+                };
+
+                // 选完再展开：恢复全量候选，方便改选其它类型
+                cb.DropDownOpened += (_, _) => RestoreAllTypes();
+                cb.DropDownClosed += (_, _) =>
+                {
+                    pickPending = false;
+                    RestoreAllTypes();
+                };
+            }
+
+            cb.Loaded += (_, _) =>
+            {
+                cb.ApplyTemplate();
+                Hook();
+            };
+        }
+
+        private static List<string> MatchColumnTypes(string keyword)
+        {
+            if (string.IsNullOrWhiteSpace(keyword)) return ColumnTypes.ToList();
+            string kw = keyword.Trim();
+            var hit = RankTypes(kw);
+            if (hit.Count == 0)
+            {
+                int p = kw.IndexOf('(');
+                if (p > 0) hit = RankTypes(kw[..p].Trim());
+            }
+            // 没有命中时回退全量，避免下拉一片空白
+            return hit.Count > 0 ? hit : ColumnTypes.ToList();
+        }
+
+        private static List<string> RankTypes(string keyword)
+        {
+            var starts = new List<string>();
+            var contains = new List<string>();
+            foreach (string t in ColumnTypes)
+            {
+                if (t.StartsWith(keyword, StringComparison.OrdinalIgnoreCase)) starts.Add(t);
+                else if (t.Contains(keyword, StringComparison.OrdinalIgnoreCase)) contains.Add(t);
+            }
+            starts.AddRange(contains);
+            return starts;
+        }
+
+        private static string ComposeTypeText(string picked, string previous)
+        {
+            if (string.IsNullOrEmpty(previous)) return picked;
+            int p = previous.IndexOf('(');
+            if (p <= 0) return picked;
+            if (!string.Equals(previous[..p].Trim(), picked, StringComparison.OrdinalIgnoreCase)) return picked;
+            return picked + previous[p..];
+        }
+
+        private static bool SameTypes(object? source, IReadOnlyList<string> target)
+        {
+            if (source is not System.Collections.IEnumerable seq) return false;
+            int i = 0;
+            foreach (object? item in seq)
+            {
+                if (i >= target.Count) return false;
+                if (item is not string s || !string.Equals(s, target[i], StringComparison.Ordinal)) return false;
+                i++;
+            }
+            return i == target.Count;
+        }
+
         private static CheckBox MakeCellCheck(bool value, string tooltip)
         {
             var cb = new CheckBox
@@ -398,8 +601,8 @@ namespace wxd.files.wpf
         {
             var row = new ColumnEditRow { Original = original };
             row.NameEdit = MakeCellEdit(original?.Name ?? "", "列名");
-            row.TypeEdit = MakeCellEdit(original?.ColumnType ?? "varchar(100)",
-                "类型，如 int、bigint、varchar(100)、decimal(10,2)、datetime、text");
+            row.TypeEdit = MakeTypeCombo(original?.ColumnType ?? "varchar(100)",
+                "类型：可下拉选择，输入即过滤；如 int、bigint、varchar(100)、decimal(10,2)、datetime、text");
             row.NullCheck = MakeCellCheck(original?.AllowNull ?? true, "允许 NULL");
             row.PkCheck = MakeCellCheck(original?.IsPrimaryKey ?? false, "主键");
             row.AutoCheck = MakeCellCheck(original?.IsAutoIncrement ?? false, "AUTO_INCREMENT");

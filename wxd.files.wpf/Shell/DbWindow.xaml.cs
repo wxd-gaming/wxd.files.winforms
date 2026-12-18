@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.ComponentModel;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -11,36 +9,26 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
 using wxd.files.winforms;
 
 namespace wxd.files.wpf
 {
     /// <summary>
-    /// 数据库窗口（当前阶段仅实现 MySQL 基础能力）：连接档案管理、对象树（库/表/视图/列）、
-    /// SQL 编辑执行与结果网格、表数据分页浏览；驱动按需从 NuGet 下载并由独立 ALC 加载。
+    /// 数据库窗口（MySQL）：顶栏 新建连接 / 新建查询 / 驱动管理，左侧单根连接树
+    /// （连接 → 库 → 表 N / 视图 N → 表 → 字段 N / 索引 N），右侧多页签工作区
+    /// （SQL 查询页 / 表数据页），底部随活动页签切换的上下文状态栏。
     /// </summary>
-    public partial class DbWindow : Window
+    public partial class DbWindow : Window, IDbWorkspaceHost
     {
-        private sealed class ProfileVm : INotifyPropertyChanged
-        {
-            public DbConnectionProfile Profile { get; }
-            public ProfileVm(DbConnectionProfile profile) => Profile = profile;
-            public string Name => Profile.Name;
-            public string Endpoint => Profile.DisplayEndpoint;
-            public event PropertyChangedEventHandler? PropertyChanged;
-
-            public void RaiseAll()
-            {
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name)));
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Endpoint)));
-            }
-        }
-
-        private enum DbNodeKind { Database, Table, Column, Message }
+        private enum DbNodeKind { Connection, Database, Group, Table, Column, Index, Message }
 
         private sealed class DbNodeTag
         {
             public DbNodeKind Kind;
+            public string Label = "";
+            public string ProfileId = "";
             public string Database = "";
             public string Table = "";
             public string Column = "";
@@ -49,57 +37,108 @@ namespace wxd.files.wpf
             public bool Loading;
         }
 
-        private static readonly Regex DangerousSqlRegex = new(
-            @"^\s*(DROP|TRUNCATE|FLUSH|GRANT|REVOKE|SHUTDOWN)\b",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        private static readonly Regex DmlSqlRegex = new(
-            @"^\s*(DELETE|UPDATE)\b",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        private static readonly Regex WhereRegex = new(
-            @"\bWHERE\b",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly string[] PageSizeLabels = { "100 行/页", "200 行/页", "500 行/页", "1000 行/页" };
+
+        private sealed class RightTarget
+        {
+            public string Kind = ""; // table | database
+            public string Database = "";
+            public string Table = "";
+            public bool IsView;
+
+            public string Key => Kind == "table"
+                ? "table:" + Database + "." + Table
+                : (Kind == "database" ? "db:" + Database : "");
+            public string Title => Kind == "table" ? Database + "." + Table : Database;
+        }
 
         private readonly DbProfileStore _store = new();
+        private readonly DbUiStateStore _stateStore = new();
+        private readonly DbUiState _uiState;
         private readonly DbDriverManager _driverManager = new(DbDriverCatalog.Mysql);
         private readonly List<DbConnectionProfile> _profiles;
-        private readonly ObservableCollection<ProfileVm> _profileVms = new();
+        private readonly List<string> _databases = new();
+        private readonly DbSessionGate _gate = new();
+        private readonly ToolField _treeSearch;
         private DbMysqlSession? _session;
         private DbConnectionProfile? _activeProfile;
         private string? _currentDb;
         private CancellationTokenSource? _treeCts;
-        private CancellationTokenSource? _sqlCts;
         private bool _connecting;
-        private bool _sqlBusy;
-        private readonly System.Threading.SemaphoreSlim _selectDbLock = new(1, 1);
+        private bool _sidebarVisible = true;
+        private bool _suppressPageSize;
+        private bool _startupDone;
+
+        // 右栏（基础信息 / DDL）
+        private readonly TextBlock _rightTitle = new();
+        private readonly Button _btnRightInfo = new();
+        private readonly Button _btnRightDdl = new();
+        private readonly Button _btnRightCopy = new();
+        private readonly StackPanel _rightInfoPanel = new();
+        private readonly ScrollViewer _rightInfoScroll = new();
+        private readonly TextBox _rightDdlBox = new();
+        private readonly Border _rightDdlArea = new();
+        private readonly TextBlock _rightMessage = new();
+        private CancellationTokenSource? _rightCts;
+        private RightTarget? _rightOverride;
+        private string _rightLoadedKey = "";
+        private string _rightMode = "info";
+        private bool _rightVisible = true;
 
         public DbWindow()
         {
             InitializeComponent();
             AppBackground.AttachWindow(this);
-            listProfiles.ItemsSource = _profileVms;
+
+            _uiState = _stateStore.Load();
+            _sidebarVisible = _uiState.SidebarVisible;
+            _rightVisible = _uiState.RightPanelVisible;
+            _rightMode = string.Equals(_uiState.RightPanelMode, "ddl", StringComparison.OrdinalIgnoreCase)
+                ? "ddl"
+                : "info";
+
+            _treeSearch = ToolUi.MakeField("搜索…", double.NaN, new Thickness(0));
+            _treeSearch.HorizontalAlignment = HorizontalAlignment.Stretch;
+            AutomationProperties.SetAutomationId(_treeSearch.Edit, "dbTreeSearch");
+            _treeSearch.Edit.TextChanged += (_, _) => ApplyTreeFilter();
+            pnlSearchHost.Children.Add(_treeSearch);
+
+            foreach (string label in PageSizeLabels) cboPageSize.Items.Add(label);
+            cboPageSize.SelectedIndex = 1;
+
             treeObjects.SelectedItemChanged += OnTreeSelectedItemChanged;
+            PreviewKeyDown += OnWindowPreviewKeyDown;
+
+            BuildRightPanel();
+            ApplySidebarVisibility();
+            ApplyRightPanelVisibility();
 
             _profiles = _store.Load();
-            ReloadProfileList(null);
+            BuildTree();
             UpdateDriverButton();
             UpdateConnInfo();
-            sqlResultGrid.ShowMessage("输入 SQL 并选择连接后点击“执行”\n支持 Ctrl+Enter / F5；选中文本时仅执行选区");
+            NewSqlTab();
             SetStatus(_profiles.Count == 0
                 ? (_driverManager.IsInstalled
                     ? "点击“新建连接”添加 MySQL 连接"
                     : "点击“新建连接”添加 MySQL 连接；首次连接前需在“驱动管理”下载 MySQL 驱动")
-                : "选择连接并点击“连接”；双击连接可快速连接/断开", false);
+                : "正在自动连接上次使用的连接…", false);
 
             Theme.Changed += OnThemeChanged;
+            Loaded += OnWindowLoaded;
             Closing += (_, _) =>
             {
-                try { _sqlCts?.Cancel(); } catch { }
                 try { _treeCts?.Cancel(); } catch { }
+                try { _rightCts?.Cancel(); } catch { }
+                SaveUiState();
             };
             Closed += async (_, _) =>
             {
                 Theme.Changed -= OnThemeChanged;
-                CloseAllDataTabs();
+                foreach (var view in AllTabs())
+                {
+                    try { view.Dispose(); } catch { }
+                }
                 var session = _session;
                 _session = null;
                 _activeProfile = null;
@@ -107,10 +146,24 @@ namespace wxd.files.wpf
                 {
                     try { await session.DisposeAsync(); } catch { }
                 }
-                try { _sqlCts?.Dispose(); } catch { }
                 try { _treeCts?.Dispose(); } catch { }
+                try { _rightCts?.Dispose(); } catch { }
             };
         }
+
+        // ==================== IDbWorkspaceHost ====================
+
+        Window IDbWorkspaceHost.Owner => this;
+        DbMysqlSession? IDbWorkspaceHost.Session => _session;
+        DbSessionGate IDbWorkspaceHost.Gate => _gate;
+        DbConnectionProfile? IDbWorkspaceHost.ActiveProfile => _activeProfile;
+        string? IDbWorkspaceHost.CurrentDatabase => _currentDb;
+        IReadOnlyList<string> IDbWorkspaceHost.Databases => _databases;
+        IReadOnlyList<DbConnectionProfile> IDbWorkspaceHost.Profiles => _profiles;
+        Task IDbWorkspaceHost.ConnectAsync(DbConnectionProfile profile) => ConnectProfileAsync(profile);
+        Task IDbWorkspaceHost.SelectDatabaseAsync(string database) => SelectDatabaseAsync(database);
+        void IDbWorkspaceHost.SetStatus(string text, bool error, bool success, string? full)
+            => SetStatus(text, error, success, full);
 
         private void OnThemeChanged()
         {
@@ -118,32 +171,31 @@ namespace wxd.files.wpf
             UpdateConnInfo();
         }
 
-        // ==================== 连接档案列表 ====================
-
-        private void ReloadProfileList(string? selectId)
+        private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
         {
-            string? target = selectId ?? (listProfiles.SelectedItem as ProfileVm)?.Profile.Id;
-            _profileVms.Clear();
-            foreach (var p in _profiles) _profileVms.Add(new ProfileVm(p));
-            ProfileVm? selected = null;
-            if (!string.IsNullOrEmpty(target))
-                selected = _profileVms.FirstOrDefault(v => string.Equals(v.Profile.Id, target, StringComparison.Ordinal));
-            if (selected != null)
-                listProfiles.SelectedItem = selected;
-            else if (_profileVms.Count > 0)
-                listProfiles.SelectedIndex = 0;
-            RefreshCommands();
+            if (Keyboard.Modifiers != ModifierKeys.Control) return;
+            switch (e.Key)
+            {
+                case Key.B:
+                    e.Handled = true;
+                    ToggleSidebar();
+                    break;
+                case Key.T:
+                    e.Handled = true;
+                    NewSqlTab();
+                    break;
+                case Key.W:
+                    e.Handled = true;
+                    if (tabsMain.SelectedItem is TabItem tab) CloseTab(tab);
+                    break;
+                case Key.R:
+                    e.Handled = true;
+                    ToggleRightPanel();
+                    break;
+            }
         }
 
-        private void OnProfileSelectionChanged(object sender, SelectionChangedEventArgs e)
-        {
-            RefreshCommands();
-        }
-
-        private void OnProfileDoubleClick(object sender, MouseButtonEventArgs e)
-        {
-            _ = ConnectSelectedAsync();
-        }
+        // ==================== 顶栏 ====================
 
         private void OnNewConnectionClick(object sender, RoutedEventArgs e)
         {
@@ -151,172 +203,54 @@ namespace wxd.files.wpf
             var dlg = new DbConnectionDialog { Owner = this };
             if (dlg.ShowDialog() != true || dlg.Profile == null) return;
             _profiles.Add(dlg.Profile);
-            if (!SaveProfiles()) return;
-            ReloadProfileList(dlg.Profile.Id);
-            SetStatus("已保存连接：" + dlg.Profile.Name, false);
-        }
-
-        private void OnEditConnectionClick(object sender, RoutedEventArgs e)
-        {
-            if (_connecting) return;
-            if (_session != null)
+            if (!SaveProfiles())
             {
-                SetStatus("请先断开当前连接再编辑连接配置", true);
+                _profiles.Remove(dlg.Profile);
                 return;
             }
-            var vm = listProfiles.SelectedItem as ProfileVm;
-            if (vm == null)
-            {
-                SetStatus("请先选择一个连接", true);
-                return;
-            }
-            var dlg = new DbConnectionDialog(vm.Profile) { Owner = this };
-            if (dlg.ShowDialog() != true || dlg.Profile == null) return;
-            int index = _profiles.FindIndex(p => string.Equals(p.Id, vm.Profile.Id, StringComparison.Ordinal));
-            if (index < 0) return;
-            _profiles[index] = dlg.Profile;
-            if (!SaveProfiles()) return;
-            ReloadProfileList(dlg.Profile.Id);
-            SetStatus("已更新连接：" + dlg.Profile.Name, false);
+            RebuildTree();
+            SetStatus("已保存连接：" + dlg.Profile.Name);
+            if (dlg.ConnectAfterSave) _ = ConnectProfileAsync(dlg.Profile);
         }
 
-        private void OnDeleteConnectionClick(object sender, RoutedEventArgs e)
+        private void OnNewQueryClick(object sender, RoutedEventArgs e) => NewSqlTab();
+
+        private void OnDriverClick(object sender, RoutedEventArgs e)
         {
-            if (_connecting) return;
-            if (_session != null)
-            {
-                SetStatus("请先断开当前连接再删除连接", true);
-                return;
-            }
-            var vm = listProfiles.SelectedItem as ProfileVm;
-            if (vm == null)
-            {
-                SetStatus("请先选择一个连接", true);
-                return;
-            }
-            if (Alert.ShowConfirm(this, $"确定删除连接“{vm.Profile.Name}”吗？\n该操作只删除本机保存的连接配置，不会影响数据库。", "删除连接") != MessageBoxResult.Yes)
-                return;
-            _profiles.RemoveAll(p => string.Equals(p.Id, vm.Profile.Id, StringComparison.Ordinal));
-            if (!SaveProfiles()) return;
-            ReloadProfileList(null);
-            SetStatus("已删除连接：" + vm.Profile.Name, false);
-        }
-
-        private bool SaveProfiles()
-        {
-            if (_store.Save(_profiles, out string error)) return true;
-            Alert.ShowError(this, "保存连接配置失败：" + error, "保存失败");
-            return false;
-        }
-
-        // ==================== 连接 / 断开 ====================
-
-        private async void OnConnectClick(object sender, RoutedEventArgs e)
-        {
-            await ConnectSelectedAsync();
-        }
-
-        private async Task ConnectSelectedAsync()
-        {
-            if (_connecting) return;
-            var vm = listProfiles.SelectedItem as ProfileVm;
-            if (vm == null)
-            {
-                SetStatus("请选择或新建一个连接", true);
-                return;
-            }
-            if (_session != null && _activeProfile?.Id == vm.Profile.Id)
-            {
-                await DisconnectAsync();
-                return;
-            }
-            if (_session != null) await DisconnectAsync();
-            await ConnectProfileAsync(vm.Profile);
-        }
-
-        private async Task ConnectProfileAsync(DbConnectionProfile profile)
-        {
-            if (_connecting) return;
-            if (!DbDriverDialog.EnsureMysqlDriver(this))
-            {
-                SetStatus("MySQL 驱动未安装，无法连接。请点击“驱动管理”下载或导入驱动。", true);
-                return;
-            }
-
-            _connecting = true;
-            RefreshCommands();
-            UpdateConnInfo();
-            SetStatus($"正在连接 {profile.DisplayEndpoint} …", false);
-            try
-            {
-                string password = DbCredentialProtector.Unprotect(profile.PasswordCipher);
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Max(10, profile.ConnectTimeoutSeconds + 5)));
-                var session = await DbMysqlSession.OpenAsync(profile, password, cts.Token);
-                _session = session;
-                _activeProfile = profile;
-                _currentDb = string.IsNullOrWhiteSpace(profile.Database) ? null : profile.Database.Trim();
-                RefreshCommands();
-                UpdateConnInfo();
-                SetStatus($"连接成功：{profile.Name} · MySQL {session.ServerVersion}", false, true);
-                await LoadTreeAsync(session);
-            }
-            catch (OperationCanceledException)
-            {
-                SetStatus("连接超时或被取消", true);
-            }
-            catch (Exception ex)
-            {
-                SetStatus("连接失败：" + FirstLine(ex.Message), true, full: ex.Message);
-                Alert.ShowError(this, "连接 MySQL 失败：\n" + ex.Message, "连接失败", ex);
-            }
-            finally
-            {
-                _connecting = false;
-                RefreshCommands();
-                UpdateConnInfo();
-            }
-        }
-
-        private async Task DisconnectAsync()
-        {
-            try { _sqlCts?.Cancel(); } catch { }
-            try { _treeCts?.Cancel(); } catch { }
-            CloseAllDataTabs();
-            treeObjects.Items.Clear();
-            var session = _session;
-            _session = null;
-            _activeProfile = null;
-            _currentDb = null;
-            if (session != null)
-            {
-                try { await session.DisposeAsync(); } catch { }
-                session = null;
-            }
-            sqlResultGrid.ShowMessage("已断开连接\n请选择连接并点击“连接”");
-            SetStatus("已断开连接", false);
-            RefreshCommands();
-            UpdateConnInfo();
-        }
-
-        private void RefreshCommands()
-        {
-            var vm = listProfiles.SelectedItem as ProfileVm;
-            bool hasSel = vm != null;
-            bool connected = _session != null;
-            bool isActive = connected && vm != null && _activeProfile?.Id == vm.Profile.Id;
-            btnNew.IsEnabled = !_connecting;
-            btnEdit.IsEnabled = hasSel && !connected && !_connecting;
-            btnDelete.IsEnabled = hasSel && !connected && !_connecting;
-            btnConnect.IsEnabled = hasSel && !_connecting;
-            btnConnect.Content = isActive ? "断开" : "连接";
-            btnRefresh.IsEnabled = connected && !_connecting;
+            bool wasInstalled = _driverManager.IsInstalled;
+            var dlg = new DbDriverDialog { Owner = this };
+            dlg.ShowDialog();
+            var st = _driverManager.GetStatus();
+            if (st.Installed && !wasInstalled)
+                SetStatus($"MySQL 驱动 v{st.Version} 已安装，可连接数据库", false, true);
+            else if (!st.Installed && wasInstalled)
+                SetStatus("MySQL 驱动已移除");
             UpdateDriverButton();
+        }
+
+        private void OnToggleSidebarClick(object sender, RoutedEventArgs e) => ToggleSidebar();
+
+        private void OnToggleRightPanelClick(object sender, RoutedEventArgs e) => ToggleRightPanel();
+
+        private void ToggleSidebar()
+        {
+            _sidebarVisible = !_sidebarVisible;
+            ApplySidebarVisibility();
+            SaveUiState();
+        }
+
+        private void ApplySidebarVisibility()
+        {
+            colSidebar.Width = _sidebarVisible ? new GridLength(260) : new GridLength(0);
+            colSidebar.MinWidth = _sidebarVisible ? 180 : 0;
+            colSplitter.Width = _sidebarVisible ? new GridLength(4) : new GridLength(0);
+            gridSplitter.Visibility = _sidebarVisible ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void UpdateDriverButton()
         {
             var st = _driverManager.GetStatus();
-            btnDriver.Content = st.Installed ? $"驱动：已安装 v{st.Version}" : "驱动管理（未安装）";
+            btnDriver.Content = st.Installed ? $"驱动管理（已安装 v{st.Version}）" : "驱动管理（未安装）";
             btnDriver.ToolTip = st.Installed
                 ? $"MySQL 驱动 v{st.Version} 已安装\n{st.Directory}\n许可：{st.License}"
                 : "MySQL 驱动未安装，点击下载或导入 nupkg";
@@ -335,34 +269,187 @@ namespace wxd.files.wpf
             lblConnInfo.ToolTip = _activeProfile.Name;
         }
 
-        private void OnRefreshClick(object sender, RoutedEventArgs e)
+        // ==================== 连接档案 ====================
+
+        private bool SaveProfiles()
         {
-            _ = RefreshTreeAsync();
+            if (_store.Save(_profiles, out string error)) return true;
+            Alert.ShowError(this, "保存连接配置失败：" + error, "保存失败");
+            return false;
         }
 
-        private async Task RefreshTreeAsync()
+        private DbConnectionProfile? FindProfile(string id)
+            => _profiles.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+
+        private void EditConnection(DbConnectionProfile profile) => _ = EditConnectionAsync(profile);
+
+        private async Task EditConnectionAsync(DbConnectionProfile profile)
         {
+            if (_connecting) return;
+            var dlg = new DbConnectionDialog(profile) { Owner = this };
+            if (dlg.ShowDialog() != true || dlg.Profile == null) return;
+            int index = _profiles.FindIndex(p => string.Equals(p.Id, profile.Id, StringComparison.Ordinal));
+            if (index < 0) return;
+            bool wasActive = _session != null && _activeProfile?.Id == profile.Id;
+            _profiles[index] = dlg.Profile;
+            if (!SaveProfiles()) return;
+
+            if (wasActive && !dlg.ConnectAfterSave)
+            {
+                UpdateConnectionNodeHeader(dlg.Profile);
+                SetStatus("已更新连接配置：" + dlg.Profile.Name + "（重新连接后生效）");
+                return;
+            }
+            if (_session != null) await DisconnectAsync();
+            RebuildTree();
+            SetStatus("已更新连接：" + dlg.Profile.Name);
+            if (dlg.ConnectAfterSave) await ConnectProfileAsync(dlg.Profile);
+        }
+
+        private void DeleteConnection(DbConnectionProfile profile)
+        {
+            if (_connecting) return;
+            if (_session != null && _activeProfile?.Id == profile.Id)
+            {
+                SetStatus("请先断开该连接再删除", true);
+                return;
+            }
+            if (Alert.ShowConfirm(this,
+                    $"确定删除连接“{profile.Name}”吗？\n该操作只删除本机保存的连接配置，不会影响数据库。",
+                    "删除连接") != MessageBoxResult.Yes)
+                return;
+            _profiles.RemoveAll(p => string.Equals(p.Id, profile.Id, StringComparison.Ordinal));
+            if (!SaveProfiles()) return;
+            RebuildTree();
+            SetStatus("已删除连接：" + profile.Name);
+        }
+
+        private void TogglePin(DbConnectionProfile profile)
+        {
+            profile.Pinned = !profile.Pinned;
+            if (!SaveProfiles()) return;
+            RebuildTree();
+            SetStatus(profile.Pinned ? $"已置顶：{profile.Name}" : $"已取消置顶：{profile.Name}");
+        }
+
+        // ==================== 连接 / 断开 ====================
+
+        private async Task ToggleConnectionAsync(DbConnectionProfile profile)
+        {
+            if (_connecting) return;
+            if (_session != null && _activeProfile?.Id == profile.Id)
+            {
+                await DisconnectAsync();
+                return;
+            }
+            if (_session != null) await DisconnectAsync();
+            await ConnectProfileAsync(profile);
+        }
+
+        private Task ConnectProfileAsync(DbConnectionProfile profile) => ConnectProfileCoreAsync(profile, silent: false);
+
+        private async Task ConnectProfileCoreAsync(DbConnectionProfile profile, bool silent)
+        {
+            if (_connecting) return;
+            if (!_driverManager.IsInstalled)
+            {
+                if (silent || !DbDriverDialog.EnsureMysqlDriver(this))
+                {
+                    SetStatus("MySQL 驱动未安装，无法连接。请点击“驱动管理”下载或导入驱动。", true);
+                    return;
+                }
+            }
+
+            _connecting = true;
+            SetStatus($"正在连接 {profile.DisplayEndpoint} …");
+            try
+            {
+                string password = DbCredentialProtector.Unprotect(profile.PasswordCipher);
+                using var cts = new CancellationTokenSource(
+                    TimeSpan.FromSeconds(Math.Max(10, profile.ConnectTimeoutSeconds + 5)));
+                var session = await DbMysqlSession.OpenAsync(profile, password, cts.Token);
+                _session = session;
+                _activeProfile = profile;
+                _currentDb = string.IsNullOrWhiteSpace(profile.Database) ? null : profile.Database.Trim();
+                _databases.Clear();
+                InvalidateRightPanel();
+                BuildTree();
+                UpdateConnInfo();
+                RefreshWorkspace();
+                _uiState.LastProfileId = profile.Id;
+                SaveUiState();
+                SetStatus($"连接成功：{profile.Name} · MySQL {session.ServerVersion}", false, true);
+                ExpandActiveConnection();
+            }
+            catch (OperationCanceledException)
+            {
+                SetStatus("连接超时或被取消", true);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("连接失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                if (!silent) Alert.ShowError(this, "连接 MySQL 失败：\n" + ex.Message, "连接失败", ex);
+            }
+            finally
+            {
+                _connecting = false;
+            }
+        }
+
+        private async Task DisconnectAsync()
+        {
+            try { _treeCts?.Cancel(); } catch { }
+            CloseAllDataTabs();
             var session = _session;
-            if (session == null) return;
-            SetStatus("正在刷新对象树…", false);
-            if (await LoadTreeAsync(session))
-                SetStatus("对象树已刷新", false);
+            _session = null;
+            _activeProfile = null;
+            _currentDb = null;
+            _databases.Clear();
+            InvalidateRightPanel();
+            if (session != null)
+            {
+                try { await session.DisposeAsync(); } catch { }
+            }
+            BuildTree();
+            UpdateConnInfo();
+            RefreshWorkspace();
+            SetStatus("已断开连接");
         }
 
-        private void OnDriverClick(object sender, RoutedEventArgs e)
+        private void ExpandActiveConnection()
         {
-            bool wasInstalled = _driverManager.IsInstalled;
-            var dlg = new DbDriverDialog { Owner = this };
-            dlg.ShowDialog();
-            var st = _driverManager.GetStatus();
-            if (st.Installed && !wasInstalled)
-                SetStatus($"MySQL 驱动 v{st.Version} 已安装，可连接数据库", false, true);
-            else if (!st.Installed && wasInstalled)
-                SetStatus("MySQL 驱动已移除", false);
-            RefreshCommands();
+            if (_activeProfile == null) return;
+            foreach (var node in treeObjects.Items.OfType<TreeViewItem>())
+            {
+                if (node.Tag is DbNodeTag tag && tag.Kind == DbNodeKind.Connection &&
+                    string.Equals(tag.ProfileId, _activeProfile.Id, StringComparison.Ordinal))
+                {
+                    node.IsExpanded = true;
+                    return;
+                }
+            }
         }
 
-        // ==================== 对象树 ====================
+        // ==================== 连接树 ====================
+
+        private IEnumerable<DbConnectionProfile> OrderedProfiles()
+            => _profiles.OrderByDescending(p => p.Pinned);
+
+        private void BuildTree()
+        {
+            treeObjects.Items.Clear();
+            txtTreeEmpty.Visibility = _profiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var profile in OrderedProfiles())
+                treeObjects.Items.Add(CreateConnectionNode(profile));
+            ApplyTreeFilter();
+        }
+
+        /// <summary>重建连接树并让当前连接重新展开（已连接时避免树变成空壳）。</summary>
+        private void RebuildTree()
+        {
+            BuildTree();
+            ExpandActiveConnection();
+        }
 
         private TextBlock MakeTreeText(string text, bool muted = false, string? tooltip = null)
         {
@@ -373,26 +460,116 @@ namespace wxd.files.wpf
         }
 
         private TreeViewItem MakePlaceholderNode()
-        {
-            return new TreeViewItem
+            => new()
             {
                 Header = MakeTreeText("加载中…", muted: true),
                 Tag = new DbNodeTag { Kind = DbNodeKind.Message }
             };
-        }
 
         private TreeViewItem MakeMessageNode(string text)
-        {
-            return new TreeViewItem
+            => new()
             {
                 Header = MakeTreeText(text, muted: true),
                 Tag = new DbNodeTag { Kind = DbNodeKind.Message }
             };
+
+        private static Brush? ParseColor(string? hex)
+        {
+            if (string.IsNullOrWhiteSpace(hex)) return null;
+            try
+            {
+                var color = (Color)ColorConverter.ConvertFromString(hex.Trim());
+                var brush = new SolidColorBrush(color);
+                brush.Freeze();
+                return brush;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private TreeViewItem CreateConnectionNode(DbConnectionProfile profile)
+        {
+            bool active = _session != null && _activeProfile?.Id == profile.Id;
+            var tag = new DbNodeTag
+            {
+                Kind = DbNodeKind.Connection,
+                ProfileId = profile.Id,
+                Label = profile.Name
+            };
+            var item = new TreeViewItem { Header = BuildConnectionHeader(profile, active), Tag = tag };
+            AutomationProperties.SetAutomationId(item, "dbNodeConnection_" + profile.Name);
+            item.Items.Add(active ? MakePlaceholderNode() : MakeMessageNode("未连接（双击连接）"));
+            item.Expanded += OnTreeItemExpanded;
+            AttachHeaderDoubleClick(item, () => ToggleConnectionAsync(profile));
+            item.KeyDown += async (_, e) =>
+            {
+                if (e.Key != Key.Enter) return;
+                e.Handled = true;
+                await ToggleConnectionAsync(profile);
+            };
+            return item;
+        }
+
+        private UIElement BuildConnectionHeader(DbConnectionProfile profile, bool active)
+        {
+            var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var dot = new Ellipse
+            {
+                Width = 10,
+                Height = 10,
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var color = ParseColor(profile.Color);
+            if (color != null) dot.Fill = color;
+            else dot.SetResourceReference(Shape.FillProperty, "Tk.Accent");
+            header.Children.Add(dot);
+            header.Children.Add(MakeTreeText(profile.Name, false, profile.Remark));
+            var endpoint = new TextBlock
+            {
+                Text = profile.DisplayEndpoint,
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            endpoint.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            endpoint.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            endpoint.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            header.Children.Add(endpoint);
+            if (active)
+            {
+                var status = new Ellipse
+                {
+                    Width = 7,
+                    Height = 7,
+                    Margin = new Thickness(6, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                status.SetResourceReference(Shape.FillProperty, "Tk.SuccessFg");
+                header.Children.Add(status);
+            }
+            return header;
+        }
+
+        private void UpdateConnectionNodeHeader(DbConnectionProfile profile)
+        {
+            foreach (var node in treeObjects.Items.OfType<TreeViewItem>())
+            {
+                if (node.Tag is not DbNodeTag tag || tag.Kind != DbNodeKind.Connection) continue;
+                if (!string.Equals(tag.ProfileId, profile.Id, StringComparison.Ordinal)) continue;
+                bool active = _session != null && _activeProfile?.Id == profile.Id;
+                node.Header = BuildConnectionHeader(profile, active);
+                tag.Label = profile.Name;
+                AutomationProperties.SetAutomationId(node, "dbNodeConnection_" + profile.Name);
+                AttachHeaderDoubleClick(node, () => ToggleConnectionAsync(profile));
+            }
         }
 
         private TreeViewItem CreateDatabaseNode(string database)
         {
-            var tag = new DbNodeTag { Kind = DbNodeKind.Database, Database = database };
+            var tag = new DbNodeTag { Kind = DbNodeKind.Database, Database = database, Label = database };
             var item = new TreeViewItem
             {
                 Header = MakeTreeText(database, false, "双击或回车切换当前数据库；展开查看表/视图"),
@@ -411,6 +588,19 @@ namespace wxd.files.wpf
             return item;
         }
 
+        private TreeViewItem CreateGroupNode(string text, string database, string table = "", bool isView = false)
+        {
+            var tag = new DbNodeTag
+            {
+                Kind = DbNodeKind.Group,
+                Database = database,
+                Table = table,
+                IsView = isView,
+                Label = text
+            };
+            return new TreeViewItem { Header = MakeTreeText(text, muted: true), Tag = tag };
+        }
+
         private TreeViewItem CreateTableNode(string database, DbTableInfo table)
         {
             var tag = new DbNodeTag
@@ -418,18 +608,14 @@ namespace wxd.files.wpf
                 Kind = DbNodeKind.Table,
                 Database = database,
                 Table = table.Name,
-                IsView = table.IsView
+                IsView = table.IsView,
+                Label = table.Name
             };
-            string headerText = table.IsView ? table.Name + "  · 视图" : table.Name;
             string tip = table.IsView ? "视图（双击打开数据）" : "表（双击打开数据）";
             if (!string.IsNullOrEmpty(table.Engine)) tip += "\n引擎：" + table.Engine;
             if (!table.IsView) tip += $"\n估算行数：{table.RowsEstimate:N0}";
             if (!string.IsNullOrEmpty(table.Comment)) tip += "\n注释：" + table.Comment;
-            var item = new TreeViewItem
-            {
-                Header = MakeTreeText(headerText, false, tip),
-                Tag = tag
-            };
+            var item = new TreeViewItem { Header = MakeTreeText(table.Name, false, tip), Tag = tag };
             AutomationProperties.SetAutomationId(item, "dbNodeTable_" + table.Name);
             item.Items.Add(MakePlaceholderNode());
             item.Expanded += OnTreeItemExpanded;
@@ -450,23 +636,34 @@ namespace wxd.files.wpf
                 Kind = DbNodeKind.Column,
                 Database = database,
                 Table = table,
-                Column = column.Name
+                Column = column.Name,
+                Label = column.Name
             };
             string flags = "";
             if (column.IsPrimaryKey) flags += "  [PK]";
             if (!column.AllowNull) flags += "  NOT NULL";
-            if (!string.IsNullOrWhiteSpace(column.Extra) &&
-                column.Extra.IndexOf("auto_increment", StringComparison.OrdinalIgnoreCase) >= 0)
-                flags += "  AUTO_INCREMENT";
+            if (column.IsAutoIncrement) flags += "  AUTO_INCREMENT";
             string headerText = $"{column.Name}  :  {column.ColumnType}{flags}";
             string? tip = null;
             if (!string.IsNullOrEmpty(column.Comment)) tip = "注释：" + column.Comment;
-            if (!string.IsNullOrEmpty(column.DefaultValue)) tip = (tip == null ? "" : tip + "\n") + "默认值：" + column.DefaultValue;
-            return new TreeViewItem
+            if (!string.IsNullOrEmpty(column.DefaultValue))
+                tip = (tip == null ? "" : tip + "\n") + "默认值：" + column.DefaultValue;
+            return new TreeViewItem { Header = MakeTreeText(headerText, false, tip), Tag = tag };
+        }
+
+        private TreeViewItem CreateIndexNode(string database, string table, DbIndexInfo index)
+        {
+            var tag = new DbNodeTag
             {
-                Header = MakeTreeText(headerText, false, tip),
-                Tag = tag
+                Kind = DbNodeKind.Index,
+                Database = database,
+                Table = table,
+                Label = index.Name
             };
+            string flags = index.Primary ? "  [PRIMARY]" : (index.Unique ? "  [UNIQUE]" : "");
+            string text = $"{index.Name}  ({index.ColumnsText}){flags}";
+            string tip = string.IsNullOrEmpty(index.IndexType) ? null : "类型：" + index.IndexType;
+            return new TreeViewItem { Header = MakeTreeText(text, false, tip), Tag = tag };
         }
 
         private static void AttachHeaderDoubleClick(TreeViewItem item, Func<Task> action)
@@ -483,11 +680,18 @@ namespace wxd.files.wpf
         private async void OnTreeItemExpanded(object sender, RoutedEventArgs e)
         {
             if (sender is not TreeViewItem item || item.Tag is not DbNodeTag tag) return;
-            if (tag.Loading) return;
-            if (tag.Kind == DbNodeKind.Database)
-                await EnsureDatabaseChildrenAsync(item, tag);
-            else if (tag.Kind == DbNodeKind.Table)
-                await EnsureTableColumnsAsync(item, tag);
+            switch (tag.Kind)
+            {
+                case DbNodeKind.Connection:
+                    await EnsureConnectionChildrenAsync(item, tag);
+                    break;
+                case DbNodeKind.Database:
+                    await EnsureDatabaseChildrenAsync(item, tag);
+                    break;
+                case DbNodeKind.Table:
+                    await EnsureTableChildrenAsync(item, tag);
+                    break;
+            }
         }
 
         private CancellationToken CurrentTreeToken()
@@ -496,12 +700,65 @@ namespace wxd.files.wpf
             catch { return CancellationToken.None; }
         }
 
+        private async Task EnsureConnectionChildrenAsync(TreeViewItem item, DbNodeTag tag)
+        {
+            if (tag.Loading || tag.Loaded) return;
+            var session = _session;
+            if (session == null || _activeProfile?.Id != tag.ProfileId)
+            {
+                item.Items.Clear();
+                item.Items.Add(MakeMessageNode("未连接（双击连接）"));
+                return;
+            }
+            tag.Loading = true;
+            item.Items.Clear();
+            item.Items.Add(MakePlaceholderNode());
+            var ct = CurrentTreeToken();
+            try
+            {
+                var dbs = await _gate.RunAsync(c => session.GetDatabasesAsync(c), ct);
+                if (!ReferenceEquals(_session, session) || ct.IsCancellationRequested) return;
+                _databases.Clear();
+                _databases.AddRange(dbs);
+                item.Items.Clear();
+                if (dbs.Count == 0)
+                {
+                    item.Items.Add(MakeMessageNode("（无可用数据库）"));
+                }
+                else
+                {
+                    foreach (string db in dbs)
+                        item.Items.Add(CreateDatabaseNode(db));
+                }
+                tag.Loaded = true;
+                RefreshWorkspace();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (!ReferenceEquals(_session, session)) return;
+                item.Items.Clear();
+                item.Items.Add(MakeMessageNode("加载失败：" + FirstLine(ex.Message)));
+                SetStatus("加载数据库列表失败：" + FirstLine(ex.Message), true, full: ex.Message);
+            }
+            finally
+            {
+                tag.Loading = false;
+                ApplyTreeFilter();
+            }
+        }
+
         private async Task EnsureDatabaseChildrenAsync(TreeViewItem item, DbNodeTag tag)
         {
             if (tag.Loading || tag.Loaded) return;
             var session = _session;
-            if (session == null) return;
-            // 展开数据库时同时切换当前库，避免随后直接执行未带 USE 的 SQL 报 No database selected
+            if (session == null)
+            {
+                item.Items.Clear();
+                item.Items.Add(MakeMessageNode("未连接"));
+                return;
+            }
+            // 展开库时顺带切到该库，避免随后执行未带 USE 的 SQL 报 No database selected
             await SelectDatabaseAsync(tag.Database);
             if (!ReferenceEquals(_session, session)) return;
             tag.Loading = true;
@@ -510,14 +767,24 @@ namespace wxd.files.wpf
             var ct = CurrentTreeToken();
             try
             {
-                var tables = await session.GetTablesAsync(tag.Database, ct);
+                var tables = await _gate.RunAsync(c => session.GetTablesAsync(tag.Database, c), ct);
                 if (!ReferenceEquals(_session, session) || ct.IsCancellationRequested) return;
                 item.Items.Clear();
-                if (tables.Count == 0)
-                    item.Items.Add(MakeMessageNode("（无表）"));
-                else
-                    foreach (var t in tables)
-                        item.Items.Add(CreateTableNode(tag.Database, t));
+                var bases = tables.Where(t => !t.IsView).ToList();
+                var views = tables.Where(t => t.IsView).ToList();
+                if (bases.Count > 0)
+                {
+                    var group = CreateGroupNode($"表 {bases.Count}", tag.Database);
+                    foreach (var t in bases) group.Items.Add(CreateTableNode(tag.Database, t));
+                    item.Items.Add(group);
+                }
+                if (views.Count > 0)
+                {
+                    var group = CreateGroupNode($"视图 {views.Count}", tag.Database, isView: true);
+                    foreach (var t in views) group.Items.Add(CreateTableNode(tag.Database, t));
+                    item.Items.Add(group);
+                }
+                if (tables.Count == 0) item.Items.Add(MakeMessageNode("（无表）"));
                 tag.Loaded = true;
             }
             catch (OperationCanceledException) { }
@@ -531,10 +798,11 @@ namespace wxd.files.wpf
             finally
             {
                 tag.Loading = false;
+                ApplyTreeFilter();
             }
         }
 
-        private async Task EnsureTableColumnsAsync(TreeViewItem item, DbNodeTag tag)
+        private async Task EnsureTableChildrenAsync(TreeViewItem item, DbNodeTag tag)
         {
             if (tag.Loading || tag.Loaded) return;
             var session = _session;
@@ -545,14 +813,24 @@ namespace wxd.files.wpf
             var ct = CurrentTreeToken();
             try
             {
-                var columns = await session.GetColumnsAsync(tag.Database, tag.Table, ct);
+                var columns = await _gate.RunAsync(c => session.GetColumnsAsync(tag.Database, tag.Table, c), ct);
+                if (!ReferenceEquals(_session, session) || ct.IsCancellationRequested) return;
+                var indexes = await _gate.RunAsync(c => session.GetIndexesAsync(tag.Database, tag.Table, c), ct);
                 if (!ReferenceEquals(_session, session) || ct.IsCancellationRequested) return;
                 item.Items.Clear();
-                if (columns.Count == 0)
-                    item.Items.Add(MakeMessageNode("（无列）"));
-                else
-                    foreach (var c in columns)
-                        item.Items.Add(CreateColumnNode(tag.Database, tag.Table, c));
+                if (columns.Count > 0)
+                {
+                    var group = CreateGroupNode($"字段 {columns.Count}", tag.Database, tag.Table);
+                    foreach (var c in columns) group.Items.Add(CreateColumnNode(tag.Database, tag.Table, c));
+                    item.Items.Add(group);
+                }
+                if (indexes.Count > 0)
+                {
+                    var group = CreateGroupNode($"索引 {indexes.Count}", tag.Database, tag.Table);
+                    foreach (var ix in indexes) group.Items.Add(CreateIndexNode(tag.Database, tag.Table, ix));
+                    item.Items.Add(group);
+                }
+                if (columns.Count == 0 && indexes.Count == 0) item.Items.Add(MakeMessageNode("（无字段）"));
                 tag.Loaded = true;
             }
             catch (OperationCanceledException) { }
@@ -561,51 +839,12 @@ namespace wxd.files.wpf
                 if (!ReferenceEquals(_session, session)) return;
                 item.Items.Clear();
                 item.Items.Add(MakeMessageNode("加载失败：" + FirstLine(ex.Message)));
-                SetStatus($"加载 {tag.Table} 的列失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                SetStatus($"加载 {tag.Table} 的结构失败：" + FirstLine(ex.Message), true, full: ex.Message);
             }
             finally
             {
                 tag.Loading = false;
-            }
-        }
-
-        private async Task<bool> LoadTreeAsync(DbMysqlSession session)
-        {
-            try { _treeCts?.Cancel(); } catch { }
-            try { _treeCts?.Dispose(); } catch { }
-            _treeCts = new CancellationTokenSource();
-            var ct = _treeCts.Token;
-            treeObjects.Items.Clear();
-            try
-            {
-                var dbs = await session.GetDatabasesAsync(ct);
-                if (!ReferenceEquals(_session, session) || ct.IsCancellationRequested) return false;
-                if (dbs.Count == 0)
-                {
-                    treeObjects.Items.Add(MakeMessageNode("（无可用数据库）"));
-                    return true;
-                }
-                TreeViewItem? currentItem = null;
-                foreach (var db in dbs)
-                {
-                    var node = CreateDatabaseNode(db);
-                    treeObjects.Items.Add(node);
-                    if (!string.IsNullOrEmpty(_currentDb) &&
-                        string.Equals(db, _currentDb, StringComparison.OrdinalIgnoreCase))
-                        currentItem = node;
-                }
-                if (currentItem != null) currentItem.IsExpanded = true;
-                return true;
-            }
-            catch (OperationCanceledException)
-            {
-                return false;
-            }
-            catch (Exception ex)
-            {
-                if (ReferenceEquals(_session, session))
-                    SetStatus("加载数据库列表失败：" + FirstLine(ex.Message), true, full: ex.Message);
-                return false;
+                ApplyTreeFilter();
             }
         }
 
@@ -613,102 +852,112 @@ namespace wxd.files.wpf
         {
             if (_session == null) return;
             if (e.NewValue is TreeViewItem item && item.Tag is DbNodeTag tag &&
-                tag.Kind != DbNodeKind.Message && !string.IsNullOrEmpty(tag.Database))
+                tag.Kind == DbNodeKind.Database && !string.IsNullOrEmpty(tag.Database))
             {
                 _ = SelectDatabaseAsync(tag.Database);
             }
         }
 
-        private async Task SelectDatabaseAsync(string database)
+        private void ApplyTreeFilter()
         {
-            var session = _session;
-            if (session == null) return;
-            try
+            string text = (_treeSearch.Edit.Text ?? "").Trim();
+            bool filtering = text.Length > 0;
+            foreach (var root in treeObjects.Items.OfType<TreeViewItem>())
+                ApplyFilterToNode(root, text, filtering);
+        }
+
+        private static bool ApplyFilterToNode(TreeViewItem item, string text, bool filtering)
+        {
+            string label = item.Tag is DbNodeTag tag ? tag.Label : "";
+            bool selfMatch = !filtering || label.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0;
+            bool childMatch = false;
+            foreach (var child in item.Items.OfType<TreeViewItem>())
+                if (ApplyFilterToNode(child, text, filtering)) childMatch = true;
+            bool visible = !filtering || selfMatch || childMatch;
+            item.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (filtering && childMatch && !item.IsExpanded) item.IsExpanded = true;
+            return visible;
+        }
+
+        private TreeViewItem? FindNodeAt(Point position)
+        {
+            var hit = treeObjects.InputHitTest(position) as DependencyObject;
+            while (hit != null)
             {
-                await _selectDbLock.WaitAsync();
-                try
-                {
-                    if (!ReferenceEquals(_session, session)) return;
-                    if (string.Equals(session.CurrentDatabase, database, StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!string.Equals(_currentDb, database, StringComparison.Ordinal))
-                        {
-                            _currentDb = database;
-                            UpdateConnInfo();
-                        }
-                        return;
-                    }
-                    await session.ChangeDatabaseAsync(database);
-                    if (!ReferenceEquals(_session, session)) return;
-                    _currentDb = database;
-                    UpdateConnInfo();
-                    SetStatus("当前数据库：" + database, false);
-                }
-                finally
-                {
-                    _selectDbLock.Release();
-                }
+                if (hit is TreeViewItem item) return item;
+                hit = VisualTreeHelper.GetParent(hit);
             }
-            catch (Exception ex)
-            {
-                SetStatus("切换数据库失败：" + FirstLine(ex.Message), true, full: ex.Message);
-            }
+            return null;
         }
 
         private void OnTreeContextMenuOpening(object sender, ContextMenuEventArgs e)
         {
-            if (_session == null)
+            var item = FindNodeAt(Mouse.GetPosition(treeObjects));
+            if (item == null || item.Tag is not DbNodeTag tag || tag.Kind == DbNodeKind.Message)
             {
                 e.Handled = true;
                 return;
             }
-            if (treeObjects.SelectedItem is not TreeViewItem item || item.Tag is not DbNodeTag tag)
-            {
-                e.Handled = true;
-                return;
-            }
+            item.IsSelected = true;
             var menu = new ContextMenu { FontFamily = Theme.Ui, FontSize = Theme.ListSize };
-            if (tag.Kind == DbNodeKind.Table)
+            switch (tag.Kind)
             {
-                menu.Items.Add(ActionItem("打开数据", () => _ = OpenTableTabAsync(tag.Database, tag.Table, tag.IsView)));
-                if (!tag.IsView)
-                    menu.Items.Add(ActionItem("设计表…", () => _ = OpenTableStructureAsync(tag.Database, tag.Table)));
-                menu.Items.Add(ActionItem(tag.IsView ? "查看视图 DDL" : "查看建表 DDL",
-                    () => _ = ShowTableDdlAsync(tag.Database, tag.Table, tag.IsView)));
-                menu.Items.Add(new Separator());
-                menu.Items.Add(ActionItem("复制表名", () => CopyText(tag.Table)));
-                menu.Items.Add(ActionItem("复制全限定名", () => CopyText(
-                    DbValueFormatter.QuoteIdentifier(tag.Database) + "." + DbValueFormatter.QuoteIdentifier(tag.Table))));
-                if (!tag.IsView)
+                case DbNodeKind.Connection:
                 {
+                    var profile = FindProfile(tag.ProfileId);
+                    if (profile == null) { e.Handled = true; return; }
+                    bool active = _session != null && _activeProfile?.Id == profile.Id;
+                    menu.Items.Add(ActionItem(active ? "断开" : "连接", () => _ = ToggleConnectionAsync(profile)));
+                    menu.Items.Add(ActionItem("新建查询", NewSqlTab));
                     menu.Items.Add(new Separator());
-                    menu.Items.Add(ActionItem("重命名表…", () => _ = RenameTableAsync(tag.Database, tag.Table)));
-                    menu.Items.Add(ActionItem("清空表…", () => _ = TruncateTableAsync(tag.Database, tag.Table)));
+                    menu.Items.Add(ActionItem("编辑连接…", () => EditConnection(profile)));
+                    menu.Items.Add(ActionItem("删除连接…", () => DeleteConnection(profile)));
+                    menu.Items.Add(ActionItem(profile.Pinned ? "取消置顶" : "置顶", () => TogglePin(profile)));
+                    break;
                 }
-                menu.Items.Add(ActionItem(tag.IsView ? "删除视图…" : "删除表…",
-                    () => _ = DropTableAsync(tag.Database, tag.Table, tag.IsView)));
-                menu.Items.Add(new Separator());
-                menu.Items.Add(ActionItem("刷新列", () => ReloadTableNode(item, tag)));
+                case DbNodeKind.Database:
+                    menu.Items.Add(ActionItem("设为当前库", () => _ = SelectDatabaseAsync(tag.Database)));
+                    menu.Items.Add(ActionItem("显示建库 DDL", () => _ = ShowDatabaseDdlAsync(tag.Database)));
+                    menu.Items.Add(ActionItem("复制库名", () => CopyText(tag.Database)));
+                    menu.Items.Add(new Separator());
+                    menu.Items.Add(ActionItem("刷新", () => ReloadNode(item, tag)));
+                    break;
+                case DbNodeKind.Group:
+                    menu.Items.Add(ActionItem("刷新", () => ReloadNode(item, tag)));
+                    break;
+                case DbNodeKind.Table:
+                    menu.Items.Add(ActionItem("打开数据",
+                        () => _ = OpenTableTabAsync(tag.Database, tag.Table, tag.IsView)));
+                    if (!tag.IsView)
+                        menu.Items.Add(ActionItem("设计表…", () => _ = OpenTableStructureAsync(tag.Database, tag.Table)));
+                    menu.Items.Add(ActionItem(tag.IsView ? "查看视图 DDL" : "查看建表 DDL",
+                        () => _ = ShowTableDdlAsync(tag.Database, tag.Table, tag.IsView)));
+                    menu.Items.Add(new Separator());
+                    menu.Items.Add(ActionItem("复制表名", () => CopyText(tag.Table)));
+                    menu.Items.Add(ActionItem("复制全限定名", () => CopyText(
+                        DbValueFormatter.QuoteIdentifier(tag.Database) + "." +
+                        DbValueFormatter.QuoteIdentifier(tag.Table))));
+                    if (!tag.IsView)
+                    {
+                        menu.Items.Add(new Separator());
+                        menu.Items.Add(ActionItem("重命名表…", () => _ = RenameTableAsync(tag.Database, tag.Table)));
+                        menu.Items.Add(ActionItem("清空表…", () => _ = TruncateTableAsync(tag.Database, tag.Table)));
+                    }
+                    menu.Items.Add(ActionItem(tag.IsView ? "删除视图…" : "删除表…",
+                        () => _ = DropTableAsync(tag.Database, tag.Table, tag.IsView)));
+                    menu.Items.Add(new Separator());
+                    menu.Items.Add(ActionItem("刷新", () => ReloadNode(item, tag)));
+                    break;
+                case DbNodeKind.Column:
+                    menu.Items.Add(ActionItem("复制列名", () => CopyText(tag.Column)));
+                    break;
+                case DbNodeKind.Index:
+                    menu.Items.Add(ActionItem("复制索引名", () => CopyText(tag.Label)));
+                    break;
+                default:
+                    e.Handled = true;
+                    return;
             }
-            else if (tag.Kind == DbNodeKind.Database)
-            {
-                menu.Items.Add(ActionItem("显示建库 DDL", () => _ = ShowDatabaseDdlAsync(tag.Database)));
-                menu.Items.Add(ActionItem("设为当前库", () => _ = SelectDatabaseAsync(tag.Database)));
-                menu.Items.Add(ActionItem("复制库名", () => CopyText(tag.Database)));
-                menu.Items.Add(new Separator());
-                menu.Items.Add(ActionItem("刷新", () => ReloadDatabaseNode(item, tag)));
-            }
-            else if (tag.Kind == DbNodeKind.Column)
-            {
-                menu.Items.Add(ActionItem("复制列名", () => CopyText(tag.Column)));
-            }
-            else
-            {
-                e.Handled = true;
-                return;
-            }
-            menu.Items.Add(new Separator());
-            menu.Items.Add(ActionItem("刷新连接", () => _ = RefreshTreeAsync()));
             treeObjects.ContextMenu = menu;
             menu.PlacementTarget = treeObjects;
             menu.Placement = PlacementMode.MousePoint;
@@ -723,26 +972,13 @@ namespace wxd.files.wpf
             return mi;
         }
 
-        private void ReloadDatabaseNode(TreeViewItem item, DbNodeTag tag)
+        private void ReloadNode(TreeViewItem item, DbNodeTag tag)
         {
             tag.Loaded = false;
             item.Items.Clear();
             item.Items.Add(MakePlaceholderNode());
-            if (item.IsExpanded)
-                _ = EnsureDatabaseChildrenAsync(item, tag);
-            else
-                item.IsExpanded = true;
-        }
-
-        private void ReloadTableNode(TreeViewItem item, DbNodeTag tag)
-        {
-            tag.Loaded = false;
-            item.Items.Clear();
-            item.Items.Add(MakePlaceholderNode());
-            if (item.IsExpanded)
-                _ = EnsureTableColumnsAsync(item, tag);
-            else
-                item.IsExpanded = true;
+            if (item.IsExpanded) item.IsExpanded = false;
+            item.IsExpanded = true;
         }
 
         private void CopyText(string text)
@@ -750,7 +986,7 @@ namespace wxd.files.wpf
             try
             {
                 Clipboard.SetText(text ?? "");
-                SetStatus("已复制：" + (text ?? ""), false);
+                SetStatus("已复制：" + (text ?? ""));
             }
             catch (Exception ex)
             {
@@ -758,9 +994,9 @@ namespace wxd.files.wpf
             }
         }
 
-        // ==================== DDL 查看 / 表结构修改 / 表管理 ====================
+        private void OnRefreshClick(object sender, RoutedEventArgs e) => _ = RefreshTreeAsync();
 
-        private async Task ShowTableDdlAsync(string database, string table, bool isView)
+        private async Task RefreshTreeAsync()
         {
             var session = _session;
             if (session == null)
@@ -768,52 +1004,71 @@ namespace wxd.files.wpf
                 SetStatus("请先连接数据库", true);
                 return;
             }
+            SetStatus("正在刷新连接树…");
+            try { _treeCts?.Cancel(); } catch { }
+            try { _treeCts?.Dispose(); } catch { }
+            _treeCts = new CancellationTokenSource();
+            BuildTree();
+            ExpandActiveConnection();
+            SetStatus("连接树已刷新", false, true);
+            await Task.CompletedTask;
+        }
+
+        // ==================== 当前库 ====================
+
+        private async Task SelectDatabaseAsync(string database)
+        {
+            var session = _session;
+            if (session == null) return;
             try
             {
-                SetStatus("正在读取 DDL…", false);
-                string ddl = await session.GetTableDdlAsync(database, table, isView);
+                if (!string.Equals(session.CurrentDatabase, database, StringComparison.OrdinalIgnoreCase))
+                    await _gate.RunAsync(async ct => { await session.ChangeDatabaseAsync(database, ct); },
+                        CancellationToken.None);
                 if (!ReferenceEquals(_session, session)) return;
-                if (string.IsNullOrWhiteSpace(ddl))
+                if (!string.Equals(_currentDb, database, StringComparison.Ordinal))
                 {
-                    SetStatus("未获取到 DDL（对象可能已不存在）", true);
-                    return;
+                    _currentDb = database;
+                    UpdateConnInfo();
+                    RefreshWorkspace();
                 }
-                SetStatus($"DDL 已加载：{database}.{table}", false);
-                DbDdlDialog.ShowDdl(this, $"DDL - {database}.{table}", ddl);
             }
             catch (Exception ex)
             {
-                SetStatus("读取 DDL 失败：" + FirstLine(ex.Message), true, full: ex.Message);
-                Alert.ShowError(this, "读取 DDL 失败：\n" + ex.Message, "DDL", ex);
+                SetStatus("切换数据库失败：" + FirstLine(ex.Message), true, full: ex.Message);
             }
         }
 
-        private async Task ShowDatabaseDdlAsync(string database)
+        // ==================== DDL / 表结构 / 表管理 ====================
+
+        private Task ShowTableDdlAsync(string database, string table, bool isView)
         {
-            var session = _session;
-            if (session == null)
+            if (_session == null)
             {
                 SetStatus("请先连接数据库", true);
-                return;
+                return Task.CompletedTask;
             }
-            try
+            _rightOverride = new RightTarget
             {
-                SetStatus("正在读取建库 DDL…", false);
-                string ddl = await session.GetDatabaseDdlAsync(database);
-                if (!ReferenceEquals(_session, session)) return;
-                if (string.IsNullOrWhiteSpace(ddl))
-                {
-                    SetStatus("未获取到建库 DDL", true);
-                    return;
-                }
-                SetStatus($"建库 DDL 已加载：{database}", false);
-                DbDdlDialog.ShowDdl(this, $"DDL - {database}", ddl);
-            }
-            catch (Exception ex)
+                Kind = "table",
+                Database = database,
+                Table = table,
+                IsView = isView
+            };
+            ShowRightPanel("ddl");
+            return Task.CompletedTask;
+        }
+
+        private Task ShowDatabaseDdlAsync(string database)
+        {
+            if (_session == null)
             {
-                SetStatus("读取建库 DDL 失败：" + FirstLine(ex.Message), true, full: ex.Message);
-                Alert.ShowError(this, "读取建库 DDL 失败：\n" + ex.Message, "DDL", ex);
+                SetStatus("请先连接数据库", true);
+                return Task.CompletedTask;
             }
+            _rightOverride = new RightTarget { Kind = "database", Database = database };
+            ShowRightPanel("ddl");
+            return Task.CompletedTask;
         }
 
         private async Task OpenTableStructureAsync(string database, string table)
@@ -837,38 +1092,12 @@ namespace wxd.files.wpf
         private async Task RefreshAfterStructureChangeAsync(DbMysqlSession session, string database, string table)
         {
             if (!ReferenceEquals(_session, session)) return;
+            InvalidateRightPanel();
             ReloadDataTabsForTable(database, table);
-            await LoadTreeAsync(session);
+            BuildTree();
+            ExpandActiveConnection();
             SetStatus($"表结构已更新：{database}.{table}", false, true);
-        }
-
-        private void ReloadDataTabsForTable(string database, string table)
-        {
-            string key = database + "." + table;
-            foreach (var obj in tabsMain.Items)
-            {
-                if (obj is TabItem tab && tab.Content is DbTableDataView view &&
-                    string.Equals(view.TableKey, key, StringComparison.OrdinalIgnoreCase))
-                    view.Reload();
-            }
-        }
-
-        private void CloseDataTabsForTable(string database, string table)
-        {
-            string key = database + "." + table;
-            bool removedSelected = false;
-            for (int i = tabsMain.Items.Count - 1; i >= 1; i--)
-            {
-                if (tabsMain.Items[i] is TabItem tab && tab.Content is DbTableDataView view &&
-                    string.Equals(view.TableKey, key, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (ReferenceEquals(tabsMain.SelectedItem, tab)) removedSelected = true;
-                    try { view.Dispose(); } catch { }
-                    tabsMain.Items.RemoveAt(i);
-                }
-            }
-            if (removedSelected && tabsMain.Items.Count > 0)
-                tabsMain.SelectedIndex = 0;
+            await Task.CompletedTask;
         }
 
         private async Task RenameTableAsync(string database, string table)
@@ -890,12 +1119,13 @@ namespace wxd.files.wpf
                          DbValueFormatter.QuoteIdentifier(newName) + ";";
             try
             {
-                SetStatus($"正在重命名表：{table} → {newName}…", false);
-                await session.ExecuteSqlAsync(sql, 10);
+                SetStatus($"正在重命名表：{table} → {newName}…");
+                await _gate.RunAsync(c => session.ExecuteSqlAsync(sql, 10, c), CancellationToken.None);
                 if (!ReferenceEquals(_session, session)) return;
                 CloseDataTabsForTable(database, table);
                 SetStatus($"已重命名：{database}.{table} → {newName}", false, true);
-                await LoadTreeAsync(session);
+                BuildTree();
+                ExpandActiveConnection();
             }
             catch (Exception ex)
             {
@@ -908,21 +1138,22 @@ namespace wxd.files.wpf
         {
             var session = _session;
             if (session == null) return;
-            if (Alert.ShowConfirm(this, $"确定清空表 {database}.{table} 的全部数据吗？\n此操作不可恢复。", "清空表") != MessageBoxResult.Yes)
+            if (Alert.ShowConfirm(this, $"确定清空表 {database}.{table} 的全部数据吗？\n此操作不可恢复。",
+                    "清空表") != MessageBoxResult.Yes)
                 return;
             string sql = "TRUNCATE TABLE " + DbValueFormatter.QuoteIdentifier(database) + "." +
                          DbValueFormatter.QuoteIdentifier(table) + ";";
             try
             {
-                SetStatus($"正在清空表：{database}.{table}…", false);
-                await session.ExecuteSqlAsync(sql, 10);
+                SetStatus($"正在清空表：{database}.{table}…");
+                await _gate.RunAsync(c => session.ExecuteSqlAsync(sql, 10, c), CancellationToken.None);
                 if (!ReferenceEquals(_session, session)) return;
                 ReloadDataTabsForTable(database, table);
                 SetStatus($"已清空表：{database}.{table}", false, true);
             }
             catch (Exception ex)
             {
-                SetStatus("清空表失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                SetStatus("清空失败：" + FirstLine(ex.Message), true, full: ex.Message);
                 Alert.ShowError(this, "清空表失败：\n" + ex.Message, "清空表失败", ex);
             }
         }
@@ -936,7 +1167,7 @@ namespace wxd.files.wpf
                 $"删除{kind} {database}.{table} 不可恢复。\n请输入{kind}名确认：", "");
             if (input == null)
             {
-                SetStatus("已取消删除", false);
+                SetStatus("已取消删除");
                 return;
             }
             if (!string.Equals(input.Trim(), table, StringComparison.Ordinal))
@@ -949,21 +1180,48 @@ namespace wxd.files.wpf
                          DbValueFormatter.QuoteIdentifier(table) + ";";
             try
             {
-                SetStatus($"正在删除{kind}：{database}.{table}…", false);
-                await session.ExecuteSqlAsync(sql, 10);
+                SetStatus($"正在删除{kind}：{database}.{table}…");
+                await _gate.RunAsync(c => session.ExecuteSqlAsync(sql, 10, c), CancellationToken.None);
                 if (!ReferenceEquals(_session, session)) return;
                 CloseDataTabsForTable(database, table);
                 SetStatus($"已删除{kind}：{database}.{table}", false, true);
-                await LoadTreeAsync(session);
+                BuildTree();
+                ExpandActiveConnection();
             }
             catch (Exception ex)
             {
-                SetStatus($"删除{kind}失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                SetStatus("删除失败：" + FirstLine(ex.Message), true, full: ex.Message);
                 Alert.ShowError(this, $"删除{kind}失败：\n" + ex.Message, "删除失败", ex);
             }
         }
 
-        // ==================== 数据页签 ====================
+        // ==================== 工作区页签 ====================
+
+        private IEnumerable<IDbWorkspaceTab> AllTabs()
+        {
+            foreach (var obj in tabsMain.Items)
+                if (obj is TabItem tab && tab.Content is IDbWorkspaceTab view)
+                    yield return view;
+        }
+
+        private IDbWorkspaceTab? CurrentTab()
+            => tabsMain.SelectedItem is TabItem item && item.Content is IDbWorkspaceTab view ? view : null;
+
+        private void NewSqlTab()
+        {
+            var view = new DbSqlTabView(this);
+            var tab = new TabItem
+            {
+                Style = (Style)FindResource("TkToolTabItemLeft"),
+                Content = view,
+                Tag = view.TabKey
+            };
+            tab.Header = BuildTabHeader(view, tab);
+            view.StatusChanged += OnTabStatusChanged;
+            tabsMain.Items.Add(tab);
+            tabsMain.SelectedItem = tab;
+            RefreshStatusBar();
+        }
 
         private async Task OpenTableTabAsync(string database, string table, bool isView = false)
         {
@@ -979,214 +1237,706 @@ namespace wxd.files.wpf
             string key = database + "." + table;
             foreach (var obj in tabsMain.Items)
             {
-                if (obj is TabItem existing && string.Equals(existing.Tag as string, key, StringComparison.Ordinal))
+                if (obj is TabItem existing && string.Equals(existing.Tag as string, "table:" + key, StringComparison.Ordinal))
                 {
                     tabsMain.SelectedItem = existing;
                     return;
                 }
             }
 
-            var view = new DbTableDataView(session, database, table, (msg, err) => SetStatus(msg, err),
-                isView,
+            var view = new DbTableDataView(this, session, database, table, isView,
                 () => _ = OpenTableStructureAsync(database, table),
                 () => _ = ShowTableDdlAsync(database, table, isView));
             var tab = new TabItem
             {
                 Style = (Style)FindResource("TkToolTabItemLeft"),
                 Content = view,
-                Tag = key
+                Tag = view.TabKey
             };
-            tab.Header = BuildDataTabHeader(key, tab);
+            tab.Header = BuildTabHeader(view, tab);
+            view.StatusChanged += OnTabStatusChanged;
             tabsMain.Items.Add(tab);
             tabsMain.SelectedItem = tab;
+            RefreshStatusBar();
         }
 
-        private object BuildDataTabHeader(string title, TabItem tab)
+        private object BuildTabHeader(IDbWorkspaceTab view, TabItem tab)
         {
             var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var text = new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center };
+            var badge = new TextBlock
+            {
+                Text = view.TabIcon,
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0.75
+            };
+            badge.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            badge.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            var title = new TextBlock { Text = view.TabTitle, VerticalAlignment = VerticalAlignment.Center };
+            title.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            title.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
             var close = new Button
             {
                 Content = "×",
                 Style = (Style)FindResource("DbTabCloseStyle"),
-                ToolTip = "关闭页签"
+                ToolTip = "关闭页签（Ctrl+W）"
             };
-            close.Click += (_, _) => CloseDataTab(tab);
-            sp.Children.Add(text);
+            close.Click += (_, _) => CloseTab(tab);
+            sp.Children.Add(badge);
+            sp.Children.Add(title);
             sp.Children.Add(close);
             return sp;
         }
 
-        private void CloseDataTab(TabItem tab)
+        private void RefreshTabHeaders()
+        {
+            foreach (var obj in tabsMain.Items)
+            {
+                if (obj is not TabItem tab || tab.Content is not IDbWorkspaceTab view) continue;
+                if (tab.Header is StackPanel sp && sp.Children.Count >= 2 && sp.Children[1] is TextBlock title)
+                    title.Text = view.TabTitle;
+            }
+        }
+
+        private void CloseTab(TabItem tab)
         {
             if (tab.Content is IDisposable d)
+            {
                 try { d.Dispose(); } catch { }
+            }
             int index = tabsMain.Items.IndexOf(tab);
             if (index >= 0) tabsMain.Items.RemoveAt(index);
-            if (tabsMain.SelectedIndex < 0 && tabsMain.Items.Count > 0)
-                tabsMain.SelectedIndex = 0;
+            if (tabsMain.Items.Count == 0) NewSqlTab();
+            else RefreshStatusBar();
         }
 
         private void CloseAllDataTabs()
         {
-            for (int i = tabsMain.Items.Count - 1; i >= 1; i--)
+            for (int i = tabsMain.Items.Count - 1; i >= 0; i--)
             {
-                if (tabsMain.Items[i] is TabItem tab)
+                if (tabsMain.Items[i] is TabItem tab && tab.Content is DbTableDataView view)
                 {
-                    if (tab.Content is IDisposable d)
-                        try { d.Dispose(); } catch { }
+                    try { view.Dispose(); } catch { }
                     tabsMain.Items.RemoveAt(i);
                 }
             }
-            tabsMain.SelectedIndex = 0;
+            if (tabsMain.Items.Count == 0) NewSqlTab();
         }
 
-        // ==================== SQL 编辑器 ====================
-
-        private void OnSqlTextChanged(object sender, TextChangedEventArgs e)
+        private void ReloadDataTabsForTable(string database, string table)
         {
-            sqlPlaceholder.Visibility = string.IsNullOrEmpty(txtSqlEditor.Text) ? Visibility.Visible : Visibility.Collapsed;
-        }
-
-        private void OnSqlEditorPreviewKeyDown(object sender, KeyEventArgs e)
-        {
-            bool ctrlEnter = e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control;
-            if (ctrlEnter || e.Key == Key.F5)
+            string key = database + "." + table;
+            foreach (var view in AllTabs())
             {
-                e.Handled = true;
-                _ = ExecuteSqlAsync();
+                if (view is DbTableDataView data && string.Equals(data.TableKey, key, StringComparison.OrdinalIgnoreCase))
+                    data.RefreshData();
             }
         }
 
-        private void OnExecuteSqlClick(object sender, RoutedEventArgs e)
+        private void CloseDataTabsForTable(string database, string table)
         {
-            _ = ExecuteSqlAsync();
+            string key = database + "." + table;
+            for (int i = tabsMain.Items.Count - 1; i >= 0; i--)
+            {
+                if (tabsMain.Items[i] is TabItem tab && tab.Content is DbTableDataView view &&
+                    string.Equals(view.TableKey, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { view.Dispose(); } catch { }
+                    tabsMain.Items.RemoveAt(i);
+                }
+            }
+            if (tabsMain.Items.Count == 0) NewSqlTab();
+            else RefreshStatusBar();
         }
 
-        private void OnCancelSqlClick(object sender, RoutedEventArgs e)
+        private void OnTabSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            try { _sqlCts?.Cancel(); } catch { }
-            if (_sqlBusy) SetStatus("正在取消 SQL 执行…", false);
+            if (!IsLoaded) return;
+            _rightOverride = null;
+            RefreshStatusBar();
+            RefreshRightPanel();
         }
 
-        private void OnClearSqlClick(object sender, RoutedEventArgs e)
+        private void OnTabListClick(object sender, RoutedEventArgs e)
         {
-            if (_sqlBusy) return;
-            txtSqlEditor.Clear();
-            sqlResultGrid.ShowMessage("输入 SQL 并选择连接后点击“执行”\n支持 Ctrl+Enter / F5；选中文本时仅执行选区");
-            SetStatus("已清空 SQL 与结果", false);
+            var menu = new ContextMenu
+            {
+                PlacementTarget = btnTabList,
+                Placement = PlacementMode.Bottom
+            };
+            int index = 0;
+            foreach (var obj in tabsMain.Items)
+            {
+                if (obj is not TabItem tab || tab.Content is not IDbWorkspaceTab view) continue;
+                int current = index++;
+                var item = new MenuItem { Header = $"{view.TabIcon}  {view.TabTitle}" };
+                item.Click += (_, _) => tabsMain.SelectedIndex = current;
+                menu.Items.Add(item);
+            }
+            if (menu.Items.Count > 0) menu.Items.Add(new Separator());
+            var closeAll = new MenuItem { Header = "关闭全部页签" };
+            closeAll.Click += (_, _) =>
+            {
+                for (int i = tabsMain.Items.Count - 1; i >= 0; i--)
+                {
+                    if (tabsMain.Items[i] is TabItem tab)
+                    {
+                        if (tab.Content is IDisposable d)
+                        {
+                            try { d.Dispose(); } catch { }
+                        }
+                        tabsMain.Items.RemoveAt(i);
+                    }
+                }
+                NewSqlTab();
+            };
+            menu.Items.Add(closeAll);
+            menu.IsOpen = true;
         }
 
-        private async Task ExecuteSqlAsync()
+        private void RefreshWorkspace()
         {
-            if (_sqlBusy) return;
-            var session = _session;
-            if (session == null)
+            foreach (var view in AllTabs())
             {
-                SetStatus("请先连接数据库", true);
-                return;
+                try { view.RefreshHostState(); } catch { }
             }
-            string sql = txtSqlEditor.SelectedText.Trim().Length > 0
-                ? txtSqlEditor.SelectedText
-                : txtSqlEditor.Text;
-            if (string.IsNullOrWhiteSpace(sql))
-            {
-                SetStatus("请输入要执行的 SQL", true);
-                return;
-            }
-            if (IsDangerousSql(sql) &&
-                Alert.ShowConfirm(this, "检测到危险 SQL（DROP/TRUNCATE/无 WHERE 的 UPDATE/DELETE 等），是否继续执行？", "确认执行") != MessageBoxResult.Yes)
-            {
-                SetStatus("已取消执行", false);
-                return;
-            }
+            RefreshTabHeaders();
+            RefreshStatusBar();
+            RefreshRightPanel();
+        }
 
-            _sqlBusy = true;
-            btnExecute.IsEnabled = false;
-            btnCancel.IsEnabled = true;
-            try { _sqlCts?.Dispose(); } catch { }
-            _sqlCts = new CancellationTokenSource();
-            SetStatus("正在执行 SQL…", false);
+        // ==================== 启动自动连接 ====================
+
+        private async void OnWindowLoaded(object sender, RoutedEventArgs e)
+        {
+            if (_startupDone) return;
+            _startupDone = true;
             try
             {
-                var exec = await session.ExecuteSqlAsync(sql, 500, _sqlCts.Token);
-                if (!ReferenceEquals(_session, session)) return;
-
-                var display = exec.Statements.LastOrDefault(s => s.Result.HasResultSet)?.Result
-                              ?? exec.Statements.LastOrDefault()?.Result;
-                if (display != null && display.HasResultSet)
-                    sqlResultGrid.SetResult(display);
-                else if (display != null)
-                    sqlResultGrid.ShowMessage($"执行成功，影响 {display.AffectedRows} 行");
-                else
-                    sqlResultGrid.ShowMessage("执行完成");
-
-                long affected = exec.Statements
-                    .Where(s => !s.Result.HasResultSet)
-                    .Sum(s => Math.Max(0, s.Result.AffectedRows));
-                int rowCount = display != null && display.HasResultSet ? display.Rows.Count : 0;
-                string summary = exec.Statements.Count > 1 ? $"执行 {exec.Statements.Count} 条语句 · " : "";
-                if (display != null && display.HasResultSet)
-                    summary += $"返回 {rowCount} 行" + (display.Truncated ? "（已截断到 500 行）" : "");
-                else if (affected > 0)
-                    summary += $"影响 {affected} 行";
-                else
-                    summary += "执行成功";
-                summary += $" · {exec.Elapsed.TotalMilliseconds:0} ms";
-                SetStatus(summary, false, true);
-            }
-            catch (OperationCanceledException)
-            {
-                SetStatus("已取消执行", false);
+                await StartupAsync();
             }
             catch (Exception ex)
             {
-                string msg = ex.Message;
-                sqlResultGrid.ShowMessage("执行失败\n" + msg);
-                SetStatus("执行失败：" + FirstLine(msg), true, full: msg);
-            }
-            finally
-            {
-                _sqlBusy = false;
-                btnExecute.IsEnabled = true;
-                btnCancel.IsEnabled = false;
+                SetStatus("自动连接失败：" + FirstLine(ex.Message), true, full: ex.Message);
             }
         }
 
-        private static bool IsDangerousSql(string sql)
+        private async Task StartupAsync()
         {
-            foreach (var raw in SqlScriptSplitter.Split(sql))
+            if (_session != null || _connecting) return;
+            var profile = _profiles.FirstOrDefault(p =>
+                              string.Equals(p.Id, _uiState.LastProfileId, StringComparison.Ordinal))
+                          ?? OrderedProfiles().FirstOrDefault();
+            if (profile == null)
             {
-                string s = StripLeadingComments(raw);
-                if (DangerousSqlRegex.IsMatch(s)) return true;
-                if (DmlSqlRegex.IsMatch(s) && !WhereRegex.IsMatch(s)) return true;
+                SetStatus("点击“新建连接”添加 MySQL 连接", false);
+                return;
             }
-            return false;
+            if (!await EnsureDriverSilentlyAsync()) return;
+            await ConnectProfileCoreAsync(profile, silent: true);
         }
 
-        private static string StripLeadingComments(string sql)
+        /// <summary>驱动缺失时先用随包/本地缓存的 nupkg 静默安装，避免每次启动都要手动下载。</summary>
+        private async Task<bool> EnsureDriverSilentlyAsync()
         {
-            string s = sql.TrimStart();
-            while (s.Length > 0)
+            if (_driverManager.IsInstalled) return true;
+            SetStatus("正在准备 MySQL 驱动…");
+            bool ok;
+            try
             {
-                if (s.StartsWith("--", StringComparison.Ordinal) || s.StartsWith("#", StringComparison.Ordinal))
-                {
-                    int nl = s.IndexOf('\n');
-                    if (nl < 0) return "";
-                    s = s[(nl + 1)..].TrimStart();
-                    continue;
-                }
-                if (s.StartsWith("/*", StringComparison.Ordinal))
-                {
-                    int end = s.IndexOf("*/", StringComparison.Ordinal);
-                    if (end < 0) return "";
-                    s = s[(end + 2)..].TrimStart();
-                    continue;
-                }
-                break;
+                ok = await _driverManager.TryInstallFromLocalPackagesAsync(null, CancellationToken.None);
             }
-            return s;
+            catch (OperationCanceledException)
+            {
+                ok = false;
+            }
+            catch
+            {
+                ok = false;
+            }
+            UpdateDriverButton();
+            if (!ok)
+                SetStatus("MySQL 驱动未安装，无法自动连接。点击“驱动管理”下载或导入驱动。", true);
+            return ok;
         }
+
+        private void SaveUiState()
+        {
+            _uiState.SidebarVisible = _sidebarVisible;
+            _uiState.RightPanelVisible = _rightVisible;
+            _uiState.RightPanelMode = _rightMode;
+            if (_rightVisible && colRightPanel.ActualWidth > 200) _uiState.RightPanelWidth = colRightPanel.ActualWidth;
+            _stateStore.Save(_uiState, out _);
+        }
+
+        // ==================== 右栏（基础信息 / DDL） ====================
+
+        private void BuildRightPanel()
+        {
+            var root = new DockPanel { LastChildFill = true };
+
+            var header = new Border
+            {
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(10, 6, 8, 6)
+            };
+            header.SetResourceReference(Border.BackgroundProperty, "Tk.Chrome");
+            header.SetResourceReference(Border.BorderBrushProperty, "Tk.Divider");
+            var headerGrid = new Grid();
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _rightTitle.Text = "对象信息";
+            _rightTitle.VerticalAlignment = VerticalAlignment.Center;
+            _rightTitle.TextTrimming = TextTrimming.CharacterEllipsis;
+            _rightTitle.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+            _rightTitle.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
+            _rightTitle.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+            AutomationProperties.SetAutomationId(_rightTitle, "dbRightTitle");
+            Grid.SetColumn(_rightTitle, 0);
+            headerGrid.Children.Add(_rightTitle);
+
+            var modes = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _btnRightInfo.Content = "基础信息";
+            _btnRightDdl.Content = "DDL";
+            foreach (var button in new[] { _btnRightInfo, _btnRightDdl })
+            {
+                button.Height = 22;
+                button.Padding = new Thickness(8, 0, 8, 0);
+                button.Margin = new Thickness(6, 0, 0, 0);
+            }
+            AutomationProperties.SetAutomationId(_btnRightInfo, "dbRightInfo");
+            AutomationProperties.SetAutomationId(_btnRightDdl, "dbRightDdlMode");
+            _btnRightInfo.Click += (_, _) => SetRightMode("info");
+            _btnRightDdl.Click += (_, _) => SetRightMode("ddl");
+            modes.Children.Add(_btnRightInfo);
+            modes.Children.Add(_btnRightDdl);
+            Grid.SetColumn(modes, 1);
+            headerGrid.Children.Add(modes);
+            header.Child = headerGrid;
+            DockPanel.SetDock(header, Dock.Top);
+            root.Children.Add(header);
+
+            var body = new Grid();
+            _rightInfoScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            _rightInfoScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            _rightInfoScroll.Padding = new Thickness(10, 8, 10, 10);
+            _rightInfoScroll.Content = _rightInfoPanel;
+            AutomationProperties.SetAutomationId(_rightInfoScroll, "dbRightInfoPanel");
+            body.Children.Add(_rightInfoScroll);
+
+            var ddlGrid = new Grid();
+            ddlGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            ddlGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            var ddlBar = new Border
+            {
+                Padding = new Thickness(8, 4, 8, 4),
+                BorderThickness = new Thickness(0, 0, 0, 1)
+            };
+            ddlBar.SetResourceReference(Border.BorderBrushProperty, "Tk.Divider");
+            _btnRightCopy.Content = "复制 DDL";
+            _btnRightCopy.Height = 22;
+            _btnRightCopy.Padding = new Thickness(8, 0, 8, 0);
+            _btnRightCopy.HorizontalAlignment = HorizontalAlignment.Right;
+            _btnRightCopy.SetResourceReference(FrameworkElement.StyleProperty, "TkGhostButton");
+            AutomationProperties.SetAutomationId(_btnRightCopy, "dbRightCopy");
+            _btnRightCopy.Click += (_, _) => CopyText(_rightDdlBox.Text);
+            ddlBar.Child = _btnRightCopy;
+            Grid.SetRow(ddlBar, 0);
+            ddlGrid.Children.Add(ddlBar);
+
+            _rightDdlBox.IsReadOnly = true;
+            _rightDdlBox.AcceptsReturn = true;
+            _rightDdlBox.TextWrapping = TextWrapping.NoWrap;
+            _rightDdlBox.BorderThickness = new Thickness(0);
+            _rightDdlBox.Padding = new Thickness(10, 8, 10, 8);
+            _rightDdlBox.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            _rightDdlBox.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+            _rightDdlBox.SetResourceReference(TextBox.BackgroundProperty, "Tk.Surface");
+            _rightDdlBox.SetResourceReference(TextBox.ForegroundProperty, "Tk.Text");
+            _rightDdlBox.SetResourceReference(TextBox.FontFamilyProperty, "Tk.FontMono");
+            _rightDdlBox.SetResourceReference(TextBox.FontSizeProperty, "Tk.FontSizeCaption");
+            AutomationProperties.SetAutomationId(_rightDdlBox, "dbRightDdl");
+            Grid.SetRow(_rightDdlBox, 1);
+            ddlGrid.Children.Add(_rightDdlBox);
+
+            _rightDdlArea.Child = ddlGrid;
+            body.Children.Add(_rightDdlArea);
+
+            _rightMessage.HorizontalAlignment = HorizontalAlignment.Center;
+            _rightMessage.VerticalAlignment = VerticalAlignment.Center;
+            _rightMessage.TextWrapping = TextWrapping.Wrap;
+            _rightMessage.Margin = new Thickness(16);
+            _rightMessage.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            _rightMessage.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            _rightMessage.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+            AutomationProperties.SetAutomationId(_rightMessage, "dbRightMessage");
+            body.Children.Add(_rightMessage);
+
+            root.Children.Add(body);
+            rightPanelHost.Child = root;
+        }
+
+        private void ToggleRightPanel()
+        {
+            _rightVisible = !_rightVisible;
+            ApplyRightPanelVisibility();
+            SaveUiState();
+            if (_rightVisible) RefreshRightPanel();
+        }
+
+        private void ApplyRightPanelVisibility()
+        {
+            if (_rightVisible)
+            {
+                double width = _uiState.RightPanelWidth > 0 ? _uiState.RightPanelWidth : 360;
+                colRightPanel.Width = new GridLength(Math.Clamp(width, 240, 720));
+                colRightPanel.MinWidth = 240;
+                colRightSplitter.Width = new GridLength(4);
+                rightSplitter.Visibility = Visibility.Visible;
+                rightPanelHost.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                colRightPanel.Width = new GridLength(0);
+                colRightPanel.MinWidth = 0;
+                colRightSplitter.Width = new GridLength(0);
+                rightSplitter.Visibility = Visibility.Collapsed;
+                rightPanelHost.Visibility = Visibility.Collapsed;
+            }
+            btnRightPanel.ToolTip = _rightVisible
+                ? "隐藏右侧信息栏（基础信息 / DDL，Ctrl+R）"
+                : "显示右侧信息栏（基础信息 / DDL，Ctrl+R）";
+        }
+
+        private void InvalidateRightPanel()
+        {
+            _rightLoadedKey = "";
+            _rightOverride = null;
+            try { _rightCts?.Cancel(); } catch { }
+        }
+
+        private void SetRightMode(string mode)
+        {
+            if (string.Equals(_rightMode, mode, StringComparison.Ordinal)) return;
+            _rightMode = mode;
+            SaveUiState();
+            RefreshRightPanel();
+        }
+
+        private void ShowRightPanel(string mode)
+        {
+            _rightMode = mode;
+            if (!_rightVisible)
+            {
+                _rightVisible = true;
+                ApplyRightPanelVisibility();
+            }
+            SaveUiState();
+            RefreshRightPanel();
+        }
+
+        private RightTarget? ResolveRightTarget()
+        {
+            if (_rightOverride != null) return _rightOverride;
+            if (CurrentTab() is DbTableDataView view)
+            {
+                return new RightTarget
+                {
+                    Kind = "table",
+                    Database = view.Database,
+                    Table = view.Table,
+                    IsView = view.IsView
+                };
+            }
+            return null;
+        }
+
+        private void RefreshRightPanel()
+        {
+            if (!_rightVisible) return;
+            var target = ResolveRightTarget();
+            if (target == null)
+            {
+                _rightLoadedKey = "";
+                _rightTitle.Text = _activeProfile?.Name ?? "对象信息";
+                _rightTitle.ToolTip = null;
+                ApplyRightModeButtons(ddlAvailable: false);
+                RenderConnectionInfo();
+                _rightDdlBox.Text = "";
+                _rightMessage.Text = "";
+                _rightMessage.Visibility = Visibility.Collapsed;
+                _rightInfoScroll.Visibility = Visibility.Visible;
+                _rightDdlArea.Visibility = Visibility.Collapsed;
+                return;
+            }
+            _rightTitle.Text = target.Title;
+            _rightTitle.ToolTip = target.Title;
+            ApplyRightModeButtons(ddlAvailable: true);
+            if (string.Equals(_rightLoadedKey, target.Key, StringComparison.OrdinalIgnoreCase))
+            {
+                ApplyRightVisibility(hasContent: true);
+                return;
+            }
+            _ = LoadRightPanelAsync(target);
+        }
+
+        private void ApplyRightModeButtons(bool ddlAvailable)
+        {
+            bool ddl = ddlAvailable && _rightMode == "ddl";
+            _btnRightInfo.SetResourceReference(FrameworkElement.StyleProperty, ddl ? "TkGhostButton" : "TkButton");
+            _btnRightDdl.SetResourceReference(FrameworkElement.StyleProperty, ddl ? "TkButton" : "TkGhostButton");
+            _btnRightDdl.IsEnabled = ddlAvailable;
+        }
+
+        private void ApplyRightVisibility(bool hasContent)
+        {
+            _rightMessage.Visibility = hasContent ? Visibility.Collapsed : Visibility.Visible;
+            _rightInfoScroll.Visibility = hasContent && _rightMode != "ddl" ? Visibility.Visible : Visibility.Collapsed;
+            _rightDdlArea.Visibility = hasContent && _rightMode == "ddl" ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void ShowRightMessage(string text)
+        {
+            _rightMessage.Text = text;
+            ApplyRightVisibility(hasContent: false);
+        }
+
+        private async Task LoadRightPanelAsync(RightTarget target)
+        {
+            try { _rightCts?.Cancel(); } catch { }
+            try { _rightCts?.Dispose(); } catch { }
+            _rightCts = new CancellationTokenSource();
+            var ct = _rightCts.Token;
+            var session = _session;
+            if (session == null)
+            {
+                ShowRightMessage("未连接");
+                return;
+            }
+            _rightLoadedKey = "";
+            ShowRightMessage("正在加载…");
+            try
+            {
+                if (target.Kind == "table")
+                {
+                    var tables = await _gate.RunAsync(c => session.GetTablesAsync(target.Database, c), ct);
+                    var columns = await _gate.RunAsync(c => session.GetColumnsAsync(target.Database, target.Table, c), ct);
+                    var indexes = await _gate.RunAsync(c => session.GetIndexesAsync(target.Database, target.Table, c), ct);
+                    string ddl = await _gate.RunAsync(
+                        c => session.GetTableDdlAsync(target.Database, target.Table, target.IsView, c), ct);
+                    if (ct.IsCancellationRequested || !ReferenceEquals(_session, session)) return;
+                    var info = tables.FirstOrDefault(t =>
+                        string.Equals(t.Name, target.Table, StringComparison.OrdinalIgnoreCase));
+                    RenderTableInfo(target, info, columns, indexes, ddl);
+                }
+                else
+                {
+                    var tables = await _gate.RunAsync(c => session.GetTablesAsync(target.Database, c), ct);
+                    string ddl = await _gate.RunAsync(c => session.GetDatabaseDdlAsync(target.Database, c), ct);
+                    if (ct.IsCancellationRequested || !ReferenceEquals(_session, session)) return;
+                    RenderDatabaseInfo(target, tables, ddl);
+                }
+                _rightLoadedKey = target.Key;
+                ApplyRightVisibility(hasContent: true);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                if (!ReferenceEquals(_session, session)) return;
+                ShowRightMessage("加载失败：" + ex.Message);
+            }
+        }
+
+        private void RenderTableInfo(RightTarget target, DbTableInfo? info,
+            List<DbColumnInfo> columns, List<DbIndexInfo> indexes, string ddl)
+        {
+            _rightInfoPanel.Children.Clear();
+            AddInfoRows(new List<(string Label, string Value)>
+            {
+                ("对象", target.Database + "." + target.Table),
+                ("类型", target.IsView ? "视图" : "表"),
+                ("连接", ConnectionText()),
+                ("服务端", _session?.ServerVersion ?? ""),
+                ("引擎", string.IsNullOrEmpty(info?.Engine) ? "—" : info!.Engine),
+                ("估算行数", info == null ? "—" : info.RowsEstimate.ToString("N0")),
+                ("注释", string.IsNullOrEmpty(info?.Comment) ? "—" : info!.Comment),
+                ("字段", columns.Count.ToString()),
+                ("索引", indexes.Count.ToString()),
+                ("主键", JoinNames(columns.Where(c => c.IsPrimaryKey).Select(c => c.Name))),
+                ("自增列", JoinNames(columns.Where(c => c.IsAutoIncrement).Select(c => c.Name)))
+            });
+            if (columns.Count > 0)
+            {
+                _rightInfoPanel.Children.Add(MakeSectionTitle($"字段（{columns.Count}）"));
+                foreach (var column in columns)
+                    _rightInfoPanel.Children.Add(MakeDetailLine(column.Name, column.ColumnType, DescribeColumn(column)));
+            }
+            if (indexes.Count > 0)
+            {
+                _rightInfoPanel.Children.Add(MakeSectionTitle($"索引（{indexes.Count}）"));
+                foreach (var index in indexes)
+                    _rightInfoPanel.Children.Add(MakeDetailLine(index.Name, "(" + index.ColumnsText + ")", DescribeIndex(index)));
+            }
+            _rightDdlBox.Text = ddl;
+        }
+
+        private void RenderDatabaseInfo(RightTarget target, List<DbTableInfo> tables, string ddl)
+        {
+            _rightInfoPanel.Children.Clear();
+            AddInfoRows(new List<(string Label, string Value)>
+            {
+                ("对象", target.Database),
+                ("类型", "数据库"),
+                ("连接", ConnectionText()),
+                ("服务端", _session?.ServerVersion ?? ""),
+                ("表", tables.Count(t => !t.IsView).ToString()),
+                ("视图", tables.Count(t => t.IsView).ToString())
+            });
+            _rightDdlBox.Text = ddl;
+        }
+
+        private string ConnectionText()
+            => _activeProfile == null ? "—" : $"{_activeProfile.Name}（{_activeProfile.Host}:{_activeProfile.Port}）";
+
+        private void RenderConnectionInfo()
+        {
+            _rightInfoPanel.Children.Clear();
+            if (_session == null)
+            {
+                AddInfoRows(new List<(string Label, string Value)> { ("状态", "未连接") });
+                _rightInfoPanel.Children.Add(MakeHint("连接后这里显示表/视图的基础信息与 DDL"));
+                return;
+            }
+            AddInfoRows(new List<(string Label, string Value)>
+            {
+                ("连接", ConnectionText()),
+                ("当前库", string.IsNullOrEmpty(_currentDb) ? "—" : _currentDb!),
+                ("服务端", _session.ServerVersion),
+                ("数据库", _databases.Count.ToString()),
+                ("驱动", $"MySqlConnector {_driverManager.Definition.Version}")
+            });
+            _rightInfoPanel.Children.Add(MakeHint("打开表或视图页签后，这里显示该对象的基础信息与 DDL"));
+        }
+
+        private TextBlock MakeHint(string text)
+        {
+            var block = new TextBlock
+            {
+                Text = text,
+                Margin = new Thickness(0, 12, 0, 0),
+                TextWrapping = TextWrapping.Wrap
+            };
+            block.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            block.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            block.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            return block;
+        }
+
+        private static string JoinNames(IEnumerable<string> names)
+        {
+            var list = names.ToList();
+            return list.Count == 0 ? "—" : string.Join(", ", list);
+        }
+
+        private static string DescribeColumn(DbColumnInfo column)
+        {
+            var parts = new List<string>();
+            if (column.IsPrimaryKey) parts.Add("主键");
+            if (!column.AllowNull) parts.Add("NOT NULL");
+            if (column.IsAutoIncrement) parts.Add("自增");
+            if (column.HasDefault) parts.Add("默认 " + column.DefaultValue);
+            if (!string.IsNullOrEmpty(column.Comment)) parts.Add(column.Comment);
+            return string.Join(" · ", parts);
+        }
+
+        private static string DescribeIndex(DbIndexInfo index)
+        {
+            var parts = new List<string>();
+            if (index.Primary) parts.Add("主键索引");
+            else if (index.Unique) parts.Add("唯一");
+            if (!string.IsNullOrEmpty(index.IndexType)) parts.Add(index.IndexType);
+            return string.Join(" · ", parts);
+        }
+
+        private void AddInfoRows(List<(string Label, string Value)> rows)
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            int index = 0;
+            foreach (var (label, value) in rows)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var labelBlock = new TextBlock
+                {
+                    Text = label,
+                    Margin = new Thickness(0, 3, 8, 3),
+                    VerticalAlignment = VerticalAlignment.Top
+                };
+                labelBlock.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+                labelBlock.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+                labelBlock.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+                Grid.SetRow(labelBlock, index);
+                Grid.SetColumn(labelBlock, 0);
+                grid.Children.Add(labelBlock);
+
+                var valueBlock = new TextBlock
+                {
+                    Text = value,
+                    Margin = new Thickness(0, 3, 0, 3),
+                    TextWrapping = TextWrapping.Wrap
+                };
+                valueBlock.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+                valueBlock.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+                valueBlock.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+                Grid.SetRow(valueBlock, index);
+                Grid.SetColumn(valueBlock, 1);
+                grid.Children.Add(valueBlock);
+                index++;
+            }
+            _rightInfoPanel.Children.Add(grid);
+        }
+
+        private TextBlock MakeSectionTitle(string text)
+        {
+            var block = new TextBlock { Text = text, Margin = new Thickness(0, 12, 0, 4) };
+            block.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+            block.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
+            block.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+            return block;
+        }
+
+        private static UIElement MakeDetailLine(string name, string type, string flags)
+        {
+            var stack = new StackPanel { Margin = new Thickness(0, 2, 0, 3) };
+            var head = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            var nameRun = new System.Windows.Documents.Run(name);
+            nameRun.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Tk.Text");
+            nameRun.SetResourceReference(System.Windows.Documents.TextElement.FontFamilyProperty, "Tk.Font");
+            nameRun.SetResourceReference(System.Windows.Documents.TextElement.FontSizeProperty, "Tk.FontSize");
+            var typeRun = new System.Windows.Documents.Run("  " + type);
+            typeRun.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Tk.Muted");
+            typeRun.SetResourceReference(System.Windows.Documents.TextElement.FontFamilyProperty, "Tk.FontMono");
+            typeRun.SetResourceReference(System.Windows.Documents.TextElement.FontSizeProperty, "Tk.FontSizeCaption");
+            head.Inlines.Add(nameRun);
+            head.Inlines.Add(typeRun);
+            stack.Children.Add(head);
+            if (!string.IsNullOrEmpty(flags))
+            {
+                var flagBlock = new TextBlock { Text = flags, TextWrapping = TextWrapping.Wrap };
+                flagBlock.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+                flagBlock.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+                flagBlock.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+                stack.Children.Add(flagBlock);
+            }
+            return stack;
+        }
+
+        // ==================== 状态栏 ====================
+
+        private void OnTabStatusChanged() => RefreshStatusBar();
 
         private void SetStatus(string text, bool error = false, bool success = false, string? full = null)
         {
@@ -1194,7 +1944,98 @@ namespace wxd.files.wpf
             lblStatus.ToolTip = full ?? (text ?? "");
             lblStatus.SetResourceReference(TextBlock.ForegroundProperty,
                 error ? "Tk.DangerFg" : (success ? "Tk.SuccessFg" : "Tk.Muted"));
+            lblStatus.Visibility = Visibility.Visible;
+            pnlTabInfo.Visibility = Visibility.Collapsed;
         }
+
+        private void RefreshStatusBar()
+        {
+            var tab = CurrentTab();
+            if (tab == null)
+            {
+                pnlTabInfo.Visibility = Visibility.Collapsed;
+                lblStatus.Visibility = Visibility.Visible;
+                return;
+            }
+            DbStatusInfo info;
+            try { info = tab.GetStatus(); }
+            catch { return; }
+
+            bool hasInfo = !string.IsNullOrEmpty(info.RowsText) || !string.IsNullOrEmpty(info.ElapsedText) ||
+                           !string.IsNullOrEmpty(info.SqlText) || info.HasPaging;
+            if (!hasInfo)
+            {
+                pnlTabInfo.Visibility = Visibility.Collapsed;
+                lblStatus.Visibility = Visibility.Visible;
+                return;
+            }
+
+            lblStatus.Visibility = Visibility.Collapsed;
+            pnlTabInfo.Visibility = Visibility.Visible;
+            lblRows.Text = info.RowsText;
+            lblElapsed.Text = info.ElapsedText;
+            lblElapsed.Visibility = string.IsNullOrEmpty(info.ElapsedText) ? Visibility.Collapsed : Visibility.Visible;
+            lblSql.Text = info.SqlText.Replace('\r', ' ').Replace('\n', ' ');
+            lblSql.ToolTip = info.SqlText;
+            lblSql.Visibility = string.IsNullOrEmpty(info.SqlText) ? Visibility.Collapsed : Visibility.Visible;
+
+            cboPageSize.Visibility = info.HasPaging ? Visibility.Visible : Visibility.Collapsed;
+            pnlPager.Visibility = info.HasPaging ? Visibility.Visible : Visibility.Collapsed;
+            if (info.HasPaging)
+            {
+                _suppressPageSize = true;
+                try
+                {
+                    int index = Array.FindIndex(PageSizeLabels, l => l.StartsWith(info.PageSize.ToString(), StringComparison.Ordinal));
+                    if (index >= 0 && cboPageSize.SelectedIndex != index) cboPageSize.SelectedIndex = index;
+                }
+                finally
+                {
+                    _suppressPageSize = false;
+                }
+                lblPage.Text = info.Page.ToString();
+                btnFirstPage.IsEnabled = info.Page > 1;
+                btnPrevPage.IsEnabled = info.Page > 1;
+                btnNextPage.IsEnabled = info.Page < info.PageCount;
+                btnLastPage.IsEnabled = info.Page < info.PageCount;
+            }
+            btnExport.IsEnabled = info.CanExport;
+        }
+
+        private void OnPageSizeChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressPageSize) return;
+            var tab = CurrentTab();
+            if (tab == null || cboPageSize.SelectedItem is not string label) return;
+            int space = label.IndexOf(' ');
+            if (space <= 0 || !int.TryParse(label[..space], out int size)) return;
+            tab.SetPageSize(size);
+        }
+
+        private void OnFirstPageClick(object sender, RoutedEventArgs e) => CurrentTab()?.GoToPage(1);
+
+        private void OnPrevPageClick(object sender, RoutedEventArgs e)
+        {
+            var tab = CurrentTab();
+            if (tab == null) return;
+            tab.GoToPage(Math.Max(1, tab.GetStatus().Page - 1));
+        }
+
+        private void OnNextPageClick(object sender, RoutedEventArgs e)
+        {
+            var tab = CurrentTab();
+            if (tab == null) return;
+            tab.GoToPage(tab.GetStatus().Page + 1);
+        }
+
+        private void OnLastPageClick(object sender, RoutedEventArgs e)
+        {
+            var tab = CurrentTab();
+            if (tab == null) return;
+            tab.GoToPage(Math.Max(1, tab.GetStatus().PageCount));
+        }
+
+        private void OnExportClick(object sender, RoutedEventArgs e) => CurrentTab()?.ShowExportMenu(btnExport);
 
         private static string FirstLine(string? text)
         {

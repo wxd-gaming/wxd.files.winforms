@@ -9,7 +9,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>wxd.files.wpf</RootNamespace>
     <AssemblyName>wxd.files.winforms</AssemblyName>
-    <ApplicationIcon>..\wxd.files.winforms\app.ico</ApplicationIcon>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <AssemblyTitle>wxd-gaming</AssemblyTitle>
     <Company>wxd-gaming</Company>
     <Authors>wxd-gaming</Authors>
@@ -34,18 +34,21 @@
     <PackageReference Include="YamlDotNet" Version="18.1.0" />
   </ItemGroup>
 
-  <!-- 逻辑层（CSV/XLSX 解析、缓存、设置、版本比对、编码/哈希/HTTP 等纯算法）直接链接
-       WinForms 工程的源文件，两边共用同一份真相，改一处两个程序都受益。
-       Exclude 掉的是含 WinForms 类型（Control/Form/Font/Color）的界面层，这些在 WPF 侧重写。
-       注意：WPF-only 工程拿不到 System.Drawing.Common，所以复用文件里也不许出现 System.Drawing 类型。 -->
-  <ItemGroup>
-    <Compile Include="../wxd.files.winforms/*.cs" Exclude="../wxd.files.winforms/AlertForm.cs;../wxd.files.winforms/AppBackground.cs;../wxd.files.winforms/BatchRenameForm.cs;../wxd.files.winforms/CellEditDialog.cs;../wxd.files.winforms/ChangelogForm.cs;../wxd.files.winforms/ColumnLinkSetupDialog.cs;../wxd.files.winforms/ColumnManagerDialog.cs;../wxd.files.winforms/ConflictDialog.cs;../wxd.files.winforms/ConflictResolveControl.cs;../wxd.files.winforms/CronBuilderControl.cs;../wxd.files.winforms/CronToolPanel.cs;../wxd.files.winforms/CsvReaderForm.cs;../wxd.files.winforms/CsvReaderStandaloneForm.cs;../wxd.files.winforms/CustomCommandManagerForm.cs;../wxd.files.winforms/DataGridLinkToolTip.cs;../wxd.files.winforms/DuplicateDetailForm.cs;../wxd.files.winforms/EncodingToolPanel.cs;../wxd.files.winforms/FileBrowserPanel.cs;../wxd.files.winforms/FileSearchForm.cs;../wxd.files.winforms/Form1.Designer.cs;../wxd.files.winforms/Form1.cs;../wxd.files.winforms/HelpForm.cs;../wxd.files.winforms/HttpToolPanel.cs;../wxd.files.winforms/JsonToolPanel.cs;../wxd.files.winforms/LargeFileReaderControl.cs;../wxd.files.winforms/LargeFileViewer.cs;../wxd.files.winforms/LineListView.cs;../wxd.files.winforms/LineNumberJumpDialog.cs;../wxd.files.winforms/LinkTableSelectorDialog.cs;../wxd.files.winforms/LinkTemplateDialog.cs;../wxd.files.winforms/NewItemDialog.cs;../wxd.files.winforms/NoteForm.cs;../wxd.files.winforms/NoteListItemControl.cs;../wxd.files.winforms/Program.cs;../wxd.files.winforms/SafeSplitContainer.cs;../wxd.files.winforms/SettingsForm.cs;../wxd.files.winforms/SimpleShellContextMenu.cs;../wxd.files.winforms/TabbedFileBrowserPanel.cs;../wxd.files.winforms/TableBrowserControl.cs;../wxd.files.winforms/TargetColumnSelectDialog.cs;../wxd.files.winforms/TextCompareForm.cs;../wxd.files.winforms/Theme.cs;../wxd.files.winforms/ThemeControls.cs;../wxd.files.winforms/ThemeRefresh.cs;../wxd.files.winforms/TimeToolPanel.cs;../wxd.files.winforms/ToastForm.cs;../wxd.files.winforms/ToolPanelBase.cs;../wxd.files.winforms/ToolboxForm.cs;../wxd.files.winforms/TransferCenterForm.cs;../wxd.files.winforms/UpdateForm.cs;../wxd.files.winforms/UpdateHelper.cs;../wxd.files.winforms/UpdateNotifyForm.cs;../wxd.files.winforms/VersionCompareForm.cs;../wxd.files.winforms/WallpaperForm.cs;../wxd.files.winforms/WindowIcons.cs;../wxd.files.winforms/WindowsShellContextMenu.cs;../wxd.files.winforms/YamlToolPanel.cs" LinkBase="reused" />
-    <Compile Include="../wxd.files.winforms/Db/**/*.cs" LinkBase="reused/Db" />
-  </ItemGroup>
+  <!-- 逻辑层（CSV/XLSX 解析、缓存、设置、版本比对、编码/哈希/HTTP 等纯算法）与 Db 层都是 WPF 自带副本：
+       Reused/ 对应原 WinForms 逻辑层，Db/ 对应数据库层；两边不再相互引用，WPF 不链接 WinForms 目录的任何文件。
+       注意：WPF-only 工程拿不到 System.Drawing.Common，所以这些副本里也不许出现 System.Drawing 类型。 -->
 
   <ItemGroup>
-    <EmbeddedResource Include="..\wxd.files.winforms\icons\*.ico" />
-    <EmbeddedResource Include="..\wxd.files.winforms\app.ico" />
+    <EmbeddedResource Include="icons\*.ico" />
+    <EmbeddedResource Include="app.ico" />
+  </ItemGroup>
+
+  <!-- MySQL 驱动的离线 nupkg 随包发布：驱动缺失时启动即静默安装，不必每次联网下载 -->
+  <ItemGroup>
+    <None Update="db-driver-packages\*.nupkg"
+          Link=".wxd-work\db-driver-packages\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
