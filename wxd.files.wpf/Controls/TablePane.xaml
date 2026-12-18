@@ -35,7 +35,9 @@
             <Setter Property="VirtualizingStackPanel.VirtualizationMode" Value="Recycling" />
             <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
             <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
-            <Setter Property="VirtualizingPanel.ScrollUnit" Value="Item" />
+            <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel" />
+            <Setter Property="VirtualizingStackPanel.CacheLength" Value="2" />
+            <Setter Property="VirtualizingStackPanel.CacheLengthUnit" Value="Item" />
             <Setter Property="ScrollViewer.CanContentScroll" Value="True" />
             <Setter Property="ItemContainerStyle">
                 <Setter.Value>
