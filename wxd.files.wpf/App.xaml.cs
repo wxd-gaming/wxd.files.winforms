@@ -17,6 +17,8 @@ namespace wxd.files.wpf
 
         protected override async void OnStartup(StartupEventArgs e)
         {
+            EnsureWritableTemp();
+
             // 所有 Window（含之后新建的对话框）在 Loaded 后统一下发深色标题栏，避免漏调 Theme.ApplyCaption
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                 new RoutedEventHandler((s, _) =>
@@ -104,6 +106,50 @@ namespace wxd.files.wpf
                 catch { /* 静默 */ }
             };
             updateTimer.Start();
+        }
+
+        /// <summary>
+        /// 从低完整性的宿主（如被标记为 Low 的目录里的进程）启动时，本进程会被降到低完整性，
+        /// 而 %TEMP% 是中完整性、没有 Low 写权限，普通写入全部抛 UnauthorizedAccessException。
+        /// WPF 的列头调整光标必须先把 .cur 写进临时文件再加载（Cursor.LoadFromStream →
+        /// FileHelper.CreateAndOpenTemporaryFile），于是首列 GridViewColumnHeader 在首次 Measure 里
+        /// 直接抛异常，表现为启动时弹一次异常框、列头拖拽不可用。
+        /// 这里在窗口创建前把进程级 TMP/TEMP 顶到一个探测过真能写的同级目录，探测不到就保持系统默认。
+        /// 只影响本进程，不改系统环境变量，也不动任何文件权限。
+        /// </summary>
+        private static void EnsureWritableTemp()
+        {
+            var systemTemp = Path.GetTempPath();
+            if (IsWritableDir(systemTemp)) return; // 正常情况一律不动
+
+            var baseDir = AppContext.BaseDirectory;
+            foreach (var dir in new[]
+            {
+                Path.Combine(baseDir, ".wxd-work", "tmp"),
+                Path.Combine(baseDir, "wxd-tmp")
+            })
+            {
+                if (!IsWritableDir(dir)) continue;
+                Environment.SetEnvironmentVariable("TMP", dir);
+                Environment.SetEnvironmentVariable("TEMP", dir);
+                return;
+            }
+        }
+
+        private static bool IsWritableDir(string dir)
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+                var probe = Path.Combine(dir, "wxd-probe-" + Guid.NewGuid().ToString("N") + ".tmp");
+                File.WriteAllBytes(probe, Array.Empty<byte>());
+                File.Delete(probe);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         /// <summary>UI 线程异常：记录并提示后继续运行，不直接杀进程（和 WinForms 版语义一致）。</summary>
