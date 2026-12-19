@@ -141,6 +141,9 @@ namespace wxd.files.winforms.RegressionTests
             // 列关联判定与提示（染色口径 + Tips 内容）
             RunColumnLinkTests();
 
+            // 数据库工具共享逻辑（SQL 拆分 / DPAPI / 连接档案 / 驱动目录）
+            RunDbToolTests();
+
             Console.WriteLine();
             Console.WriteLine($"通过 {_passed}  失败 {_failed}  跳过 {_skipped}");
             return _failed == 0 ? 0 : 1;

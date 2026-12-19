@@ -44,6 +44,8 @@
                                     Margin="0,0,6,0" Click="OnCompareText" />
                             <Button x:Name="btnToolbox" Content="工具箱" Style="{StaticResource TkRaisedButton}"
                                     Margin="0,0,6,0" Click="OnOpenToolbox" />
+                            <Button x:Name="btnDatabase" Content="数据库" Style="{StaticResource TkRaisedButton}"
+                                    Margin="0,0,6,0" Click="OnOpenDatabase" />
                             <Button x:Name="btnNotes" Content="笔记" Style="{StaticResource TkRaisedButton}"
                                     Click="OnOpenNotes" />
                         </StackPanel>

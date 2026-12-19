@@ -1,0 +1,222 @@
+<Window x:Class="wxd.files.wpf.DbWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:wxd.files.wpf"
+        Style="{StaticResource TkWindow}"
+        Title="数据库 - MySQL"
+        Width="1320" Height="820" MinWidth="1000" MinHeight="620"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <Style x:Key="DbTreeTextStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+            <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.SelectionText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="DbPaneHeaderTextStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Text}" />
+            <Setter Property="FontFamily" Value="{DynamicResource Tk.FontHead}" />
+            <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="DbStatusTextStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Tk.Muted}" />
+            <Setter Property="FontFamily" Value="{DynamicResource Tk.Font}" />
+            <Setter Property="FontSize" Value="{DynamicResource Tk.FontSize}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style x:Key="DbTabCloseStyle" TargetType="Button" BasedOn="{StaticResource TkTabCloseButton}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=TabItem}}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Tk.AccentText}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="DbPagerButtonStyle" TargetType="Button" BasedOn="{StaticResource TkGhostButton}">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="2,0,0,0" />
+        </Style>
+    </Window.Resources>
+
+    <DockPanel LastChildFill="True">
+        <!-- 顶部工具条：新建连接 / 新建查询 / 驱动管理，右侧侧栏开关 -->
+        <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
+                BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,0,0,1">
+            <Grid Margin="8,7,8,7">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="btnNew" Content="新建连接" Style="{StaticResource TkButton}"
+                            Click="OnNewConnectionClick"
+                            AutomationProperties.AutomationId="dbNewConnection" />
+                    <Button x:Name="btnNewQuery" Content="新建查询" Style="{StaticResource TkGhostButton}"
+                            Margin="6,0,0,0" Click="OnNewQueryClick"
+                            AutomationProperties.AutomationId="dbNewQuery" />
+                    <Button x:Name="btnDriver" Content="驱动管理" Style="{StaticResource TkGhostButton}"
+                            Margin="6,0,0,0" Click="OnDriverClick"
+                            AutomationProperties.AutomationId="dbDriverManager" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="btnSidebar" Content="侧栏" Style="{StaticResource TkGhostButton}"
+                            Click="OnToggleSidebarClick" ToolTip="显示/隐藏左侧连接栏（Ctrl+B）"
+                            AutomationProperties.AutomationId="dbSidebar" />
+                    <Button x:Name="btnRightPanel" Content="右栏" Style="{StaticResource TkGhostButton}"
+                            Margin="6,0,0,0" Click="OnToggleRightPanelClick"
+                            ToolTip="显示/隐藏右侧信息栏（基础信息 / DDL，Ctrl+R）"
+                            AutomationProperties.AutomationId="dbRightPanel" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 底部状态栏：活动页签上下文（行数 / 耗时 / SQL / 每页 / 翻页 / 导出） -->
+        <Border DockPanel.Dock="Bottom" Background="{DynamicResource Tk.Chrome}"
+                BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,1,0,0">
+            <Grid Margin="10,4,10,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid Grid.Column="0">
+                    <TextBlock x:Name="lblStatus" Style="{StaticResource DbStatusTextStyle}"
+                               AutomationProperties.AutomationId="dbStatus" />
+                    <StackPanel x:Name="pnlTabInfo" Orientation="Horizontal" VerticalAlignment="Center"
+                                Visibility="Collapsed">
+                        <TextBlock x:Name="lblRows" Style="{StaticResource DbStatusTextStyle}"
+                                   AutomationProperties.AutomationId="dbRows" />
+                        <TextBlock x:Name="lblElapsed" Style="{StaticResource DbStatusTextStyle}" Margin="12,0,0,0"
+                                   AutomationProperties.AutomationId="dbElapsed" />
+                        <TextBlock x:Name="lblSql" Style="{StaticResource DbStatusTextStyle}" Margin="12,0,0,0"
+                                   MaxWidth="380" AutomationProperties.AutomationId="dbSqlText" />
+                        <ComboBox x:Name="cboPageSize" Style="{DynamicResource TkCombo}" Width="112" Height="24"
+                                  Margin="12,0,0,0" VerticalAlignment="Center"
+                                  SelectionChanged="OnPageSizeChanged"
+                                  AutomationProperties.AutomationId="dbPageSize" />
+                        <StackPanel x:Name="pnlPager" Orientation="Horizontal" VerticalAlignment="Center"
+                                    Margin="8,0,0,0">
+                            <Button x:Name="btnFirstPage" Content="«" Style="{StaticResource DbPagerButtonStyle}"
+                                    Click="OnFirstPageClick" ToolTip="首页"
+                                    AutomationProperties.AutomationId="dbPageFirst" />
+                            <Button x:Name="btnPrevPage" Content="‹" Style="{StaticResource DbPagerButtonStyle}"
+                                    Click="OnPrevPageClick" ToolTip="上一页"
+                                    AutomationProperties.AutomationId="dbPagePrev" />
+                            <TextBlock x:Name="lblPage" Style="{StaticResource DbStatusTextStyle}" Margin="6,0,6,0"
+                                       MinWidth="18" TextAlignment="Center"
+                                       AutomationProperties.AutomationId="dbPage" />
+                            <Button x:Name="btnNextPage" Content="›" Style="{StaticResource DbPagerButtonStyle}"
+                                    Click="OnNextPageClick" ToolTip="下一页"
+                                    AutomationProperties.AutomationId="dbPageNext" />
+                            <Button x:Name="btnLastPage" Content="»" Style="{StaticResource DbPagerButtonStyle}"
+                                    Click="OnLastPageClick" ToolTip="末页"
+                                    AutomationProperties.AutomationId="dbPageLast" />
+                        </StackPanel>
+                        <Button x:Name="btnExport" Content="导出" Style="{StaticResource TkGhostButton}"
+                                Margin="12,0,0,0" Height="22" Padding="8,0,8,0" Click="OnExportClick"
+                                AutomationProperties.AutomationId="dbExport" />
+                    </StackPanel>
+                </Grid>
+                <TextBlock x:Name="lblConnInfo" Grid.Column="1" Margin="12,0,0,0"
+                           FontFamily="{DynamicResource Tk.Font}"
+                           FontSize="{DynamicResource Tk.FontSizeCaption}"
+                           Foreground="{DynamicResource Tk.Muted}"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.AutomationId="dbConnInfo" />
+            </Grid>
+        </Border>
+
+        <!-- 两栏：连接树 / 多页签工作区 -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="colSidebar" Width="260" MinWidth="180" />
+                <ColumnDefinition x:Name="colSplitter" Width="4" />
+                <ColumnDefinition Width="*" MinWidth="420" />
+                <ColumnDefinition x:Name="colRightSplitter" Width="4" />
+                <ColumnDefinition x:Name="colRightPanel" Width="360" MinWidth="240" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左：单根连接树 -->
+            <DockPanel Grid.Column="0" Background="{DynamicResource Tk.Surface}">
+                <Border DockPanel.Dock="Top" Background="{DynamicResource Tk.Chrome}"
+                        BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="0,0,0,1" Padding="10,5">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="连接" Style="{StaticResource DbPaneHeaderTextStyle}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                            <Button x:Name="btnRefreshTree" Content="刷新" Style="{StaticResource TkGhostButton}"
+                                    Height="22" Padding="8,0,8,0" Click="OnRefreshClick" ToolTip="刷新连接树（F5 刷新当前页签）"
+                                    AutomationProperties.AutomationId="dbRefresh" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <Border DockPanel.Dock="Top" Padding="8,6,8,6">
+                    <StackPanel x:Name="pnlSearchHost" />
+                </Border>
+                <Grid>
+                    <TreeView x:Name="treeObjects" Style="{StaticResource TkTree}"
+                              Background="{DynamicResource Tk.Surface}"
+                              Foreground="{DynamicResource Tk.Text}"
+                              BorderThickness="0"
+                              FontFamily="{DynamicResource Tk.Font}"
+                              FontSize="{DynamicResource Tk.FontSize}"
+                              ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                              ScrollViewer.VerticalScrollBarVisibility="Auto"
+                              ContextMenuOpening="OnTreeContextMenuOpening"
+                              PreviewMouseLeftButtonDown="OnTreePreviewMouseLeftButtonDown"
+                              AutomationProperties.AutomationId="dbObjectTree" />
+                    <TextBlock x:Name="txtTreeEmpty" Text="暂无连接" Visibility="Collapsed"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                               FontFamily="{DynamicResource Tk.Font}"
+                               FontSize="{DynamicResource Tk.FontSize}"
+                               Foreground="{DynamicResource Tk.Muted}"
+                               AutomationProperties.AutomationId="dbTreeEmpty" />
+                </Grid>
+            </DockPanel>
+
+            <GridSplitter x:Name="gridSplitter" Grid.Column="1" Width="4"
+                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          Background="{DynamicResource Tk.Window}" ResizeBehavior="PreviousAndNext"
+                          ResizeDirection="Columns" Cursor="SizeWE" />
+
+            <!-- 右：多页签工作区（右上角叠加页签列表与新建按钮） -->
+            <Grid Grid.Column="2">
+                <TabControl x:Name="tabsMain" Style="{StaticResource TkToolTabs}"
+                            Background="{DynamicResource Tk.Window}"
+                            SelectionChanged="OnTabSelectionChanged"
+                            AutomationProperties.AutomationId="dbMainTabs" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top"
+                            Margin="0,3,6,0" Panel.ZIndex="2">
+                    <Button x:Name="btnTabList" Content="▾" Style="{StaticResource TkGhostButton}"
+                            Width="26" Height="24" Padding="0" Click="OnTabListClick" ToolTip="页签列表"
+                            AutomationProperties.AutomationId="dbTabList" />
+                    <Button x:Name="btnTabNew" Content="+" Style="{StaticResource TkGhostButton}"
+                            Width="26" Height="24" Padding="0" Margin="4,0,0,0" Click="OnNewQueryClick"
+                            ToolTip="新建查询（Ctrl+T）"
+                            AutomationProperties.AutomationId="dbTabNew" />
+                </StackPanel>
+            </Grid>
+
+            <GridSplitter x:Name="rightSplitter" Grid.Column="3" Width="4"
+                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          Background="{DynamicResource Tk.Window}" ResizeBehavior="PreviousAndNext"
+                          ResizeDirection="Columns" Cursor="SizeWE" />
+
+            <!-- 右：对象信息栏（默认基础信息，可切 DDL） -->
+            <Border x:Name="rightPanelHost" Grid.Column="4" Background="{DynamicResource Tk.Surface}"
+                    BorderBrush="{DynamicResource Tk.Divider}" BorderThickness="1,0,0,0"
+                    AutomationProperties.AutomationId="dbRightPanelHost" />
+        </Grid>
+    </DockPanel>
+</Window>
