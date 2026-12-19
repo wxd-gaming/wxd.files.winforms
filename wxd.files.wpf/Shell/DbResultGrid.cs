@@ -7,14 +7,43 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using wxd.files.winforms;
 
 namespace wxd.files.wpf
 {
+    /// <summary>单元格文本转值的结论：Ok=false 时 Error 为提示文本。</summary>
+    internal sealed class GridEditValue
+    {
+        private GridEditValue(bool ok, object? value, string error)
+        {
+            Ok = ok;
+            Value = value;
+            Error = error;
+        }
+
+        public bool Ok { get; }
+        public object? Value { get; }
+        public string Error { get; }
+
+        public static GridEditValue Good(object? value) => new(true, value, "");
+        public static GridEditValue Bad(string error) => new(false, null, error);
+    }
+
+    /// <summary>一个格的修改记录（行号是结果集下标，不受排序/过滤影响）。</summary>
+    internal sealed class GridCellChange
+    {
+        public int Row { get; init; }
+        public int Column { get; init; }
+        public object? Original { get; init; }
+        public object? Current { get; init; }
+    }
+
     /// <summary>
     /// 数据库结果网格：表头与数据行分离，横向滚动同步；整行纯色平铺选中（无斑马纹/渐变），
     /// NULL 以斜体 Muted 显示，长文本截断并用 ToolTip 展示全文；首列固定为 # 行号列，
     /// 列头显示列名与类型；支持本地搜索过滤、排序（本地或交给宿主走服务端）与复制。
+    /// Editable=true 时额外提供行内编辑：双击/F2 改值、新增/克隆/标记删除/还原，并记录修改供宿主生成 DML。
     /// </summary>
     public sealed class DbResultGrid : UserControl
     {
@@ -31,17 +60,30 @@ namespace wxd.files.wpf
         private readonly TextBlock _messageText;
         private readonly List<Border> _rowBorders = new();
         private readonly List<List<TextBlock>> _rowCells = new();
+        private readonly List<List<Border>> _rowCellBorders = new();
         private readonly List<TextBlock> _headerNames = new();
         private readonly List<int> _view = new();
+        private readonly Dictionary<int, Dictionary<int, object?>> _originalValues = new();
+        private readonly HashSet<int> _newRows = new();
+        private readonly HashSet<int> _deletedRows = new();
         private DbQueryResult? _result;
         private List<DbGridColumn> _columns = new();
         private double[] _columnWidths = Array.Empty<double>();
         private int _selectedRow = -1;
         private int _contextColumn = -1;
+        private int _contextRowIndex = -1;
         private int _sortColumn = -1;
         private bool _sortAscending = true;
         private string _filter = "";
         private bool _themeHooked;
+        private TextBox? _editBox;
+        private Border? _editCell;
+        private UIElement? _editHost;
+        private int _editRow = -1;
+        private int _editCol = -1;
+        private int _editView = -1;
+        private int _focusRow = -1;
+        private int _focusCol = -1;
 
         public DbResultGrid()
         {
@@ -124,6 +166,11 @@ namespace wxd.files.wpf
 
             ContextMenu = BuildContextMenu();
             ContextMenuOpening += OnContextMenuOpening;
+            PreviewMouseRightButtonDown += (_, _) =>
+            {
+                _contextColumn = -1;
+                _contextRowIndex = -1;
+            };
             PreviewKeyDown += OnPreviewKeyDown;
             Loaded += (_, _) => HookTheme();
             Unloaded += (_, _) => UnhookTheme();
@@ -156,6 +203,15 @@ namespace wxd.files.wpf
         /// <summary>右键菜单请求按列排序（仅在 ClientSort=false 时抛给宿主）。</summary>
         internal event Action<int, bool>? SortRequested;
 
+        /// <summary>行被双击；参数是结果集行号（与 Result.Rows 下标一致，不受排序与过滤影响）。</summary>
+        internal event Action<int>? RowDoubleClicked;
+
+        /// <summary>行提示文本；参数是结果集行号，返回 null 表示这一行不显示提示。</summary>
+        internal Func<int, string?>? RowToolTip { get; set; }
+
+        /// <summary>右键某一行时追加的菜单项；参数是结果集行号，返回 null 表示不加。</summary>
+        internal Func<int, IEnumerable<MenuItem>>? RowMenuItems { get; set; }
+
         /// <summary>本地搜索：按格式化后的单元格文本做不区分大小写的子串匹配。</summary>
         internal string Filter
         {
@@ -170,12 +226,479 @@ namespace wxd.files.wpf
             }
         }
 
+        // ==================== 编辑模式 ====================
+
+        /// <summary>true：允许行内改值与新增/克隆/标记删除；false 时网格保持只读。</summary>
+        internal bool Editable { get; set; }
+
+        /// <summary>判断某个格是否可编辑（参数：结果集行号、列号）；null 表示所有格都可编辑。</summary>
+        internal Func<int, int, bool>? CellEditable { get; set; }
+
+        /// <summary>把编辑框文本转成要写进结果集的值（参数：列号、文本）；null 表示空文本=NULL、其余按字符串。</summary>
+        internal Func<int, string, GridEditValue>? CellParse { get; set; }
+
+        /// <summary>修改集合发生变化（含新增/删除标记）。</summary>
+        internal event Action? EditStateChanged;
+
+        /// <summary>文本转换失败时的提示，交给宿主显示。</summary>
+        internal event Action<string>? EditError;
+
+        /// <summary>解析后的列元数据（含类型与主键标记），供宿主生成 SQL。</summary>
+        internal IReadOnlyList<DbGridColumn> ColumnMetas => _columns;
+
+        internal bool HasChanges => _originalValues.Count > 0 || _newRows.Count > 0 || _deletedRows.Count > 0;
+
+        /// <summary>待提交的修改条数（按行计，与最终语句数一致）。</summary>
+        internal int ChangeCount
+        {
+            get
+            {
+                int n = _newRows.Count + _deletedRows.Count;
+                foreach (var kv in _originalValues)
+                {
+                    if (_newRows.Contains(kv.Key) || _deletedRows.Contains(kv.Key)) continue;
+                    if (kv.Value.Count > 0) n++;
+                }
+                return n;
+            }
+        }
+
+        internal IReadOnlyCollection<int> InsertedRows => _newRows;
+        internal IReadOnlyCollection<int> DeletedRows => _deletedRows;
+
+        /// <summary>被改过格的行号（不含新增/删除行）。</summary>
+        internal IEnumerable<int> ModifiedRows()
+        {
+            foreach (var kv in _originalValues)
+            {
+                if (kv.Value.Count == 0) continue;
+                if (_newRows.Contains(kv.Key) || _deletedRows.Contains(kv.Key)) continue;
+                yield return kv.Key;
+            }
+        }
+
+        /// <summary>某一行的逐格修改记录（按列号升序）。</summary>
+        internal List<GridCellChange> CellChanges(int row)
+        {
+            var list = new List<GridCellChange>();
+            if (!_originalValues.TryGetValue(row, out var map) || _result == null) return list;
+            object?[] values = row >= 0 && row < _result.Rows.Count ? _result.Rows[row] : Array.Empty<object?>();
+            foreach (int col in map.Keys.OrderBy(c => c))
+                list.Add(new GridCellChange { Row = row, Column = col, Original = map[col], Current = ValueAt(values, col) });
+            return list;
+        }
+
+        /// <summary>某格的原始值：未改过就是当前值。</summary>
+        internal object? OriginalValue(int row, int col)
+        {
+            if (_originalValues.TryGetValue(row, out var map) && map.TryGetValue(col, out var original)) return original;
+            if (_result == null || row < 0 || row >= _result.Rows.Count) return DBNull.Value;
+            return ValueAt(_result.Rows[row], col);
+        }
+
+        /// <summary>某格的当前值。</summary>
+        internal object? CurrentValue(int row, int col)
+        {
+            if (_result == null || row < 0 || row >= _result.Rows.Count) return DBNull.Value;
+            return ValueAt(_result.Rows[row], col);
+        }
+
+        /// <summary>这一行是不是新增行（提交时走 INSERT）。</summary>
+        internal bool IsInsertedRow(int row) => _newRows.Contains(row);
+
+        /// <summary>这一行是不是被标记删除（提交时走 DELETE）。</summary>
+        internal bool IsDeletedRow(int row) => _deletedRows.Contains(row);
+
+        private bool CanEditCell(int row, int col)
+        {
+            if (!Editable || _result == null) return false;
+            if (row < 0 || row >= _result.Rows.Count) return false;
+            if (_deletedRows.Contains(row)) return false;
+            if (CellEditable == null) return true;
+            return CellEditable(row, col);
+        }
+
+        private void RaiseEditChanged() => EditStateChanged?.Invoke();
+
+        private static readonly Geometry DirtyMarker = Geometry.Parse("M 0,0 L 8,0 L 0,8 Z");
+
+        /// <summary>在当前结果集末尾追加一行空白新行并进入编辑。</summary>
+        internal void AddRow()
+        {
+            if (!Editable || _result == null || !_result.HasResultSet) return;
+            CloseEdit(cancel: true);
+            InsertRowAt(_result.Rows.Count, NewRowValues(), markNew: true);
+            int row = _result.Rows.Count - 1;
+            int col = FirstEditableColumn(row);
+            FocusRow(row, col);
+            if (col >= 0) BeginEdit(row, col);
+        }
+
+        /// <summary>把某一行复制成紧随其后的新行。</summary>
+        internal void CloneRow(int row)
+        {
+            if (!Editable || _result == null) return;
+            if (row < 0 || row >= _result.Rows.Count) return;
+            CloseEdit(cancel: true);
+            InsertRowAt(row + 1, (object?[])_result.Rows[row].Clone(), markNew: true);
+            int col = FirstEditableColumn(row + 1);
+            FocusRow(row + 1, col);
+            if (col >= 0) BeginEdit(row + 1, col);
+        }
+
+        /// <summary>标记删除一行（只加标记，提交时才生成 DELETE）；新增行则直接移除。</summary>
+        internal void MarkRowDeleted(int row)
+        {
+            if (!Editable || _result == null) return;
+            if (row < 0 || row >= _result.Rows.Count) return;
+            CloseEdit(cancel: true);
+            if (_newRows.Contains(row))
+            {
+                RemoveRowAt(row);
+                return;
+            }
+            if (_deletedRows.Add(row))
+            {
+                RenderResult();
+                RaiseEditChanged();
+            }
+        }
+
+        /// <summary>还原一行：撤销删除标记、撤销新增、清掉本行的格修改记录。</summary>
+        internal void RestoreRow(int row)
+        {
+            if (_result == null) return;
+            if (row < 0 || row >= _result.Rows.Count) return;
+            CloseEdit(cancel: true);
+            if (_newRows.Contains(row))
+            {
+                RemoveRowAt(row);
+                return;
+            }
+            bool changed = _deletedRows.Remove(row) | _originalValues.Remove(row);
+            if (!changed) return;
+            RenderResult();
+            RaiseEditChanged();
+        }
+
+        /// <summary>放弃全部修改：还原改过的格、移除新增行、撤销删除标记。</summary>
+        internal void RevertAll()
+        {
+            if (!HasChanges) return;
+            CloseEdit(cancel: true);
+            if (_result != null)
+            {
+                foreach (var kv in _originalValues)
+                {
+                    if (kv.Key < 0 || kv.Key >= _result.Rows.Count) continue;
+                    object?[] values = _result.Rows[kv.Key];
+                    foreach (var cell in kv.Value)
+                        if (cell.Key >= 0 && cell.Key < values.Length) values[cell.Key] = cell.Value;
+                }
+                var removes = _newRows.OrderByDescending(r => r).ToList();
+                foreach (int row in removes)
+                    if (row >= 0 && row < _result.Rows.Count) _result.Rows.RemoveAt(row);
+            }
+            _originalValues.Clear();
+            _newRows.Clear();
+            _deletedRows.Clear();
+            _focusRow = -1;
+            _focusCol = -1;
+            RenderResult();
+            RaiseEditChanged();
+        }
+
+        private object?[] NewRowValues()
+        {
+            var values = new object?[_result?.Columns.Count ?? 0];
+            Array.Fill(values, DBNull.Value);
+            return values;
+        }
+
+        private int FirstEditableColumn(int row)
+        {
+            if (_result == null) return -1;
+            for (int c = 0; c < _columns.Count; c++)
+                if (CanEditCell(row, c)) return c;
+            return -1;
+        }
+
+        private void FocusRow(int row, int col)
+        {
+            _focusRow = row;
+            _focusCol = col;
+            int view = _view.IndexOf(row);
+            if (view >= 0)
+            {
+                SelectRow(view);
+                if (view < _rowBorders.Count) _rowBorders[view].BringIntoView();
+            }
+        }
+
+        private void InsertRowAt(int index, object?[] values, bool markNew)
+        {
+            if (_result == null) return;
+            index = Math.Clamp(index, 0, _result.Rows.Count);
+            // 行号整体后移，修改记录与标记都要跟着挪
+            foreach (int key in _originalValues.Keys.Where(k => k >= index).OrderByDescending(k => k).ToList())
+            {
+                var map = _originalValues[key];
+                _originalValues.Remove(key);
+                _originalValues[key + 1] = map;
+            }
+            ShiftFlags(_newRows, index);
+            ShiftFlags(_deletedRows, index);
+            _result.Rows.Insert(index, values);
+            if (markNew) _newRows.Add(index);
+            RenderResult();
+            RaiseEditChanged();
+        }
+
+        private static void ShiftFlags(HashSet<int> set, int from)
+        {
+            if (!set.Any(v => v >= from)) return;
+            var moved = set.Where(v => v >= from).OrderByDescending(v => v).ToList();
+            foreach (int v in moved) set.Remove(v);
+            foreach (int v in moved) set.Add(v + 1);
+        }
+
+        private void RemoveRowAt(int index)
+        {
+            if (_result == null || index < 0 || index >= _result.Rows.Count) return;
+            _result.Rows.RemoveAt(index);
+            var maps = _originalValues.Where(kv => kv.Key != index)
+                .ToDictionary(kv => kv.Key > index ? kv.Key - 1 : kv.Key, kv => kv.Value);
+            _originalValues.Clear();
+            foreach (var kv in maps) _originalValues[kv.Key] = kv.Value;
+            ShrinkFlags(_newRows, index);
+            ShrinkFlags(_deletedRows, index);
+            RenderResult();
+            RaiseEditChanged();
+        }
+
+        private static void ShrinkFlags(HashSet<int> set, int removed)
+        {
+            var moved = set.Where(v => v > removed).OrderBy(v => v).ToList();
+            foreach (int v in moved)
+            {
+                set.Remove(v);
+                set.Add(v - 1);
+            }
+            set.Remove(removed);
+        }
+
+        private void ResetEditState()
+        {
+            CloseEdit(cancel: true);
+            _originalValues.Clear();
+            _newRows.Clear();
+            _deletedRows.Clear();
+            _focusRow = -1;
+            _focusCol = -1;
+            RaiseEditChanged();
+        }
+
+        /// <summary>进入某格的行内编辑；不可编辑时返回 false。</summary>
+        internal bool BeginEdit(int row, int col)
+        {
+            if (!CanEditCell(row, col)) return false;
+            int view = _view.IndexOf(row);
+            if (view < 0 || view >= _rowCellBorders.Count) return false;
+            if (col < 0 || col >= _rowCellBorders[view].Count) return false;
+            if (_editCell != null && _editRow == row && _editCol == col) return true;
+            CloseEdit(cancel: true);
+
+            object? value = CurrentValue(row, col);
+            var box = new TextBox
+            {
+                Text = DbValueFormatter.IsNull(value) ? "" : DbValueFormatter.Format(value),
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(4, 0, 4, 0),
+                VerticalContentAlignment = VerticalAlignment.Center,
+                MaxLength = 0
+            };
+            box.SetResourceReference(StyleProperty, "TkInput");
+            box.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontMono");
+            box.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeMono");
+            box.SetResourceReference(Control.ForegroundProperty, "Tk.Text");
+            box.PreviewKeyDown += OnEditKeyDown;
+            // 换编辑框时旧框的失焦回调会延后触发，届时 _editBox 已是新框，必须忽略，否则会重入提交把新框关掉
+            box.LostFocus += (_, _) => { if (ReferenceEquals(_editBox, box)) CommitEdit(reopenOnError: false); };
+
+            _editBox = box;
+            _editCell = _rowCellBorders[view][col];
+            _editHost = _editCell.Child as UIElement;
+            _editRow = row;
+            _editCol = col;
+            _editView = view;
+            _focusRow = row;
+            _focusCol = col;
+            _editCell.Child = box;
+            box.Focus();
+            box.SelectAll();
+            return true;
+        }
+
+        private void OnEditKeyDown(object sender, KeyEventArgs e)
+        {
+            if (_editBox == null) return;
+            switch (e.Key)
+            {
+                case Key.Escape:
+                    e.Handled = true;
+                    CloseEdit(cancel: true);
+                    break;
+                case Key.Enter:
+                    e.Handled = true;
+                    CommitEdit(reopenOnError: true);
+                    break;
+                case Key.Tab:
+                    e.Handled = true;
+                    MoveEdit(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1);
+                    break;
+            }
+        }
+
+        private void MoveEdit(int step)
+        {
+            if (_result == null) return;
+            int row = _editRow;
+            int col = _editCol;
+            CommitEdit(reopenOnError: false);
+            if (_result.Rows.Count == 0) return;
+            int target = col + step;
+            while (target >= 0 && target < _columns.Count && !CanEditCell(row, target)) target += step;
+            if (target < 0 || target >= _columns.Count) return;
+            BeginEdit(row, target);
+        }
+
+        /// <summary>结束编辑并写回文本；reopenOnError=true 时转换失败会重新打开编辑框保住输入。</summary>
+        private void CommitEdit(bool reopenOnError)
+        {
+            if (_editBox == null || _editCell == null) return;
+            TextBox box = _editBox;
+            Border cell = _editCell;
+            int row = _editRow;
+            int col = _editCol;
+            int view = _editView;
+            string text = box.Text ?? "";
+            _editBox = null;
+            _editCell = null;
+            _editRow = -1;
+            _editCol = -1;
+            _editView = -1;
+
+            bool sameAsNow = string.Equals(text, CellText(row, col), StringComparison.Ordinal);
+            bool ok = true;
+            object? parsed = null;
+            string error = "";
+            if (!sameAsNow)
+            {
+                GridEditValue result = CellParse != null
+                    ? CellParse(col, text)
+                    : GridEditValue.Good(text.Length == 0 ? DBNull.Value : (object)text);
+                ok = result.Ok;
+                parsed = result.Value;
+                error = result.Error;
+            }
+
+            if (!ok)
+            {
+                RestoreCellHost(cell, view, col);
+                EditError?.Invoke(error.Length == 0 ? "该值无法转换为列类型" : error);
+                if (!reopenOnError) return;
+                if (BeginEdit(row, col) && _editBox is TextBox editor)
+                {
+                    editor.Text = text;
+                    editor.CaretIndex = text.Length;
+                    editor.SetResourceReference(Control.BorderBrushProperty, "Tk.Danger");
+                }
+                return;
+            }
+
+            RestoreCellHost(cell, view, col);
+            if (!sameAsNow) WriteCell(row, col, parsed);
+            RefreshCellVisual(view, row, col);
+            RaiseEditChanged();
+        }
+
+        private void CloseEdit(bool cancel)
+        {
+            if (_editBox == null) return;
+            if (!cancel) { CommitEdit(reopenOnError: false); return; }
+            int view = _editView;
+            int row = _editRow;
+            int col = _editCol;
+            Border? cell = _editCell;
+            _editBox = null;
+            _editCell = null;
+            _editRow = -1;
+            _editCol = -1;
+            _editView = -1;
+            if (cell != null) RestoreCellHost(cell, view, col);
+        }
+
+        private string CellText(int row, int col)
+        {
+            object? value = CurrentValue(row, col);
+            return DbValueFormatter.IsNull(value) ? "" : DbValueFormatter.Format(value);
+        }
+
+        private void RestoreCellHost(Border cell, int view, int col)
+        {
+            if (_editHost != null)
+            {
+                cell.Child = _editHost;
+                _editHost = null;
+                return;
+            }
+            if (view >= 0 && view < _rowCells.Count && col >= 0 && col < _rowCells[view].Count)
+                cell.Child = _rowCells[view][col];
+            else
+                cell.Child = null;
+        }
+
+        private void WriteCell(int row, int col, object? value)
+        {
+            if (_result == null || row < 0 || row >= _result.Rows.Count) return;
+            object?[] values = _result.Rows[row];
+            if (col < 0 || col >= values.Length) return;
+            if (!_originalValues.TryGetValue(row, out var map))
+            {
+                map = new Dictionary<int, object?>();
+                _originalValues[row] = map;
+            }
+            if (!map.ContainsKey(col)) map[col] = values[col];
+            values[col] = value ?? DBNull.Value;
+            if (SameCellValue(map[col], values[col]))
+            {
+                // 改回原值就不算修改，否则预览里会出现无意义的 SET，待提交行数也会虚高
+                map.Remove(col);
+                if (map.Count == 0) _originalValues.Remove(row);
+            }
+        }
+
+        /// <summary>两格值是否等价。只额外放宽数值精度，避免把二进制/日期的真实差异判成相同。</summary>
+        private static bool SameCellValue(object? a, object? b)
+        {
+            bool an = DbValueFormatter.IsNull(a);
+            bool bn = DbValueFormatter.IsNull(b);
+            if (an || bn) return an && bn;
+            if (Equals(a, b)) return true;
+            if (a is IConvertible ca && b is IConvertible cb && IsNumeric(a) && IsNumeric(b))
+            {
+                try { return ca.ToDecimal(null) == cb.ToDecimal(null); }
+                catch { return false; }
+            }
+            return false;
+        }
+
         private ContextMenu BuildContextMenu()
         {
             var menu = new ContextMenu();
-            menu.Items.Add(MakeMenuItem("升序排序", () => RequestSort(ascending: true)));
             menu.Items.Add(MakeMenuItem("降序排序", () => RequestSort(ascending: false)));
             menu.Items.Add(new Separator());
+            menu.Items.Add(MakeMenuItem("复制单元格", CopyContextCell));
             menu.Items.Add(MakeMenuItem("复制选中行", CopySelectedRow));
             menu.Items.Add(MakeMenuItem("复制当前全部", CopyAllRows));
             return menu;
@@ -191,11 +714,64 @@ namespace wxd.files.wpf
         private void OnContextMenuOpening(object sender, ContextMenuEventArgs e)
         {
             if (ContextMenu == null) return;
+            int contextRow = _contextRowIndex;
+            bool editRow = Editable && contextRow >= 0 && _result != null &&
+                           contextRow < _result.Rows.Count;
+            if (RowMenuItems != null || editRow)
+            {
+                ContextMenu.Items.Clear();
+                ContextMenu.Items.Add(MakeMenuItem("升序排序", () => RequestSort(ascending: true)));
+                ContextMenu.Items.Add(MakeMenuItem("降序排序", () => RequestSort(ascending: false)));
+                ContextMenu.Items.Add(new Separator());
+                ContextMenu.Items.Add(MakeMenuItem("复制单元格", CopyContextCell));
+                ContextMenu.Items.Add(MakeMenuItem("复制选中行", CopySelectedRow));
+                ContextMenu.Items.Add(MakeMenuItem("复制当前全部", CopyAllRows));
+                if (editRow) AddEditMenuItems(contextRow);
+                if (RowMenuItems != null && contextRow >= 0)
+                {
+                    var extra = RowMenuItems(contextRow);
+                    if (extra != null)
+                    {
+                        ContextMenu.Items.Add(new Separator());
+                        foreach (var item in extra) ContextMenu.Items.Add(item);
+                    }
+                }
+            }
             foreach (object? item in ContextMenu.Items)
             {
-                if (item is MenuItem mi && (Equals(mi.Header, "升序排序") || Equals(mi.Header, "降序排序")))
+                if (item is not MenuItem mi) continue;
+                if (Equals(mi.Header, "升序排序") || Equals(mi.Header, "降序排序"))
                     mi.IsEnabled = _contextColumn >= 0;
+                else if (Equals(mi.Header, "复制单元格"))
+                    mi.IsEnabled = _contextColumn >= 0 && _contextRowIndex >= 0;
             }
+        }
+
+        /// <summary>编辑模式下追加的行级动作：置 NULL、克隆、标记删除/撤销、还原本行。</summary>
+        private void AddEditMenuItems(int row)
+        {
+            ContextMenu!.Items.Add(new Separator());
+            bool deleted = _deletedRows.Contains(row);
+            int col = _contextColumn;
+            if (col >= 0 && CanEditCell(row, col))
+            {
+                var nullItem = MakeMenuItem("把该格置为 NULL", () =>
+                {
+                    if (DbValueFormatter.IsNull(CurrentValue(row, col))) return;
+                    WriteCell(row, col, DBNull.Value);
+                    RefreshCellVisual(_view.IndexOf(row), row, col);
+                    RaiseEditChanged();
+                });
+                ContextMenu.Items.Add(nullItem);
+            }
+            var cloneItem = MakeMenuItem("克隆为新行", () => CloneRow(row));
+            cloneItem.IsEnabled = !deleted;
+            ContextMenu.Items.Add(cloneItem);
+            ContextMenu.Items.Add(MakeMenuItem(deleted ? "撤销删除标记" : "删除该行",
+                () => { if (deleted) RestoreRow(row); else MarkRowDeleted(row); }));
+            var revertItem = MakeMenuItem("还原该行修改", () => RestoreRow(row));
+            revertItem.IsEnabled = _originalValues.ContainsKey(row) || deleted || _newRows.Contains(row);
+            ContextMenu.Items.Add(revertItem);
         }
 
         private void RequestSort(bool ascending)
@@ -251,11 +827,13 @@ namespace wxd.files.wpf
         {
             if (!keepResult)
             {
+                ResetEditState();
                 _result = null;
                 _columns = new List<DbGridColumn>();
             }
             _selectedRow = -1;
             _contextColumn = -1;
+            _contextRowIndex = -1;
             _headerHost.Visibility = Visibility.Collapsed;
             _bodyScroll.Visibility = Visibility.Collapsed;
             _rowsPanel.Children.Clear();
@@ -263,6 +841,7 @@ namespace wxd.files.wpf
             _headerNames.Clear();
             _rowBorders.Clear();
             _rowCells.Clear();
+            _rowCellBorders.Clear();
             _view.Clear();
             _columnWidths = Array.Empty<double>();
             _messageText.Text = text ?? "";
@@ -272,6 +851,7 @@ namespace wxd.files.wpf
 
         internal void SetResult(DbQueryResult? result, IReadOnlyList<DbGridColumn>? columns = null)
         {
+            ResetEditState();
             _result = result;
             _sortColumn = -1;
             _sortAscending = true;
@@ -410,6 +990,7 @@ namespace wxd.files.wpf
         private void RenderResult()
         {
             if (_result == null || !_result.HasResultSet) return;
+            CloseEdit(cancel: true);
             BuildView();
             if (_view.Count == 0)
             {
@@ -424,8 +1005,10 @@ namespace wxd.files.wpf
             _headerNames.Clear();
             _rowBorders.Clear();
             _rowCells.Clear();
+            _rowCellBorders.Clear();
             _selectedRow = -1;
             _contextColumn = -1;
+            _contextRowIndex = -1;
 
             double rowHeight = Theme.P.RowHeight + 4;
             bool hasTypes = false;
@@ -447,12 +1030,15 @@ namespace wxd.files.wpf
                         ? _columns[c].Type + " · PK"
                         : _columns[c].Type,
                     _columns[c].IsPrimaryKey, _columnWidths[c], headerHeight, c));
+            UpdateHeaderIndicators();
 
             for (int v = 0; v < _view.Count; v++)
             {
                 int viewIndex = v;
                 int rowIndex = _view[v];
                 object?[] row = _result.Rows[rowIndex];
+                bool isNew = _newRows.Contains(rowIndex);
+                bool isDeleted = _deletedRows.Contains(rowIndex);
                 var rowBorder = new Border
                 {
                     Height = rowHeight,
@@ -461,9 +1047,26 @@ namespace wxd.files.wpf
                 };
                 rowBorder.SetResourceReference(Border.BackgroundProperty, "Tk.Surface");
                 rowBorder.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
-                rowBorder.MouseLeftButtonDown += (_, _) => SelectRow(viewIndex);
+                rowBorder.MouseLeftButtonDown += (_, e) =>
+                {
+                    SelectRow(viewIndex);
+                    if (e.ClickCount != 2) return;
+                    e.Handled = true;
+                    RowDoubleClicked?.Invoke(rowIndex);
+                };
+                rowBorder.MouseRightButtonDown += (_, _) =>
+                {
+                    _contextRowIndex = rowIndex;
+                    SelectRow(viewIndex);
+                };
+                if (RowToolTip != null)
+                {
+                    string? tip = RowToolTip(rowIndex);
+                    if (!string.IsNullOrEmpty(tip)) rowBorder.ToolTip = tip;
+                }
                 var cellsPanel = new StackPanel { Orientation = Orientation.Horizontal };
                 var texts = new List<TextBlock>(_columns.Count);
+                var borders = new List<Border>(_columns.Count);
 
                 var numberCell = new Border
                 {
@@ -471,17 +1074,31 @@ namespace wxd.files.wpf
                     BorderThickness = new Thickness(0, 0, 1, 0)
                 };
                 numberCell.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
+                if (isNew || isDeleted)
+                {
+                    numberCell.SetResourceReference(Border.BackgroundProperty, isDeleted ? "Tk.Danger" : "Tk.Success");
+                    numberCell.ToolTip = isDeleted ? "已标记删除，提交时执行 DELETE" : "新增行，提交时执行 INSERT";
+                }
                 var numberText = new TextBlock
                 {
-                    Text = (RowNumberBase + rowIndex).ToString(CultureInfo.InvariantCulture),
+                    Text = (isNew ? "+" : isDeleted ? "−" : "") + (RowNumberBase + rowIndex).ToString(CultureInfo.InvariantCulture),
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Right,
                     Margin = new Thickness(4, 0, 8, 0)
                 };
                 numberText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
                 numberText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
-                numberText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+                numberText.SetResourceReference(TextBlock.ForegroundProperty,
+                    isNew || isDeleted ? "Tk.SuccessText" : "Tk.Muted");
+                if (isDeleted) numberText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.DangerFg");
                 numberCell.Child = numberText;
+                numberCell.MouseRightButtonDown += (_, e) =>
+                {
+                    _contextColumn = -1;
+                    _contextRowIndex = rowIndex;
+                    SelectRow(viewIndex);
+                    e.Handled = false;
+                };
                 cellsPanel.Children.Add(numberCell);
 
                 for (int c = 0; c < _columns.Count; c++)
@@ -490,15 +1107,28 @@ namespace wxd.files.wpf
                     object? value = ValueAt(row, c);
                     bool isNull = DbValueFormatter.IsNull(value);
                     string formatted = isNull ? "NULL" : DbValueFormatter.Format(value);
+                    bool dirty = _originalValues.TryGetValue(rowIndex, out var changed) && changed.ContainsKey(c);
                     var cell = new Border
                     {
                         Width = _columnWidths[c],
                         BorderThickness = new Thickness(0, 0, 1, 0)
                     };
                     cell.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
+                    if (dirty) cell.SetResourceReference(Border.BackgroundProperty, "Tk.HighlightBg");
+                    cell.MouseLeftButtonDown += (_, e) =>
+                    {
+                        _focusRow = rowIndex;
+                        _focusCol = column;
+                        SelectRow(viewIndex);
+                        Focus();
+                        if (e.ClickCount != 2 || !CanEditCell(rowIndex, column)) return;
+                        e.Handled = true;
+                        BeginEdit(rowIndex, column);
+                    };
                     cell.MouseRightButtonDown += (_, e) =>
                     {
                         _contextColumn = column;
+                        _contextRowIndex = rowIndex;
                         SelectRow(viewIndex);
                         e.Handled = false;
                     };
@@ -516,14 +1146,21 @@ namespace wxd.files.wpf
                     tb.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeMono");
                     tb.SetResourceReference(TextBlock.ForegroundProperty, isNull ? "Tk.Muted" : "Tk.Text");
                     if (formatted.Length > 60) tb.ToolTip = formatted;
-                    cell.Child = tb;
+                    if (isDeleted)
+                    {
+                        tb.TextDecorations = TextDecorations.Strikethrough;
+                        tb.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+                    }
+                    cell.Child = MakeCellHost(tb, dirty);
                     cellsPanel.Children.Add(cell);
                     texts.Add(tb);
+                    borders.Add(cell);
                 }
                 rowBorder.Child = cellsPanel;
                 _rowsPanel.Children.Add(rowBorder);
                 _rowBorders.Add(rowBorder);
                 _rowCells.Add(texts);
+                _rowCellBorders.Add(borders);
             }
 
             _bodyScroll.ScrollToHome();
@@ -584,7 +1221,7 @@ namespace wxd.files.wpf
                         OnHeaderClick(column);
                     };
                 }
-                cell.MouseRightButtonDown += (_, _) => { _contextColumn = column; };
+                cell.MouseRightButtonDown += (_, _) => { _contextColumn = column; _contextRowIndex = -1; };
                 cell.ToolTip = string.IsNullOrEmpty(type)
                     ? name
                     : $"{name} ({type})" + (isPrimaryKey ? " · 主键" : "");
@@ -679,6 +1316,51 @@ namespace wxd.files.wpf
             }
         }
 
+        /// <summary>格内容 = 文本 + 左上角脏标记（默认隐藏）。整块常驻，编辑时才被编辑框顶掉，避免反复改逻辑父级。</summary>
+        private Grid MakeCellHost(TextBlock tb, bool dirty)
+        {
+            var host = new Grid();
+            host.Children.Add(tb);
+            var mark = new System.Windows.Shapes.Path
+            {
+                Data = DirtyMarker,
+                Width = 8,
+                Height = 8,
+                Visibility = dirty ? Visibility.Visible : Visibility.Collapsed,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                IsHitTestVisible = false
+            };
+            mark.SetResourceReference(Shape.FillProperty, "Tk.Mark");
+            host.Children.Add(mark);
+            return host;
+        }
+
+        /// <summary>只重画一格：文本、NULL 斜体、修改底色与三角标记。</summary>
+        private void RefreshCellVisual(int viewIndex, int rowIndex, int col)
+        {
+            if (viewIndex < 0 || viewIndex >= _rowCells.Count) return;
+            if (col < 0 || col >= _rowCells[viewIndex].Count) return;
+            TextBlock tb = _rowCells[viewIndex][col];
+            Border cell = _rowCellBorders[viewIndex][col];
+            object? value = CurrentValue(rowIndex, col);
+            bool isNull = DbValueFormatter.IsNull(value);
+            string formatted = isNull ? "NULL" : DbValueFormatter.Format(value);
+            bool selected = _selectedRow == viewIndex;
+            bool dirty = _originalValues.TryGetValue(rowIndex, out var changed) && changed.ContainsKey(col);
+
+            tb.Text = formatted;
+            tb.FontStyle = isNull ? FontStyles.Italic : FontStyles.Normal;
+            tb.Tag = isNull;
+            tb.ToolTip = formatted.Length > 60 ? formatted : null;
+            if (!selected)
+                tb.SetResourceReference(TextBlock.ForegroundProperty, isNull ? "Tk.Muted" : "Tk.Text");
+            if (dirty) cell.SetResourceReference(Border.BackgroundProperty, "Tk.HighlightBg");
+            else cell.ClearValue(Border.BackgroundProperty);
+            if (cell.Child is Grid cellHost && cellHost.Children.Count > 1)
+                cellHost.Children[1].Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         private void SelectRow(int index)
         {
             if (index < 0 || index >= _rowBorders.Count) return;
@@ -711,11 +1393,31 @@ namespace wxd.files.wpf
 
         private void OnPreviewKeyDown(object sender, KeyEventArgs e)
         {
+            if (_editBox != null) return;
             if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 e.Handled = true;
                 if (_selectedRow >= 0) CopySelectedRow();
                 else CopyAllRows();
+                return;
+            }
+            if (!Editable) return;
+            if (e.Key == Key.F2)
+            {
+                if (_focusRow < 0) return;
+                int col = _focusCol >= 0 ? _focusCol : FirstEditableColumn(_focusRow);
+                if (col < 0) return;
+                e.Handled = true;
+                BeginEdit(_focusRow, col);
+                return;
+            }
+            if (e.Key == Key.Delete && _focusRow >= 0 && _focusCol >= 0 && CanEditCell(_focusRow, _focusCol))
+            {
+                if (DbValueFormatter.IsNull(CurrentValue(_focusRow, _focusCol))) return;
+                e.Handled = true;
+                WriteCell(_focusRow, _focusCol, DBNull.Value);
+                RefreshCellVisual(_view.IndexOf(_focusRow), _focusRow, _focusCol);
+                RaiseEditChanged();
             }
         }
 
@@ -723,6 +1425,15 @@ namespace wxd.files.wpf
         {
             if (_result == null || _selectedRow < 0 || _selectedRow >= _view.Count) return;
             CopyText(RowToTsv(_result.Rows[_view[_selectedRow]]));
+        }
+
+        private void CopyContextCell()
+        {
+            if (_result == null) return;
+            if (_contextRowIndex < 0 || _contextRowIndex >= _result.Rows.Count) return;
+            if (_contextColumn < 0 || _contextColumn >= _result.Columns.Count) return;
+            object? value = ValueAt(_result.Rows[_contextRowIndex], _contextColumn);
+            CopyText(DbValueFormatter.IsNull(value) ? "" : DbValueFormatter.Format(value));
         }
 
         private void CopyAllRows()
@@ -751,7 +1462,12 @@ namespace wxd.files.wpf
 
         private void CopyText(string text)
         {
-            try { Clipboard.SetText(text ?? ""); } catch { }
+            try
+            {
+                if (string.IsNullOrEmpty(text)) Clipboard.Clear();
+                else Clipboard.SetText(text);
+            }
+            catch { }
         }
     }
 }

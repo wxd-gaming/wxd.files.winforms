@@ -13,7 +13,7 @@ using wxd.files.winforms;
 namespace wxd.files.wpf
 {
     /// <summary>
-    /// 表结构设计器：列增删改（名称/类型/可空/主键/自增/默认值/注释）与普通索引增删改。
+    /// 表结构设计器：列增删改（名称/类型/可空/主键/自增/默认值/注释）、索引增删改与外键增删改。
     /// 应用前由共享 DDL 构造器生成 ALTER TABLE 预览并确认，执行后从数据库重新加载结构。
     /// </summary>
     internal sealed class DbTableStructureDialog : Window
@@ -44,8 +44,27 @@ namespace wxd.files.wpf
             public TextBox ColumnsEdit = null!;
         }
 
+        private sealed class ForeignKeyEditRow
+        {
+            public DbForeignKeyInfo? Original;
+            public Border RowHost = null!;
+            public Border IndexHost = null!;
+            public TextBlock IndexText = null!;
+            public TextBox NameEdit = null!;
+            public TextBox ColumnsEdit = null!;
+            public TextBox RefDatabaseEdit = null!;
+            public TextBox RefTableEdit = null!;
+            public TextBox RefColumnsEdit = null!;
+            public ComboBox OnDeleteEdit = null!;
+            public ComboBox OnUpdateEdit = null!;
+        }
+
         private static readonly double[] ColumnWidths = { 36, 160, 170, 48, 48, 52, 150 };
         private static readonly double[] IndexWidths = { 36, 190, 64 };
+        private static readonly double[] ForeignKeyWidths = { 36, 170, 130, 96, 140, 130, 104, 104 };
+
+        private static readonly string[] ReferentialActionValues =
+            { "RESTRICT", "CASCADE", "SET NULL", "NO ACTION" };
 
         /// <summary>列类型候选：整数 → 数值 → 字符串 → 二进制 → 日期时间 → 其他（MySQL/MariaDB 常用类型）。</summary>
         private static readonly string[] ColumnTypes =
@@ -65,12 +84,15 @@ namespace wxd.files.wpf
 
         private readonly List<DbColumnInfo> _originalColumns = new();
         private readonly List<DbIndexInfo> _originalIndexes = new();
+        private readonly List<DbForeignKeyInfo> _originalForeignKeys = new();
         private readonly List<ColumnEditRow> _columnRows = new();
         private readonly List<IndexEditRow> _indexRows = new();
+        private readonly List<ForeignKeyEditRow> _fkRows = new();
 
         private readonly TabControl _tabs = new();
         private readonly StackPanel _colsPanel = new() { Orientation = Orientation.Vertical };
         private readonly StackPanel _indexesPanel = new() { Orientation = Orientation.Vertical };
+        private readonly StackPanel _fksPanel = new() { Orientation = Orientation.Vertical };
         private readonly TextBlock _lblStatus = new();
         private readonly Button _btnRefresh;
         private readonly Button _btnViewDdl;
@@ -78,11 +100,15 @@ namespace wxd.files.wpf
         private Button _btnDeleteColumn = null!;
         private Button _btnAddIndex = null!;
         private Button _btnDeleteIndex = null!;
+        private Button _btnAddFk = null!;
+        private Button _btnDeleteFk = null!;
         private readonly Button _btnApply;
         private readonly Button _btnClose;
 
         private int _selectedColumn = -1;
         private int _selectedIndex = -1;
+        private int _selectedFk = -1;
+        private string _fkLoadError = "";
         private bool _busy;
         private bool _loadedOnce;
         private bool _loadStarted;
@@ -206,6 +232,12 @@ namespace wxd.files.wpf
                 Style = (Style)FindResource("TkToolTabItemLeft"),
                 Content = BuildIndexesPage()
             });
+            _tabs.Items.Add(new TabItem
+            {
+                Header = "外键",
+                Style = (Style)FindResource("TkToolTabItemLeft"),
+                Content = BuildForeignKeysPage()
+            });
             _tabs.SelectedIndex = 0;
             root.Children.Add(_tabs);
 
@@ -219,7 +251,15 @@ namespace wxd.files.wpf
             };
             Closing += (_, e) =>
             {
-                if (_busy) e.Cancel = true;
+                if (_busy)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                if (_loadedOnce && HasPendingChanges() &&
+                    Alert.ShowConfirm(this, "有尚未应用的结构修改，关闭会丢弃这些修改。是否继续？", "关闭表设计器")
+                    != MessageBoxResult.Yes)
+                    e.Cancel = true;
             };
         }
 
@@ -288,6 +328,35 @@ namespace wxd.files.wpf
             return page;
         }
 
+        private DockPanel BuildForeignKeysPage()
+        {
+            var page = new DockPanel { LastChildFill = true };
+            var bar = BuildPageBar(
+                out _btnAddFk, "添加外键", "dbStructAddFk",
+                out _btnDeleteFk, "删除选中外键", "dbStructDeleteFk",
+                "列用逗号分隔且顺序需与引用列一致；引用库留空=同库；应用前会显示 DDL 预览并确认");
+            _btnAddFk.Click += (_, _) => AddFkRow();
+            _btnDeleteFk.Click += (_, _) => DeleteSelectedFk();
+            DockPanel.SetDock(bar, Dock.Top);
+            page.Children.Add(bar);
+
+            var header = MakeHeader(new[]
+            { "#", "外键名", "本表列", "引用库", "引用表", "引用列", "ON DELETE", "ON UPDATE" }, FkGridDefs());
+            DockPanel.SetDock(header, Dock.Top);
+            page.Children.Add(header);
+
+            var scroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                CanContentScroll = false
+            };
+            scroll.SetResourceReference(BackgroundProperty, "Tk.Surface");
+            scroll.Content = _fksPanel;
+            page.Children.Add(scroll);
+            return page;
+        }
+
         private Border BuildPageBar(out Button addBtn, string addText, string addId,
             out Button delBtn, string delText, string delId, string hintText)
         {
@@ -328,6 +397,14 @@ namespace wxd.files.wpf
         {
             var list = new List<GridLength>();
             foreach (double w in IndexWidths) list.Add(new GridLength(w));
+            list.Add(new GridLength(1, GridUnitType.Star));
+            return list.ToArray();
+        }
+
+        private static GridLength[] FkGridDefs()
+        {
+            var list = new List<GridLength>();
+            foreach (double w in ForeignKeyWidths) list.Add(new GridLength(w));
             list.Add(new GridLength(1, GridUnitType.Star));
             return list.ToArray();
         }
@@ -702,6 +779,96 @@ namespace wxd.files.wpf
             return row;
         }
 
+        /// <summary>级联动作下拉（不可输入），值统一大写并保证与 DDL 构造器认可的集合一致。</summary>
+        private static ComboBox MakeActionCombo(string? value, string tooltip)
+        {
+            var cb = new ComboBox
+            {
+                IsEditable = false,
+                Height = ToolUi.RowH,
+                MinHeight = 0,
+                Margin = new Thickness(2),
+                ToolTip = tooltip
+            };
+            cb.SetResourceReference(FrameworkElement.StyleProperty, "TkCombo");
+            cb.SetResourceReference(Control.FontFamilyProperty, "Tk.Font");
+            cb.SetResourceReference(Control.FontSizeProperty, "Tk.FontSize");
+            foreach (string action in ReferentialActionValues) cb.Items.Add(action);
+            string raw = string.Join(" ", (value ?? "").Split(new[] { ' ', '\t' },
+                StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+            string normalized = ReferentialActionValues.FirstOrDefault(
+                a => string.Equals(a, raw, StringComparison.OrdinalIgnoreCase)) ?? "";
+            if (normalized.Length == 0)
+            {
+                if (raw.Length == 0) normalized = ReferentialActionValues[0];
+                else
+                {
+                    // 服务端返回了候选之外的动作：作为额外项保留，避免应用时被当成修改
+                    normalized = raw;
+                    cb.Items.Add(raw);
+                }
+            }
+            cb.SelectedItem = normalized;
+            return cb;
+        }
+
+        private ForeignKeyEditRow CreateForeignKeyRow(DbForeignKeyInfo? original)
+        {
+            var row = new ForeignKeyEditRow { Original = original };
+            row.NameEdit = MakeCellEdit(original?.Name ?? "",
+                "外键约束名，留空时无法生成 DDL；建议形如 fk_表名_引用表");
+            row.ColumnsEdit = MakeCellEdit(original?.ColumnsText ?? "", "本表列，逗号分隔，顺序需与引用列一致");
+            row.RefDatabaseEdit = MakeCellEdit(original?.ReferencedDatabase ?? "",
+                "引用库，留空表示同库");
+            row.RefTableEdit = MakeCellEdit(original?.ReferencedTable ?? "", "引用表");
+            row.RefColumnsEdit = MakeCellEdit(original?.ReferencedColumnsText ?? "", "引用列，逗号分隔");
+            row.OnDeleteEdit = MakeActionCombo(original?.OnDelete, "ON DELETE 级联动作");
+            row.OnUpdateEdit = MakeActionCombo(original?.OnUpdate, "ON UPDATE 级联动作");
+
+            row.IndexText = new TextBlock
+            {
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            row.IndexText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            row.IndexText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            row.IndexText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            row.IndexHost = new Border { Child = row.IndexText };
+            row.IndexHost.SetResourceReference(Border.BackgroundProperty, "Tk.Surface");
+
+            var grid = new Grid();
+            foreach (var w in FkGridDefs()) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+            Grid.SetColumn(row.IndexHost, 0);
+            grid.Children.Add(row.IndexHost);
+            grid.Children.Add(WrapCell(row.NameEdit, 1));
+            grid.Children.Add(WrapCell(row.ColumnsEdit, 2));
+            grid.Children.Add(WrapCell(row.RefDatabaseEdit, 3));
+            grid.Children.Add(WrapCell(row.RefTableEdit, 4));
+            grid.Children.Add(WrapCell(row.RefColumnsEdit, 5));
+            grid.Children.Add(WrapCell(row.OnDeleteEdit, 6));
+            grid.Children.Add(WrapCell(row.OnUpdateEdit, 7));
+
+            row.RowHost = new Border { Child = grid, BorderThickness = new Thickness(0, 0, 0, 1) };
+            row.RowHost.SetResourceReference(Border.BackgroundProperty, "Tk.Surface");
+            row.RowHost.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
+            row.RowHost.PreviewMouseLeftButtonDown += (_, _) =>
+            {
+                int idx = _fkRows.IndexOf(row);
+                if (idx >= 0) SelectFkRow(idx);
+            };
+            KeyboardFocusChangedEventHandler focus = (_, _) =>
+            {
+                int idx = _fkRows.IndexOf(row);
+                if (idx >= 0) SelectFkRow(idx);
+            };
+            foreach (var fe in new FrameworkElement[]
+                     { row.NameEdit, row.ColumnsEdit, row.RefDatabaseEdit, row.RefTableEdit, row.RefColumnsEdit,
+                       row.OnDeleteEdit, row.OnUpdateEdit })
+                fe.GotKeyboardFocus += focus;
+            return row;
+        }
+
         private void RebuildColumnRows(IEnumerable<DbColumnInfo> columns)
         {
             _colsPanel.Children.Clear();
@@ -848,6 +1015,79 @@ namespace wxd.files.wpf
                 UpdateButtons();
         }
 
+        private void RebuildForeignKeyRows(IEnumerable<DbForeignKeyInfo> foreignKeys)
+        {
+            _fksPanel.Children.Clear();
+            _fkRows.Clear();
+            _selectedFk = -1;
+            foreach (var fk in foreignKeys)
+            {
+                var row = CreateForeignKeyRow(fk);
+                _fkRows.Add(row);
+                _fksPanel.Children.Add(row.RowHost);
+            }
+            RenumberForeignKeys();
+            UpdateButtons();
+        }
+
+        private void RenumberForeignKeys()
+        {
+            for (int i = 0; i < _fkRows.Count; i++)
+                _fkRows[i].IndexText.Text = (i + 1).ToString();
+        }
+
+        private void SelectFkRow(int index)
+        {
+            if (index < 0 || index >= _fkRows.Count) return;
+            if (_selectedFk == index) return;
+            if (_selectedFk >= 0 && _selectedFk < _fkRows.Count)
+                SetFkRowSelected(_fkRows[_selectedFk], false);
+            _selectedFk = index;
+            SetFkRowSelected(_fkRows[index], true);
+            UpdateButtons();
+        }
+
+        private static void SetFkRowSelected(ForeignKeyEditRow row, bool selected)
+        {
+            row.RowHost.SetResourceReference(Border.BackgroundProperty, selected ? "Tk.Selection" : "Tk.Surface");
+            row.IndexHost.SetResourceReference(Border.BackgroundProperty, selected ? "Tk.Selection" : "Tk.Surface");
+            row.IndexText.SetResourceReference(TextBlock.ForegroundProperty, selected ? "Tk.SelectionText" : "Tk.Muted");
+        }
+
+        private void AddFkRow()
+        {
+            if (_busy || !_loadedOnce) return;
+            var row = CreateForeignKeyRow(null);
+            _fkRows.Add(row);
+            _fksPanel.Children.Add(row.RowHost);
+            RenumberForeignKeys();
+            SelectFkRow(_fkRows.Count - 1);
+            row.RowHost.BringIntoView();
+            row.NameEdit.Focus();
+        }
+
+        private void DeleteSelectedFk()
+        {
+            if (_busy || _selectedFk < 0 || _selectedFk >= _fkRows.Count) return;
+            var row = _fkRows[_selectedFk];
+            if (row.Original != null)
+            {
+                if (Alert.ShowConfirm(this,
+                        $"从设计中移除外键“{row.Original.Name}”？\n点击“应用修改”后将执行 DROP FOREIGN KEY。",
+                        "删除外键") != MessageBoxResult.Yes)
+                    return;
+            }
+            int idx = _selectedFk;
+            _fkRows.RemoveAt(idx);
+            _fksPanel.Children.Remove(row.RowHost);
+            RenumberForeignKeys();
+            _selectedFk = -1;
+            if (_fkRows.Count > 0)
+                SelectFkRow(Math.Min(idx, _fkRows.Count - 1));
+            else
+                UpdateButtons();
+        }
+
         private async Task LoadAsync()
         {
             if (_busy) return;
@@ -863,7 +1103,12 @@ namespace wxd.files.wpf
             {
                 await LoadCoreAsync();
                 _loadedOnce = true;
-                SetDialogStatus($"已加载 {_originalColumns.Count} 列 · {_indexRows.Count} 个索引（主键在“列”页签维护）", false);
+                string fkNote = _fkLoadError.Length > 0
+                    ? "外键读取失败（" + _fkLoadError + "）"
+                    : $"外键 {_fkRows.Count}";
+                SetDialogStatus(
+                    $"已加载 {_originalColumns.Count} 列 · 索引 {_indexRows.Count} · {fkNote}（主键在“列”页签维护）",
+                    _fkLoadError.Length > 0);
             }
             catch (Exception ex)
             {
@@ -878,14 +1123,29 @@ namespace wxd.files.wpf
 
         private async Task LoadCoreAsync()
         {
+            _fkLoadError = "";
             var cols = await _session.GetColumnsAsync(_database, _table);
             var indexes = await _session.GetIndexesAsync(_database, _table);
+            List<DbForeignKeyInfo> fks;
+            try
+            {
+                fks = await _session.GetForeignKeysAsync(_database, _table);
+            }
+            catch (Exception ex)
+            {
+                // 服务端读不到外键元数据时只让外键页签留空，不阻断列与索引的编辑
+                fks = new List<DbForeignKeyInfo>();
+                _fkLoadError = FirstLine(ex.Message);
+            }
             _originalColumns.Clear();
             _originalColumns.AddRange(cols);
             _originalIndexes.Clear();
             _originalIndexes.AddRange(indexes);
+            _originalForeignKeys.Clear();
+            _originalForeignKeys.AddRange(fks);
             RebuildColumnRows(cols);
             RebuildIndexRows(indexes.Where(i => !i.Primary));
+            RebuildForeignKeyRows(fks);
         }
 
         private async Task OnRefreshClickAsync()
@@ -937,7 +1197,23 @@ namespace wxd.files.wpf
                 Unique = r.UniqueCheck.IsChecked == true,
                 ColumnsText = r.ColumnsEdit.Text
             }).ToList();
-            return DbTableDdlBuilder.BuildAlterTable(_database, _table, _originalColumns, cols, _originalIndexes, idxs);
+            return DbTableDdlBuilder.BuildAlterTable(_database, _table, _originalColumns, cols,
+                _originalIndexes, idxs, _originalForeignKeys, FkEdits());
+        }
+
+        private List<DbForeignKeyEdit> FkEdits()
+        {
+            return _fkRows.Select(r => new DbForeignKeyEdit
+            {
+                Original = r.Original,
+                Name = r.NameEdit.Text,
+                ColumnsText = r.ColumnsEdit.Text,
+                ReferencedDatabase = r.RefDatabaseEdit.Text,
+                ReferencedTable = r.RefTableEdit.Text,
+                ReferencedColumnsText = r.RefColumnsEdit.Text,
+                OnDelete = ToolUi.ComboText(r.OnDeleteEdit),
+                OnUpdate = ToolUi.ComboText(r.OnUpdateEdit)
+            }).ToList();
         }
 
         private bool HasPendingChanges()
@@ -1002,6 +1278,8 @@ namespace wxd.files.wpf
             _btnDeleteColumn.IsEnabled = !_busy && _selectedColumn >= 0 && _selectedColumn < _columnRows.Count;
             _btnAddIndex.IsEnabled = !_busy && _loadedOnce;
             _btnDeleteIndex.IsEnabled = !_busy && _selectedIndex >= 0 && _selectedIndex < _indexRows.Count;
+            _btnAddFk.IsEnabled = !_busy && _loadedOnce;
+            _btnDeleteFk.IsEnabled = !_busy && _selectedFk >= 0 && _selectedFk < _fkRows.Count;
             _btnApply.IsEnabled = !_busy && _loadedOnce;
             _btnClose.IsEnabled = !_busy;
         }

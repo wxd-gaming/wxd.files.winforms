@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -26,8 +27,19 @@ namespace wxd.files.wpf
 
         private readonly IDbWorkspaceHost _host;
         private readonly int _index;
+        private readonly DbSchemaCatalog _catalog;
         private readonly DbSqlEditor _editor = new();
-        private readonly DbResultGrid _grid = new();
+        /// <summary>当前显示的结果集网格；多结果集时随选中的结果页签切换。</summary>
+        private DbResultGrid _grid = null!;
+        private readonly List<DbResultGrid> _grids = new();
+        private Grid _dataHost = null!;
+        private readonly StackPanel _resultTabs = new()
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
         private readonly DbResultGrid _planGrid = new();
         private readonly ToolField _search;
         private readonly Button _btnExecute;
@@ -57,9 +69,16 @@ namespace wxd.files.wpf
         private bool _suppressSelectors;
         private DbQueryResult? _lastResult;
         private List<DbStatementResult> _statements = new();
+        private List<DbStatementResult> _resultSources = new();
+        private int _activeResult = -1;
         private double _elapsedMs;
         private string _lastSql = "";
+        private string _lastCatalogConn = "";
         private string _activePanel = "data";
+        private string? _filePath;
+        private Encoding _fileEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        private bool _dirty;
+        private bool _suppressDirty;
 
         public string TabKey => "sql:" + _index.ToString(CultureInfo.InvariantCulture);
         public string TabIcon => "SQL";
@@ -68,11 +87,17 @@ namespace wxd.files.wpf
         {
             get
             {
+                if (!string.IsNullOrEmpty(_filePath))
+                    return Path.GetFileName(_filePath) + (_dirty ? " *" : "");
                 string conn = _host.ActiveProfile?.Name ?? "未连接";
                 string db = _host.CurrentDatabase ?? "未选择数据库";
                 return conn + " | " + db;
             }
         }
+
+        public string? PendingWorkWarning => _dirty && (_editor.Text ?? "").Length > 0
+            ? "SQL 有未保存的修改，关闭页签会丢弃这些修改。是否继续？"
+            : null;
 
         public event Action? StatusChanged;
 
@@ -80,6 +105,9 @@ namespace wxd.files.wpf
         {
             _host = host;
             _index = Interlocked.Increment(ref _counter);
+            _catalog = new DbSchemaCatalog(host);
+            _editor.Schema = _catalog;
+            _editor.DatabaseProvider = () => _host.CurrentDatabase;
             ToolUi.ApplyPanelBackdrop(this);
 
             var root = new Grid();
@@ -121,6 +149,23 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(_btnStop, "dbSqlCancel");
             _btnStop.Click += (_, _) => Cancel();
             left.Children.Add(_btnStop);
+            var btnOpen = MakeButton("打开…");
+            btnOpen.Margin = new Thickness(6, 0, 0, 0);
+            btnOpen.ToolTip = "打开 SQL 文件（Ctrl+O）";
+            AutomationProperties.SetAutomationId(btnOpen, "dbSqlOpen");
+            btnOpen.Click += (_, _) => OpenFile();
+            left.Children.Add(btnOpen);
+            var btnSave = MakeButton("保存");
+            btnSave.Margin = new Thickness(6, 0, 0, 0);
+            btnSave.ToolTip = "保存到 .wxd-work\\db-sql\\连接名\\数据库名\\ 下（Ctrl+S），点一下输入文件名";
+            AutomationProperties.SetAutomationId(btnSave, "dbSqlSave");
+            btnSave.Click += (_, _) => SaveFile(saveAs: false);
+            left.Children.Add(btnSave);
+            var btnSaveAs = MakeButton("另存为…");
+            btnSaveAs.Margin = new Thickness(6, 0, 0, 0);
+            AutomationProperties.SetAutomationId(btnSaveAs, "dbSqlSaveAs");
+            btnSaveAs.Click += (_, _) => SaveFile(saveAs: true);
+            left.Children.Add(btnSaveAs);
             var btnMore = MakeButton("≡");
             btnMore.Margin = new Thickness(6, 0, 0, 0);
             btnMore.ToolTip = "更多";
@@ -132,11 +177,11 @@ namespace wxd.files.wpf
             toolbarGrid.Children.Add(leftScroll);
 
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _cboConnection = ToolUi.MakeCombo(170, new Thickness(0, 0, 6, 0));
+            _cboConnection = ToolUi.MakeCombo(150, new Thickness(0, 0, 6, 0));
             AutomationProperties.SetAutomationId(_cboConnection, "dbSqlConnection");
             _cboConnection.SelectionChanged += OnConnectionChanged;
             right.Children.Add(_cboConnection);
-            _cboDatabase = ToolUi.MakeCombo(170, new Thickness(0));
+            _cboDatabase = ToolUi.MakeCombo(150, new Thickness(0));
             AutomationProperties.SetAutomationId(_cboDatabase, "dbSqlDatabase");
             _cboDatabase.SelectionChanged += OnDatabaseChanged;
             right.Children.Add(_cboDatabase);
@@ -147,10 +192,29 @@ namespace wxd.files.wpf
             root.Children.Add(toolbarBorder);
 
             // 编辑器
-            _editor.Placeholder = "输入 SQL，例如 SELECT VERSION();   Ctrl+Enter / F5 执行（选中文本时仅执行选区）";
+            _editor.Placeholder = "输入 SQL，例如 SELECT VERSION();   Ctrl+Enter / F5 执行（选中文本时仅执行选区）   Ctrl+Space 补全";
             AutomationProperties.SetAutomationId(_editor.Editor, "dbSqlEditor");
+            _editor.Editor.ContextMenu = BuildEditorMenu();
+            _editor.TextChanged += (_, _) =>
+            {
+                if (_suppressDirty || _dirty) return;
+                _dirty = true;
+                StatusChanged?.Invoke();
+            };
             _editor.EditorPreviewKeyDown += (_, e) =>
             {
+                if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S)
+                {
+                    e.Handled = true;
+                    SaveFile(saveAs: false);
+                    return;
+                }
+                if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.O)
+                {
+                    e.Handled = true;
+                    OpenFile();
+                    return;
+                }
                 bool ctrlEnter = e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control;
                 if (!ctrlEnter && e.Key != Key.F5) return;
                 e.Handled = true;
@@ -214,6 +278,7 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(_btnExec, "dbSqlPanelExec");
             _btnExec.Click += (_, _) => ShowPanel("exec");
             headerLeft.Children.Add(_btnExec);
+            headerLeft.Children.Add(_resultTabs);
             Grid.SetColumn(headerLeft, 0);
             headerGrid.Children.Add(headerLeft);
 
@@ -263,10 +328,8 @@ namespace wxd.files.wpf
             searchRow.Children.Add(_search);
             Grid.SetRow(searchRow, 0);
             dataGrid.Children.Add(searchRow);
-            AutomationProperties.SetAutomationId(_grid, "dbSqlResultGrid");
-            _grid.ClientSort = true;
-            Grid.SetRow(_grid, 1);
-            dataGrid.Children.Add(_grid);
+            _dataHost = dataGrid;
+            _grid = CreateResultGrid(0);
             _panelData = dataGrid;
             content.Children.Add(dataGrid);
 
@@ -345,6 +408,88 @@ namespace wxd.files.wpf
             return b;
         }
 
+        private DbResultGrid CreateResultGrid(int index)
+        {
+            var grid = new DbResultGrid { ClientSort = true };
+            AutomationProperties.SetAutomationId(grid, index == 0 ? "dbSqlResultGrid" : "dbSqlResultGrid" + index);
+            Grid.SetRow(grid, 1);
+            _dataHost.Children.Add(grid);
+            _grids.Add(grid);
+            return grid;
+        }
+
+        /// <summary>多结果集时在结果区顶部给出“结果 N”，每个有结果集的语句一个；只有一个结果集时保持原样不显示。</summary>
+        private void RebuildResultTabs()
+        {
+            _resultTabs.Children.Clear();
+            if (_resultSources.Count <= 1)
+            {
+                _resultTabs.Visibility = Visibility.Collapsed;
+                return;
+            }
+            _resultTabs.Visibility = Visibility.Visible;
+            for (int i = 0; i < _resultSources.Count; i++)
+            {
+                var st = _resultSources[i];
+                var btn = MakeButton("结果 " + (i + 1).ToString(CultureInfo.InvariantCulture) +
+                                     " · " + st.Result.Rows.Count.ToString(CultureInfo.InvariantCulture) + " 行");
+                btn.Margin = new Thickness(6, 0, 0, 0);
+                btn.ToolTip = FirstLine(st.Sql);
+                AutomationProperties.SetAutomationId(btn, "dbSqlResultTab" + (i + 1).ToString(CultureInfo.InvariantCulture));
+                int index = i;
+                btn.Click += (_, _) =>
+                {
+                    _activeResult = index;
+                    ApplyActiveGrid();
+                    ShowPanel("data");
+                    StatusChanged?.Invoke();
+                };
+                _resultTabs.Children.Add(btn);
+            }
+            ApplyResultTabStyles();
+        }
+
+        private void ApplyResultTabStyles()
+        {
+            for (int i = 0; i < _resultTabs.Children.Count; i++)
+            {
+                if (_resultTabs.Children[i] is not Button btn) continue;
+                btn.SetResourceReference(FrameworkElement.StyleProperty,
+                    i == _activeResult ? "TkButton" : "TkGhostButton");
+            }
+        }
+
+        private void ApplyActiveGrid()
+        {
+            if (_activeResult < 0 || _activeResult >= _resultSources.Count)
+            {
+                for (int i = 0; i < _grids.Count; i++)
+                    _grids[i].Visibility = i == 0 ? Visibility.Visible : Visibility.Collapsed;
+                _grid = _grids[0];
+                return;
+            }
+            for (int i = 0; i < _grids.Count; i++)
+                _grids[i].Visibility = i == _activeResult ? Visibility.Visible : Visibility.Collapsed;
+            _grid = _grids[_activeResult];
+            _grid.Filter = _search.Edit.Text;
+            _lastResult = _resultSources[_activeResult].Result;
+            ApplyResultTabStyles();
+        }
+
+        /// <summary>清掉所有结果集，只在第一个网格上显示一条消息（执行失败、清空编辑器时用）。</summary>
+        private void ResetResults(string message)
+        {
+            _resultSources = new List<DbStatementResult>();
+            _activeResult = -1;
+            _lastResult = null;
+            _resultTabs.Children.Clear();
+            _resultTabs.Visibility = Visibility.Collapsed;
+            for (int i = 0; i < _grids.Count; i++)
+                _grids[i].Visibility = i == 0 ? Visibility.Visible : Visibility.Collapsed;
+            _grid = _grids[0];
+            _grid.ShowMessage(message);
+        }
+
         private void ShowMoreMenu(UIElement anchor)
         {
             var menu = new ContextMenu { PlacementTarget = anchor, Placement = PlacementMode.Bottom };
@@ -353,8 +498,7 @@ namespace wxd.files.wpf
             {
                 if (_busy) return;
                 _editor.Text = "";
-                _grid.ShowMessage("输入 SQL 并选择连接后点击“执行”");
-                _lastResult = null;
+                ResetResults("输入 SQL 并选择连接后点击“执行”");
                 _statements = new List<DbStatementResult>();
                 _lastSql = "";
                 _elapsedMs = 0;
@@ -371,7 +515,189 @@ namespace wxd.files.wpf
             };
             menu.Items.Add(clear);
             menu.Items.Add(copy);
+            menu.Items.Add(DbSqlSnippets.BuildMenu(_editor));
             menu.IsOpen = true;
+        }
+
+        /// <summary>编辑器右键：默认菜单被顶替，剪贴板三项要自己补上。</summary>
+        private ContextMenu BuildEditorMenu()
+        {
+            var menu = new ContextMenu();
+            var cut = new MenuItem { Header = "剪切" };
+            cut.Click += (_, _) => _editor.Editor.Cut();
+            var copy = new MenuItem { Header = "复制" };
+            copy.Click += (_, _) => _editor.Editor.Copy();
+            var paste = new MenuItem { Header = "粘贴" };
+            paste.Click += (_, _) => _editor.Editor.Paste();
+            menu.Items.Add(cut);
+            menu.Items.Add(copy);
+            menu.Items.Add(paste);
+            menu.Items.Add(new Separator());
+            menu.Items.Add(DbSqlSnippets.BuildMenu(_editor));
+            return menu;
+        }
+
+        /// <summary>填入 SQL 文本（模板或外部脚本），不绑定文件，也不算已修改。</summary>
+        internal void SetSql(string sql)
+        {
+            _suppressDirty = true;
+            try { _editor.Text = sql; }
+            finally { _suppressDirty = false; }
+            _dirty = false;
+            StatusChanged?.Invoke();
+        }
+
+        internal void FocusEditor() => _editor.Focus();
+
+        internal Task RunAsync() => ExecuteAsync();
+
+        /// <summary>载入 SQL 文件并绑定到当前页签；启动时恢复上次保存的 SQL 也走这里。</summary>
+        public bool LoadFile(string path, out string error)
+        {
+            error = "";
+            try
+            {
+                string text = TextFileReader.ReadAllText(path);
+                Encoding encoding = TextFileReader.DetectEncoding(path);
+                _suppressDirty = true;
+                try { _editor.Text = text; }
+                finally { _suppressDirty = false; }
+                _filePath = path;
+                _fileEncoding = encoding;
+                _dirty = false;
+                _host.RememberSqlFile(path);
+                StatusChanged?.Invoke();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private void OpenFile()
+        {
+            if (_busy || _disposed) return;
+            if (_dirty && (_editor.Text ?? "").Length > 0 &&
+                Alert.ShowConfirm(_host.Owner, "编辑器里的 SQL 还没保存，打开文件会替换它。继续吗？", "打开 SQL 文件")
+                != MessageBoxResult.Yes) return;
+
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "打开 SQL 文件",
+                Filter = "SQL 脚本 (*.sql)|*.sql|所有文件 (*.*)|*.*"
+            };
+            ApplyStartDirectory(dialog);
+            if (dialog.ShowDialog(_host.Owner) != true) return;
+            if (LoadFile(dialog.FileName, out string error))
+                _host.SetStatus("已打开 " + dialog.FileName, false, true);
+            else
+                _host.SetStatus("打开失败：" + error, true, full: error);
+        }
+
+        private void SaveFile(bool saveAs)
+        {
+            if (_busy || _disposed) return;
+            string path;
+            if (saveAs)
+            {
+                var dialog = new Microsoft.Win32.SaveFileDialog
+                {
+                    Title = "保存 SQL 文件",
+                    Filter = "SQL 脚本 (*.sql)|*.sql|所有文件 (*.*)|*.*",
+                    DefaultExt = "sql",
+                    AddExtension = true,
+                    FileName = string.IsNullOrEmpty(_filePath) ? DefaultSqlFileName : Path.GetFileName(_filePath)
+                };
+                ApplyStartDirectory(dialog);
+                if (dialog.ShowDialog(_host.Owner) != true) return;
+                path = dialog.FileName;
+            }
+            else
+            {
+                string directory = SqlDirectory();
+                string? name = InputDialog.Prompt(_host.Owner, "保存 SQL",
+                    "保存到 " + directory + "\n文件名：",
+                    string.IsNullOrEmpty(_filePath) ? DefaultSqlFileName : Path.GetFileName(_filePath));
+                if (name == null) return;
+                path = Path.Combine(directory, NormalizeSqlFileName(name));
+                if (File.Exists(path) &&
+                    Alert.ShowConfirm(_host.Owner, "文件已存在，覆盖吗？\n" + path, "保存 SQL") != MessageBoxResult.Yes) return;
+                try
+                {
+                    Directory.CreateDirectory(directory);
+                }
+                catch (Exception ex)
+                {
+                    _host.SetStatus("保存失败：" + ex.Message, true, full: ex.Message);
+                    return;
+                }
+            }
+            if (!AtomicFileWriter.TryWriteAllText(path, _editor.Text ?? "", _fileEncoding, out string error))
+            {
+                _host.SetStatus("保存失败：" + error, true, full: error);
+                return;
+            }
+            _filePath = path;
+            _dirty = false;
+            _host.RememberSqlFile(path);
+            _host.SetStatus("已保存 " + path, false, true);
+            StatusChanged?.Invoke();
+        }
+
+        private const string DefaultSqlFileName = "新建查询.sql";
+
+        /// <summary>SQL 落盘目录：{exe}\.wxd-work\db-sql\连接名\数据库名\，和连接档案、筛选同一套工作目录。</summary>
+        private string SqlDirectory() => SqlDirectoryOf(_host.ActiveProfile?.Name, _host.CurrentDatabase);
+
+        internal static string SqlDirectoryOf(string? connectionName, string? database)
+        {
+            string connection = SanitizePathSegment(string.IsNullOrEmpty(connectionName) ? "未连接" : connectionName!);
+            string db = SanitizePathSegment(string.IsNullOrEmpty(database) ? "未选择数据库" : database!);
+            return Path.Combine(AppContext.BaseDirectory, ".wxd-work", "db-sql", connection, db);
+        }
+
+        /// <summary>某连接+库下已保存的 SQL 文件（按名字排序）。</summary>
+        internal static List<string> SavedSqlFiles(string? connectionName, string? database)
+        {
+            try
+            {
+                string dir = SqlDirectoryOf(connectionName, database);
+                return Directory.Exists(dir)
+                    ? Directory.GetFiles(dir, "*.sql").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList()
+                    : new List<string>();
+            }
+            catch (Exception)
+            {
+                return new List<string>();
+            }
+        }
+
+        internal string? FilePath => _filePath;
+
+        private static string NormalizeSqlFileName(string input)
+        {
+            string name = input.Trim();
+            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+            if (name.Length == 0) name = DefaultSqlFileName;
+            if (!name.EndsWith(".sql", StringComparison.OrdinalIgnoreCase)) name += ".sql";
+            return name;
+        }
+
+        private static string SanitizePathSegment(string value)
+        {
+            string segment = value.Trim();
+            foreach (char c in Path.GetInvalidFileNameChars()) segment = segment.Replace(c, '_');
+            if (segment.Length == 0 || segment == "." || segment == "..") segment = "_";
+            return segment;
+        }
+
+        private void ApplyStartDirectory(Microsoft.Win32.FileDialog dialog)
+        {
+            if (string.IsNullOrEmpty(_filePath)) return;
+            string? dir = Path.GetDirectoryName(_filePath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) dialog.InitialDirectory = dir;
         }
 
         public void RefreshHostState()
@@ -393,6 +719,13 @@ namespace wxd.files.wpf
             finally
             {
                 _suppressSelectors = false;
+            }
+            _editor.CloseCompletion();
+            string conn = _host.ActiveProfile?.Name ?? "";
+            if (!string.Equals(conn, _lastCatalogConn, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastCatalogConn = conn;
+                _catalog.Invalidate();
             }
             StatusChanged?.Invoke();
         }
@@ -510,8 +843,7 @@ namespace wxd.files.wpf
             {
                 if (_disposed) return;
                 _statements = new List<DbStatementResult>();
-                _lastResult = null;
-                _grid.ShowMessage("执行失败\n" + ex.Message);
+                ResetResults("执行失败\n" + ex.Message);
                 RebuildExecList();
                 ShowPanel("data");
                 _host.SetStatus("执行失败：" + FirstLine(ex.Message), true, full: ex.Message);
@@ -528,19 +860,26 @@ namespace wxd.files.wpf
         {
             _statements = statements;
             _lastSql = CurrentSql();
-            var display = statements.LastOrDefault(s => s.Result.HasResultSet) ?? statements.LastOrDefault();
-            if (display != null && display.Result.HasResultSet)
+            _resultSources = statements.Where(s => s.Result.HasResultSet).ToList();
+            while (_grids.Count < _resultSources.Count) CreateResultGrid(_grids.Count);
+            for (int i = 0; i < _resultSources.Count; i++)
+                _grids[i].SetResult(_resultSources[i].Result);
+
+            if (_resultSources.Count > 0)
             {
-                _lastResult = display.Result;
-                _grid.SetResult(display.Result);
+                _activeResult = _resultSources.Count - 1;
+                _lastResult = _resultSources[_activeResult].Result;
             }
             else
             {
+                _activeResult = -1;
                 _lastResult = null;
                 long affected = statements.Where(s => !s.Result.HasResultSet)
                     .Sum(s => Math.Max(0, s.Result.AffectedRows));
-                _grid.ShowMessage(affected > 0 ? $"执行成功，影响 {affected} 行" : "执行完成");
+                _grids[0].ShowMessage(affected > 0 ? $"执行成功，影响 {affected} 行" : "执行完成");
             }
+            RebuildResultTabs();
+            ApplyActiveGrid();
             _btnExec.Content = "执行 " + statements.Count.ToString(CultureInfo.InvariantCulture);
             RebuildExecList();
             _txtSummary.Text = BuildSummaryText(error);
@@ -559,6 +898,7 @@ namespace wxd.files.wpf
                     .Sum(s => Math.Max(0, s.Result.AffectedRows));
                 sb.Append(affected > 0 ? $"影响 {affected} 行" : "执行成功");
             }
+            if (_resultSources.Count > 1) sb.Append($" · {_resultSources.Count} 个结果集");
             sb.Append($" · {_elapsedMs:0} ms");
             return sb.ToString();
         }
@@ -577,6 +917,30 @@ namespace wxd.files.wpf
                     : $"影响 {Math.Max(0, st.Result.AffectedRows)} 行";
                 sb.Append($"\n#{i + 1} {type} · {result} · {st.Elapsed.TotalMilliseconds:0} ms");
                 if (!string.IsNullOrEmpty(st.Error)) sb.Append(" · 失败：").Append(FirstLine(st.Error));
+                string one = OneLine(st.Sql);
+                if (one.Length > 0) sb.Append("\n    ").Append(one);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>把语句压成一行显示，多行 SQL 在摘要里更好对齐。</summary>
+        private static string OneLine(string sql)
+        {
+            var sb = new StringBuilder();
+            bool pendingSpace = false;
+            foreach (char ch in sql ?? "")
+            {
+                if (char.IsWhiteSpace(ch))
+                {
+                    pendingSpace = sb.Length > 0;
+                    continue;
+                }
+                if (pendingSpace)
+                {
+                    sb.Append(' ');
+                    pendingSpace = false;
+                }
+                sb.Append(ch);
             }
             return sb.ToString();
         }
@@ -620,7 +984,23 @@ namespace wxd.files.wpf
                     : $"影响 {Math.Max(0, st.Result.AffectedRows)} 行", 2));
                 grid.Children.Add(MakeCell($"{st.Elapsed.TotalMilliseconds:0}ms", 3, muted: true));
                 grid.Children.Add(MakeCell(failed ? st.Error : "成功", 4, danger: failed, wrap: true));
-                row.Child = grid;
+                var stack = new StackPanel { Orientation = Orientation.Vertical };
+                stack.Children.Add(grid);
+                string one = OneLine(st.Sql);
+                if (one.Length > 0)
+                {
+                    var sqlText = new TextBlock
+                    {
+                        Text = one,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 3, 8, 0)
+                    };
+                    sqlText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+                    sqlText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontMono");
+                    sqlText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeMono");
+                    stack.Children.Add(sqlText);
+                }
+                row.Child = stack;
                 _execList.Children.Add(row);
             }
         }
@@ -704,6 +1084,8 @@ namespace wxd.files.wpf
                     .Sum(s => Math.Max(0, s.Result.AffectedRows));
                 rows = affected > 0 ? $"影响 {affected} 行" : "执行成功";
             }
+            if (_resultSources.Count > 1)
+                rows = rows.Length > 0 ? rows + $" · {_resultSources.Count} 个结果集" : $"{_resultSources.Count} 个结果集";
             return new DbStatusInfo
             {
                 RowsText = rows,
@@ -788,6 +1170,9 @@ namespace wxd.files.wpf
             try { _cts?.Cancel(); } catch { }
             try { _cts?.Dispose(); } catch { }
             _cts = null;
+            _editor.Schema = null;
+            _editor.CloseCompletion();
+            _catalog.Dispose();
         }
     }
 }

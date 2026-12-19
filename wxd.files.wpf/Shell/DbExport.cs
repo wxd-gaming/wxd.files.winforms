@@ -111,7 +111,7 @@ namespace wxd.files.wpf
             return sb.ToString();
         }
 
-        private static string CsvField(string? text)
+        public static string CsvField(string? text)
         {
             if (string.IsNullOrEmpty(text)) return "";
             bool quote = text.IndexOfAny(new[] { ',', '"', '\r', '\n' }) >= 0;
@@ -140,7 +140,7 @@ namespace wxd.files.wpf
             return sb.ToString();
         }
 
-        private static string JsonValue(object? value)
+        public static string JsonValue(object? value)
         {
             if (DbValueFormatter.IsNull(value)) return "null";
             switch (value)
@@ -160,7 +160,7 @@ namespace wxd.files.wpf
             }
         }
 
-        private static string JsonString(string? text)
+        public static string JsonString(string? text)
         {
             var sb = new StringBuilder((text?.Length ?? 0) + 2);
             sb.Append('"');

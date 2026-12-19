@@ -36,6 +36,8 @@ namespace wxd.files.wpf
         /// <summary>页签类型标记：SQL / 表 / 视图。</summary>
         string TabIcon { get; }
         string TabTitle { get; }
+        /// <summary>页签里有未提交/未保存内容时的提示文案，宿主据此在关闭前确认；没有内容可丢时返回 null。</summary>
+        string? PendingWorkWarning { get; }
         event Action? StatusChanged;
         DbStatusInfo GetStatus();
         /// <summary>宿主连接/当前库变化后刷新页签内的选择器与标题。</summary>
@@ -58,6 +60,8 @@ namespace wxd.files.wpf
         IReadOnlyList<DbConnectionProfile> Profiles { get; }
         Task ConnectAsync(DbConnectionProfile profile);
         Task SelectDatabaseAsync(string database);
+        /// <summary>记下最近一次打开/保存的 SQL 文件，下次启动时恢复到 SQL 页签。</summary>
+        void RememberSqlFile(string path);
         void SetStatus(string text, bool error = false, bool success = false, string? full = null);
     }
 

@@ -5,7 +5,7 @@ using wxd.files.winforms;
 
 namespace wxd.files.wpf
 {
-    /// <summary>DDL 展示/确认对话框：只读等宽 SQL + 复制；Confirm 模式带“执行修改”主按钮。</summary>
+    /// <summary>SQL 预览/确认对话框：只读等宽 SQL + 复制；Confirm 模式带主按钮，note 可替换底部提示（DDL/DML 通用）。</summary>
     internal sealed class DbDdlDialog : Window
     {
         private readonly TextBox _editor;
@@ -15,7 +15,7 @@ namespace wxd.files.wpf
         private readonly Button _btnCancel;
         private bool _confirmed;
 
-        private DbDdlDialog(string title, string ddl, string? confirmText)
+        private DbDdlDialog(string title, string ddl, string? confirmText, string? note)
         {
             Title = title;
             Width = 780;
@@ -43,9 +43,11 @@ namespace wxd.files.wpf
 
             _lblStatus = new TextBlock
             {
-                Text = confirmText != null ? "确认后将执行以上 DDL；MySQL DDL 不可回滚。" : "只读预览，可复制后到 SQL 查询页签修改执行。",
+                Text = note ?? (confirmText != null
+                    ? "确认后将执行以上 DDL；MySQL DDL 不可回滚。"
+                    : "只读预览，可复制后到 SQL 查询页签修改执行。"),
                 VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 12, 0)
             };
             _lblStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
@@ -55,7 +57,7 @@ namespace wxd.files.wpf
             barGrid.Children.Add(_lblStatus);
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-            _btnCopy = DialogUi.Btn("复制 DDL");
+            _btnCopy = DialogUi.Btn(note != null ? "复制 SQL" : "复制 DDL");
             _btnCopy.MinWidth = 88;
             _btnCopy.Margin = new Thickness(0, 0, 8, 0);
             System.Windows.Automation.AutomationProperties.SetAutomationId(_btnCopy, "dbDdlCopy");
@@ -96,6 +98,9 @@ namespace wxd.files.wpf
 
             // DDL 只读区域
             _editor = ToolUi.MakeEditor(readOnly: true);
+            // 预览要能一眼看完整条语句，长行折行比横向滚动好用
+            _editor.TextWrapping = TextWrapping.Wrap;
+            _editor.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             _editor.Text = (ddl ?? "").Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", "\r\n");
             _editor.CaretIndex = 0;
             _editor.SelectionLength = 0;
@@ -124,7 +129,7 @@ namespace wxd.files.wpf
             try
             {
                 Clipboard.SetText(_editor.Text ?? "");
-                _lblStatus.Text = "已复制 DDL 到剪贴板";
+                _lblStatus.Text = "已复制 SQL 到剪贴板";
                 _lblStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.SuccessFg");
             }
             catch (Exception ex)
@@ -136,7 +141,7 @@ namespace wxd.files.wpf
 
         public static void ShowDdl(Window? owner, string title, string ddl)
         {
-            var dlg = new DbDdlDialog(title, ddl, null);
+            var dlg = new DbDdlDialog(title, ddl, null, null);
             if (owner != null)
             {
                 dlg.Owner = owner;
@@ -145,9 +150,10 @@ namespace wxd.files.wpf
             dlg.ShowDialog();
         }
 
-        public static bool Confirm(Window? owner, string title, string ddl, string confirmText = "执行修改")
+        public static bool Confirm(Window? owner, string title, string ddl, string confirmText = "执行修改",
+            string? note = null)
         {
-            var dlg = new DbDdlDialog(title, ddl, confirmText);
+            var dlg = new DbDdlDialog(title, ddl, confirmText, note);
             if (owner != null)
             {
                 dlg.Owner = owner;

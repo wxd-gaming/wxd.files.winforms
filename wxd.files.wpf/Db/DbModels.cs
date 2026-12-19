@@ -77,6 +77,17 @@ namespace wxd.files.winforms
         public string Engine { get; set; } = "";
         public long RowsEstimate { get; set; }
         public string Comment { get; set; } = "";
+        /// <summary>表级字符集；视图为空。</summary>
+        public string Charset { get; set; } = "";
+        public string Collation { get; set; } = "";
+        public long DataBytes { get; set; }
+        public long IndexBytes { get; set; }
+        /// <summary>可回收的碎片空间（DATA_FREE）。</summary>
+        public long FreeBytes { get; set; }
+        public long TotalBytes => DataBytes + IndexBytes;
+        public DateTime? CreateTime { get; set; }
+        /// <summary>最后更新时间；InnoDB 未记录时为空。</summary>
+        public DateTime? UpdateTime { get; set; }
         public bool IsView => TableType.Contains("VIEW", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -103,6 +114,70 @@ namespace wxd.files.winforms
         public string IndexType { get; set; } = "";
         public List<string> Columns { get; set; } = new();
         public string ColumnsText => string.Join(", ", Columns);
+    }
+
+    /// <summary>表的一个外键：本表列 → 引用库.引用表(引用列)，含级联动作。</summary>
+    internal sealed class DbForeignKeyInfo
+    {
+        public string Name { get; set; } = "";
+        public List<string> Columns { get; set; } = new();
+        public string ColumnsText => string.Join(", ", Columns);
+        public string ReferencedDatabase { get; set; } = "";
+        public string ReferencedTable { get; set; } = "";
+        public List<string> ReferencedColumns { get; set; } = new();
+        public string ReferencedColumnsText => string.Join(", ", ReferencedColumns);
+        public string OnDelete { get; set; } = "";
+        public string OnUpdate { get; set; } = "";
+    }
+
+    /// <summary>服务端连接与线程状态：当前连接数、历史峰值与配置上限。</summary>
+    internal sealed class DbServerStatus
+    {
+        public long ThreadsConnected { get; set; }
+        public long ThreadsRunning { get; set; }
+        public long MaxUsedConnections { get; set; }
+        /// <summary>max_connections：服务端连接上限。</summary>
+        public long MaxConnections { get; set; }
+        /// <summary>max_user_connections：单用户连接上限，0 表示不限制。</summary>
+        public long MaxUserConnections { get; set; }
+        public long UptimeSeconds { get; set; }
+        public long AbortedConnects { get; set; }
+    }
+
+    /// <summary>单个数据库的预估大小与基础信息（information_schema 聚合值）。</summary>
+    internal sealed class DbDatabaseInfo
+    {
+        public string Name { get; set; } = "";
+        public string Charset { get; set; } = "";
+        public string Collation { get; set; } = "";
+        public long TableCount { get; set; }
+        public long ViewCount { get; set; }
+        public long DataBytes { get; set; }
+        public long IndexBytes { get; set; }
+        /// <summary>可回收的碎片空间（DATA_FREE）。</summary>
+        public long FreeBytes { get; set; }
+        public long TotalBytes => DataBytes + IndexBytes;
+    }
+
+    /// <summary>原样写进 SQL 的表达式（如 CURRENT_TIMESTAMP），不加引号。</summary>
+    internal sealed class DbRawSqlLiteral
+    {
+        public DbRawSqlLiteral(string text) { Text = text ?? ""; }
+        public string Text { get; }
+    }
+
+    /// <summary>服务端字符集及其默认排序规则。</summary>
+    internal sealed class DbCharsetInfo
+    {
+        public string Name { get; set; } = "";
+        public string DefaultCollation { get; set; } = "";
+    }
+
+    /// <summary>服务端排序规则及其所属字符集。</summary>
+    internal sealed class DbCollationInfo
+    {
+        public string Charset { get; set; } = "";
+        public string Name { get; set; } = "";
     }
 
     internal sealed class DbQueryException : Exception
@@ -153,6 +228,8 @@ namespace wxd.files.winforms
                     return m.ToString(CultureInfo.InvariantCulture);
                 case Guid g:
                     return g.ToString();
+                case DbRawSqlLiteral raw:
+                    return raw.Text;
                 default:
                     return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
             }
@@ -196,6 +273,8 @@ namespace wxd.files.winforms
                     return "'" + dto.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture) + "'";
                 case TimeSpan ts:
                     return "'" + EscapeSqlString(ts.ToString()) + "'";
+                case DbRawSqlLiteral raw:
+                    return raw.Text;
                 default:
                     return "'" + EscapeSqlString(Format(value)) + "'";
             }

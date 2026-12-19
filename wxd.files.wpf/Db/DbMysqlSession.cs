@@ -189,12 +189,141 @@ namespace wxd.files.winforms
             return list;
         }
 
+        /// <summary>服务端连接数、线程与连接上限；无权限或变量缺失时对应项为 0。</summary>
+        public async Task<DbServerStatus> GetServerStatusAsync(CancellationToken ct = default)
+        {
+            var status = new DbServerStatus();
+            var values = await ReadVariablesAsync(
+                "SHOW GLOBAL STATUS WHERE Variable_name IN " +
+                "('Threads_connected','Threads_running','Max_used_connections','Uptime','Aborted_connects')", ct)
+                .ConfigureAwait(false);
+            status.ThreadsConnected = ReadLong(values, "Threads_connected");
+            status.ThreadsRunning = ReadLong(values, "Threads_running");
+            status.MaxUsedConnections = ReadLong(values, "Max_used_connections");
+            status.UptimeSeconds = ReadLong(values, "Uptime");
+            status.AbortedConnects = ReadLong(values, "Aborted_connects");
+
+            var variables = await ReadVariablesAsync(
+                "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('max_connections','max_user_connections')", ct)
+                .ConfigureAwait(false);
+            status.MaxConnections = ReadLong(variables, "max_connections");
+            status.MaxUserConnections = ReadLong(variables, "max_user_connections");
+            return status;
+        }
+
+        /// <summary>当前库被删除后清掉缓存（服务端已无当前库）。</summary>
+        public void ForgetCurrentDatabase() => CurrentDatabase = null;
+
+        public async Task<List<DbCharsetInfo>> GetCharsetsAsync(CancellationToken ct = default)
+        {
+            var list = new List<DbCharsetInfo>();
+            const string sql =
+                "SELECT CHARACTER_SET_NAME, DEFAULT_COLLATE_NAME FROM information_schema.CHARACTER_SETS " +
+                "ORDER BY CHARACTER_SET_NAME";
+            using var cmd = CreateCommand(sql);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (reader.IsDBNull(0)) continue;
+                list.Add(new DbCharsetInfo
+                {
+                    Name = reader.GetString(0),
+                    DefaultCollation = reader.IsDBNull(1) ? "" : reader.GetString(1)
+                });
+            }
+            return list;
+        }
+
+        public async Task<List<DbCollationInfo>> GetCollationsAsync(CancellationToken ct = default)
+        {
+            var list = new List<DbCollationInfo>();
+            const string sql =
+                "SELECT CHARACTER_SET_NAME, COLLATION_NAME FROM information_schema.COLLATIONS " +
+                "ORDER BY CHARACTER_SET_NAME, COLLATION_NAME";
+            using var cmd = CreateCommand(sql);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (reader.IsDBNull(0) || reader.IsDBNull(1)) continue;
+                list.Add(new DbCollationInfo
+                {
+                    Charset = reader.GetString(0),
+                    Name = reader.GetString(1)
+                });
+            }
+            return list;
+        }
+
+        /// <summary>各数据库预估大小（数据+索引）与基础信息，按大小降序。</summary>
+        public async Task<List<DbDatabaseInfo>> GetDatabaseInfosAsync(CancellationToken ct = default)
+        {
+            var list = new List<DbDatabaseInfo>();
+            const string sql =
+                "SELECT s.SCHEMA_NAME, IFNULL(s.DEFAULT_CHARACTER_SET_NAME, ''), IFNULL(s.DEFAULT_COLLATION_NAME, ''), " +
+                "IFNULL(t.table_count, 0), IFNULL(t.view_count, 0), " +
+                "IFNULL(t.data_bytes, 0), IFNULL(t.index_bytes, 0), IFNULL(t.free_bytes, 0) " +
+                "FROM information_schema.SCHEMATA s LEFT JOIN (" +
+                "SELECT TABLE_SCHEMA, " +
+                "SUM(CASE WHEN TABLE_TYPE IN ('VIEW', 'SYSTEM VIEW') THEN 0 ELSE 1 END) AS table_count, " +
+                "SUM(CASE WHEN TABLE_TYPE IN ('VIEW', 'SYSTEM VIEW') THEN 1 ELSE 0 END) AS view_count, " +
+                "SUM(IFNULL(DATA_LENGTH, 0)) AS data_bytes, SUM(IFNULL(INDEX_LENGTH, 0)) AS index_bytes, " +
+                "SUM(IFNULL(DATA_FREE, 0)) AS free_bytes " +
+                "FROM information_schema.TABLES GROUP BY TABLE_SCHEMA) t ON t.TABLE_SCHEMA = s.SCHEMA_NAME " +
+                "ORDER BY (IFNULL(t.data_bytes, 0) + IFNULL(t.index_bytes, 0)) DESC, s.SCHEMA_NAME";
+            using var cmd = CreateCommand(sql);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var info = new DbDatabaseInfo
+                {
+                    Name = reader.IsDBNull(0) ? "" : reader.GetString(0),
+                    Charset = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    Collation = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    TableCount = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
+                    ViewCount = reader.IsDBNull(4) ? 0 : Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture),
+                    DataBytes = reader.IsDBNull(5) ? 0 : Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture),
+                    IndexBytes = reader.IsDBNull(6) ? 0 : Convert.ToInt64(reader.GetValue(6), CultureInfo.InvariantCulture),
+                    FreeBytes = reader.IsDBNull(7) ? 0 : Convert.ToInt64(reader.GetValue(7), CultureInfo.InvariantCulture)
+                };
+                if (info.Name.Length > 0) list.Add(info);
+            }
+            return list;
+        }
+
+        private async Task<Dictionary<string, string>> ReadVariablesAsync(string sql, CancellationToken ct)
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            using var cmd = CreateCommand(sql);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (reader.IsDBNull(0)) continue;
+                string name = Convert.ToString(reader.GetValue(0), CultureInfo.InvariantCulture) ?? "";
+                if (name.Length == 0) continue;
+                map[name] = reader.IsDBNull(1)
+                    ? ""
+                    : Convert.ToString(reader.GetValue(1), CultureInfo.InvariantCulture) ?? "";
+            }
+            return map;
+        }
+
+        private static long ReadLong(Dictionary<string, string> values, string name)
+            => values.TryGetValue(name, out string? text) &&
+               long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long value)
+                ? value
+                : 0;
+
         public async Task<List<DbTableInfo>> GetTablesAsync(string database, CancellationToken ct = default)
         {
             var list = new List<DbTableInfo>();
             const string sql =
-                "SELECT TABLE_NAME, TABLE_TYPE, IFNULL(ENGINE, ''), IFNULL(TABLE_ROWS, 0), IFNULL(TABLE_COMMENT, '') " +
-                "FROM information_schema.TABLES WHERE TABLE_SCHEMA = @db ORDER BY TABLE_NAME";
+                "SELECT t.TABLE_NAME, t.TABLE_TYPE, IFNULL(t.ENGINE, ''), IFNULL(t.TABLE_ROWS, 0), IFNULL(t.TABLE_COMMENT, ''), " +
+                "IFNULL(c.CHARACTER_SET_NAME, ''), IFNULL(t.TABLE_COLLATION, ''), " +
+                "IFNULL(t.DATA_LENGTH, 0), IFNULL(t.INDEX_LENGTH, 0), IFNULL(t.DATA_FREE, 0), " +
+                "t.CREATE_TIME, t.UPDATE_TIME " +
+                "FROM information_schema.TABLES t " +
+                "LEFT JOIN information_schema.COLLATIONS c ON c.COLLATION_NAME = t.TABLE_COLLATION " +
+                "WHERE t.TABLE_SCHEMA = @db ORDER BY t.TABLE_NAME";
             using var cmd = CreateCommand(sql);
             AddParameter(cmd, "@db", database);
             using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -206,11 +335,29 @@ namespace wxd.files.winforms
                     TableType = reader.IsDBNull(1) ? "BASE TABLE" : reader.GetString(1),
                     Engine = reader.IsDBNull(2) ? "" : reader.GetString(2),
                     RowsEstimate = reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
-                    Comment = reader.IsDBNull(4) ? "" : reader.GetString(4)
+                    Comment = reader.IsDBNull(4) ? "" : reader.GetString(4),
+                    Charset = reader.IsDBNull(5) ? "" : reader.GetString(5),
+                    Collation = reader.IsDBNull(6) ? "" : reader.GetString(6),
+                    DataBytes = reader.IsDBNull(7) ? 0 : Convert.ToInt64(reader.GetValue(7), CultureInfo.InvariantCulture),
+                    IndexBytes = reader.IsDBNull(8) ? 0 : Convert.ToInt64(reader.GetValue(8), CultureInfo.InvariantCulture),
+                    FreeBytes = reader.IsDBNull(9) ? 0 : Convert.ToInt64(reader.GetValue(9), CultureInfo.InvariantCulture),
+                    CreateTime = ReadDateTime(reader, 10),
+                    UpdateTime = ReadDateTime(reader, 11)
                 };
                 if (info.Name.Length > 0) list.Add(info);
             }
             return list;
+        }
+
+        private static DateTime? ReadDateTime(DbDataReader reader, int ordinal)
+        {
+            if (reader.IsDBNull(ordinal)) return null;
+            object value = reader.GetValue(ordinal);
+            if (value is DateTime time) return time;
+            string text = Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+            return DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsed)
+                ? parsed
+                : null;
         }
 
         public async Task<List<DbColumnInfo>> GetColumnsAsync(string database, string table,
@@ -281,6 +428,48 @@ namespace wxd.files.winforms
                 .OrderBy(i => i.Primary ? 0 : 1)
                 .ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList();
+        }
+
+        /// <summary>表的外键（含引用列与级联动作）；同一外键的多列按 ORDINAL_POSITION 合并。</summary>
+        public async Task<List<DbForeignKeyInfo>> GetForeignKeysAsync(string database, string table,
+            CancellationToken ct = default)
+        {
+            var map = new Dictionary<string, DbForeignKeyInfo>(StringComparer.OrdinalIgnoreCase);
+            var order = new List<string>();
+            const string sql =
+                "SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, IFNULL(k.REFERENCED_TABLE_SCHEMA, ''), " +
+                "k.REFERENCED_TABLE_NAME, IFNULL(k.REFERENCED_COLUMN_NAME, ''), " +
+                "IFNULL(r.DELETE_RULE, ''), IFNULL(r.UPDATE_RULE, '') " +
+                "FROM information_schema.KEY_COLUMN_USAGE k " +
+                "LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS r " +
+                "ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME " +
+                "WHERE k.TABLE_SCHEMA = @db AND k.TABLE_NAME = @table AND k.REFERENCED_TABLE_NAME IS NOT NULL " +
+                "ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION";
+            using var cmd = CreateCommand(sql);
+            AddParameter(cmd, "@db", database);
+            AddParameter(cmd, "@table", table);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                string name = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                if (name.Length == 0) continue;
+                if (!map.TryGetValue(name, out var info))
+                {
+                    info = new DbForeignKeyInfo
+                    {
+                        Name = name,
+                        ReferencedDatabase = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                        ReferencedTable = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                        OnDelete = reader.IsDBNull(5) ? "" : reader.GetString(5),
+                        OnUpdate = reader.IsDBNull(6) ? "" : reader.GetString(6)
+                    };
+                    map[name] = info;
+                    order.Add(name);
+                }
+                if (!reader.IsDBNull(1)) info.Columns.Add(reader.GetString(1));
+                if (!reader.IsDBNull(4)) info.ReferencedColumns.Add(reader.GetString(4));
+            }
+            return order.Select(n => map[n]).ToList();
         }
 
         public async Task<string> GetTableDdlAsync(string database, string table, bool isView,
@@ -406,6 +595,28 @@ namespace wxd.files.winforms
             return Convert.ToInt64(value, CultureInfo.InvariantCulture);
         }
 
+        /// <summary>流式读取查询结果：先回调列名，再逐行回调，导出时不把整表载入内存。</summary>
+        public async Task<long> StreamRowsAsync(string sql, Action<IReadOnlyList<string>> onColumns,
+            Action<object?[]> onRow, CancellationToken ct = default)
+        {
+            using var cmd = CreateCommand(sql);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            var names = new List<string>(reader.FieldCount);
+            for (int i = 0; i < reader.FieldCount; i++) names.Add(reader.GetName(i) ?? "");
+            onColumns(names);
+            long count = 0;
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var row = new object?[reader.FieldCount];
+                for (int i = 0; i < row.Length; i++)
+                    row[i] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                onRow(row);
+                count++;
+                if ((count & 0x3FF) == 0) ct.ThrowIfCancellationRequested();
+            }
+            return count;
+        }
+
         public async Task<DbExecutionResult> ExecuteSqlAsync(string sql, int maxRows = 500,
             CancellationToken ct = default)
         {
@@ -460,6 +671,36 @@ namespace wxd.files.winforms
             sw.Stop();
             result.Elapsed = sw.Elapsed;
             return result;
+        }
+
+        /// <summary>
+        /// 在一个事务里按顺序执行多条 DML；任一条失败即整体回滚并抛出原异常。返回每条语句的影响行数。
+        /// </summary>
+        public async Task<List<long>> ExecuteTransactionAsync(IReadOnlyList<string> statements,
+            CancellationToken ct = default)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(DbMysqlSession));
+            var affected = new List<long>(statements.Count);
+            if (statements.Count == 0) return affected;
+
+            using DbTransaction tx = Connection.BeginTransaction();
+            try
+            {
+                foreach (string sql in statements)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    using var cmd = CreateCommand(sql);
+                    cmd.Transaction = tx;
+                    affected.Add(await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false));
+                }
+                await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                throw;
+            }
+            return affected;
         }
 
         /// <summary>跳过前导空白与注释后取出首个关键字（大写）；取不到返回空串。</summary>

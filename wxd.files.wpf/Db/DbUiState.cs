@@ -8,6 +8,8 @@ namespace wxd.files.winforms
     internal sealed class DbUiState
     {
         public string LastProfileId { get; set; } = "";
+        /// <summary>最近一次打开/保存的 SQL 文件；下次启动时载入第一个 SQL 页签。</summary>
+        public string LastSqlFile { get; set; } = "";
         public bool SidebarVisible { get; set; } = true;
         public bool RightPanelVisible { get; set; } = true;
         public string RightPanelMode { get; set; } = "info";

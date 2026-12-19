@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,7 +24,7 @@ namespace wxd.files.wpf
     /// </summary>
     public partial class DbWindow : Window, IDbWorkspaceHost
     {
-        private enum DbNodeKind { Connection, Database, Group, Table, Column, Index, Message }
+        private enum DbNodeKind { Connection, Database, Group, Table, Column, Index, Message, QueryGroup, QueryFile }
 
         private sealed class DbNodeTag
         {
@@ -35,6 +37,8 @@ namespace wxd.files.wpf
             public bool IsView;
             public bool Loaded;
             public bool Loading;
+            public Func<Task>? Action;
+            public bool ExpanderTriggers;
         }
 
         private static readonly string[] PageSizeLabels = { "100 行/页", "200 行/页", "500 行/页", "1000 行/页" };
@@ -63,6 +67,7 @@ namespace wxd.files.wpf
         private DbMysqlSession? _session;
         private DbConnectionProfile? _activeProfile;
         private string? _currentDb;
+        private string _lastSqlFile = "";
         private CancellationTokenSource? _treeCts;
         private bool _connecting;
         private bool _sidebarVisible = true;
@@ -118,6 +123,7 @@ namespace wxd.files.wpf
             UpdateDriverButton();
             UpdateConnInfo();
             NewSqlTab();
+            RestoreLastSqlFile();
             SetStatus(_profiles.Count == 0
                 ? (_driverManager.IsInstalled
                     ? "点击“新建连接”添加 MySQL 连接"
@@ -126,8 +132,16 @@ namespace wxd.files.wpf
 
             Theme.Changed += OnThemeChanged;
             Loaded += OnWindowLoaded;
-            Closing += (_, _) =>
+            Closing += (_, e) =>
             {
+                int dirty = AllTabs().Count(v => !string.IsNullOrEmpty(v.PendingWorkWarning));
+                if (dirty > 0 && Alert.ShowConfirm(this,
+                        $"有 {dirty} 个页签存在未提交/未保存的修改，关闭会丢弃这些修改。是否继续？",
+                        "关闭数据库窗口") != MessageBoxResult.Yes)
+                {
+                    e.Cancel = true;
+                    return;
+                }
                 try { _treeCts?.Cancel(); } catch { }
                 try { _rightCts?.Cancel(); } catch { }
                 SaveUiState();
@@ -162,6 +176,11 @@ namespace wxd.files.wpf
         IReadOnlyList<DbConnectionProfile> IDbWorkspaceHost.Profiles => _profiles;
         Task IDbWorkspaceHost.ConnectAsync(DbConnectionProfile profile) => ConnectProfileAsync(profile);
         Task IDbWorkspaceHost.SelectDatabaseAsync(string database) => SelectDatabaseAsync(database);
+        void IDbWorkspaceHost.RememberSqlFile(string path)
+        {
+            _lastSqlFile = path ?? "";
+            RefreshQueryGroups();
+        }
         void IDbWorkspaceHost.SetStatus(string text, bool error, bool success, string? full)
             => SetStatus(text, error, success, full);
 
@@ -499,10 +518,10 @@ namespace wxd.files.wpf
                 Label = profile.Name
             };
             var item = new TreeViewItem { Header = BuildConnectionHeader(profile, active), Tag = tag };
+            tag.Action = () => ToggleConnectionAsync(profile);
             AutomationProperties.SetAutomationId(item, "dbNodeConnection_" + profile.Name);
             item.Items.Add(active ? MakePlaceholderNode() : MakeMessageNode("未连接（双击连接）"));
             item.Expanded += OnTreeItemExpanded;
-            AttachHeaderDoubleClick(item, () => ToggleConnectionAsync(profile));
             item.KeyDown += async (_, e) =>
             {
                 if (e.Key != Key.Enter) return;
@@ -563,7 +582,6 @@ namespace wxd.files.wpf
                 node.Header = BuildConnectionHeader(profile, active);
                 tag.Label = profile.Name;
                 AutomationProperties.SetAutomationId(node, "dbNodeConnection_" + profile.Name);
-                AttachHeaderDoubleClick(node, () => ToggleConnectionAsync(profile));
             }
         }
 
@@ -572,18 +590,19 @@ namespace wxd.files.wpf
             var tag = new DbNodeTag { Kind = DbNodeKind.Database, Database = database, Label = database };
             var item = new TreeViewItem
             {
-                Header = MakeTreeText(database, false, "双击或回车切换当前数据库；展开查看表/视图"),
+                Header = MakeTreeText(database, false, "双击或回车切换当前数据库，并在中间打开表/视图清单；展开查看表/视图与已保存查询"),
                 Tag = tag
             };
             AutomationProperties.SetAutomationId(item, "dbNodeDatabase_" + database);
+            tag.Action = () => ShowDatabaseTablesAsync(database);
+            tag.ExpanderTriggers = true;
             item.Items.Add(MakePlaceholderNode());
             item.Expanded += OnTreeItemExpanded;
-            AttachHeaderDoubleClick(item, () => SelectDatabaseAsync(database));
             item.KeyDown += async (_, e) =>
             {
                 if (e.Key != Key.Enter) return;
                 e.Handled = true;
-                await SelectDatabaseAsync(database);
+                await ShowDatabaseTablesAsync(database);
             };
             return item;
         }
@@ -616,10 +635,11 @@ namespace wxd.files.wpf
             if (!table.IsView) tip += $"\n估算行数：{table.RowsEstimate:N0}";
             if (!string.IsNullOrEmpty(table.Comment)) tip += "\n注释：" + table.Comment;
             var item = new TreeViewItem { Header = MakeTreeText(table.Name, false, tip), Tag = tag };
+            tag.Action = () => OpenTableTabAsync(database, table.Name, table.IsView);
+            tag.ExpanderTriggers = true;
             AutomationProperties.SetAutomationId(item, "dbNodeTable_" + table.Name);
             item.Items.Add(MakePlaceholderNode());
             item.Expanded += OnTreeItemExpanded;
-            AttachHeaderDoubleClick(item, () => OpenTableTabAsync(database, table.Name, table.IsView));
             item.KeyDown += async (_, e) =>
             {
                 if (e.Key != Key.Enter) return;
@@ -666,15 +686,162 @@ namespace wxd.files.wpf
             return new TreeViewItem { Header = MakeTreeText(text, false, tip), Tag = tag };
         }
 
-        private static void AttachHeaderDoubleClick(TreeViewItem item, Func<Task> action)
+        /// <summary>「查询 N」分组：列出 .wxd-work\db-sql\连接名\库名\ 下保存过的 SQL 文件。</summary>
+        private TreeViewItem CreateQueryGroupNode(string database)
         {
-            if (item.Header is not FrameworkElement fe) return;
-            fe.MouseLeftButtonDown += async (_, e) =>
+            var tag = new DbNodeTag { Kind = DbNodeKind.QueryGroup, Database = database, Label = "查询" };
+            var item = new TreeViewItem { Header = MakeTreeText("查询 0", muted: true), Tag = tag };
+            item.Expanded += (_, _) => FillQueryGroup(item, tag);
+            FillQueryGroup(item, tag);
+            return item;
+        }
+
+        private void FillQueryGroup(TreeViewItem item, DbNodeTag tag)
+        {
+            var files = DbSqlTabView.SavedSqlFiles(_activeProfile?.Name, tag.Database);
+            item.Header = MakeTreeText($"查询 {files.Count}", muted: true);
+            item.Items.Clear();
+            if (files.Count == 0)
             {
-                if (e.ClickCount != 2) return;
-                e.Handled = true;
-                try { await action(); } catch { }
+                item.Items.Add(MakeMessageNode("（在查询页签保存 SQL 后会出现在这里）"));
+                return;
+            }
+            foreach (string path in files) item.Items.Add(CreateQueryFileNode(tag.Database, path));
+        }
+
+        private TreeViewItem CreateQueryFileNode(string database, string path)
+        {
+            string name = System.IO.Path.GetFileName(path);
+            var tag = new DbNodeTag
+            {
+                Kind = DbNodeKind.QueryFile,
+                Database = database,
+                Table = path,
+                Label = name
             };
+            DateTime modified = DateTime.MinValue;
+            try { modified = File.GetLastWriteTime(path); } catch { }
+            string tip = path + (modified > DateTime.MinValue
+                ? "\n修改时间：" + modified.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+                : "") + "\n双击在查询页签打开";
+            var item = new TreeViewItem { Header = MakeTreeText(name, false, tip), Tag = tag };
+            tag.Action = () => OpenQueryFileTabAsync(path);
+            tag.ExpanderTriggers = true;
+            AutomationProperties.SetAutomationId(item, "dbNodeQuery_" + name);
+            item.KeyDown += async (_, e) =>
+            {
+                if (e.Key != Key.Enter) return;
+                e.Handled = true;
+                await OpenQueryFileTabAsync(path);
+            };
+            return item;
+        }
+
+        /// <summary>打开保存过的 SQL 文件：已有页签就切过去，否则新开页签载入。</summary>
+        private Task OpenQueryFileTabAsync(string path)
+        {
+            foreach (var obj in tabsMain.Items)
+            {
+                if (obj is not TabItem tab) continue;
+                if (tab.Content is DbSqlTabView sql && string.Equals(sql.FilePath, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    tabsMain.SelectedItem = tab;
+                    SetStatus("已切到页签 " + System.IO.Path.GetFileName(path), false, true);
+                    return Task.CompletedTask;
+                }
+            }
+            var view = OpenSqlTab();
+            if (!view.LoadFile(path, out string error))
+            {
+                SetStatus("打开失败：" + error, true, full: error);
+                return Task.CompletedTask;
+            }
+            _lastSqlFile = path;
+            SetStatus("已打开 " + path, false, true);
+            return Task.CompletedTask;
+        }
+
+        /// <summary>保存/打开 SQL 后刷新树里的「查询」分组，让新文件立刻出现。</summary>
+        private void RefreshQueryGroups()
+        {
+            bool changed = false;
+            foreach (var item in EnumerateTreeItems(treeObjects).ToList())
+            {
+                if (item.Tag is not DbNodeTag tag || tag.Kind != DbNodeKind.QueryGroup) continue;
+                FillQueryGroup(item, tag);
+                changed = true;
+            }
+            if (changed) ApplyTreeFilter();
+        }
+
+        /// <summary>
+        /// 双击整行都算数：表头文字、展开箭头、以及文字右侧的空白都按所在行解析。
+        /// 库/表节点连展开箭头一起吞掉第二次点击（节点只展开一次）；连接节点不认箭头，避免误连/误断。
+        /// </summary>
+        private async void OnTreePreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ClickCount != 2) return;
+            var position = e.GetPosition(treeObjects);
+            var direct = FindNodeAt(position);
+            var item = direct ?? FindRowAt(position);
+            if (item?.Tag is not DbNodeTag tag || tag.Action == null) return;
+            if (direct != null && !tag.ExpanderTriggers &&
+                IsInsideExpander(e.OriginalSource as DependencyObject, item)) return;
+            e.Handled = true;
+            try { await tag.Action(); }
+            catch (Exception ex) { SetStatus("操作失败：" + FirstLine(ex.Message), true, full: ex.Message); }
+        }
+
+        private static bool IsInsideExpander(DependencyObject? source, TreeViewItem item)
+        {
+            while (source != null && !ReferenceEquals(source, item))
+            {
+                if (source is ToggleButton) return true;
+                source = ParentOf(source);
+            }
+            return false;
+        }
+
+        private static DependencyObject? ParentOf(DependencyObject source)
+        {
+            if (source is Visual or System.Windows.Media.Media3D.Visual3D)
+            {
+                var parent = VisualTreeHelper.GetParent(source);
+                if (parent != null) return parent;
+            }
+            return source is FrameworkElement fe ? fe.Parent : (source as FrameworkContentElement)?.Parent;
+        }
+
+        /// <summary>点在节点右侧空白处时命中测试拿不到节点，改按行的矩形找最里层的那一行。</summary>
+        private TreeViewItem? FindRowAt(Point position)
+        {
+            TreeViewItem? best = null;
+            double bestArea = double.MaxValue;
+            foreach (var item in EnumerateTreeItems(treeObjects))
+            {
+                if (!item.IsVisible || item.ActualWidth <= 0 || item.ActualHeight <= 0) continue;
+                Point origin;
+                try { origin = item.TransformToAncestor(treeObjects).Transform(new Point(0, 0)); }
+                catch { continue; }
+                var rect = new Rect(origin, new Size(item.ActualWidth, item.ActualHeight));
+                if (!rect.Contains(position)) continue;
+                double area = rect.Width * rect.Height;
+                if (area >= bestArea) continue;
+                bestArea = area;
+                best = item;
+            }
+            return best;
+        }
+
+        private static IEnumerable<TreeViewItem> EnumerateTreeItems(DependencyObject root)
+        {
+            int count = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+                if (child is TreeViewItem item) yield return item;
+                foreach (var sub in EnumerateTreeItems(child)) yield return sub;
+            }
         }
 
         private async void OnTreeItemExpanded(object sender, RoutedEventArgs e)
@@ -785,6 +952,7 @@ namespace wxd.files.wpf
                     item.Items.Add(group);
                 }
                 if (tables.Count == 0) item.Items.Add(MakeMessageNode("（无表）"));
+                item.Items.Add(CreateQueryGroupNode(tag.Database));
                 tag.Loaded = true;
             }
             catch (OperationCanceledException) { }
@@ -909,6 +1077,7 @@ namespace wxd.files.wpf
                     bool active = _session != null && _activeProfile?.Id == profile.Id;
                     menu.Items.Add(ActionItem(active ? "断开" : "连接", () => _ = ToggleConnectionAsync(profile)));
                     menu.Items.Add(ActionItem("新建查询", NewSqlTab));
+                    if (active) menu.Items.Add(ActionItem("新建数据库…", () => _ = CreateDatabaseAsync()));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("编辑连接…", () => EditConnection(profile)));
                     menu.Items.Add(ActionItem("删除连接…", () => DeleteConnection(profile)));
@@ -919,6 +1088,16 @@ namespace wxd.files.wpf
                     menu.Items.Add(ActionItem("设为当前库", () => _ = SelectDatabaseAsync(tag.Database)));
                     menu.Items.Add(ActionItem("显示建库 DDL", () => _ = ShowDatabaseDdlAsync(tag.Database)));
                     menu.Items.Add(ActionItem("复制库名", () => CopyText(tag.Database)));
+                    menu.Items.Add(new Separator());
+                    menu.Items.Add(ActionItem("新建表…", () => _ = NewObjectTemplateAsync(tag.Database, isView: false)));
+                    menu.Items.Add(ActionItem("新建视图…", () => _ = NewObjectTemplateAsync(tag.Database, isView: true)));
+                    menu.Items.Add(ActionItem("新建查询", () => _ = NewQueryForDatabaseAsync(tag.Database)));
+                    menu.Items.Add(ActionItem("执行 SQL 文件…", () => _ = ExecuteSqlFileAsync(tag.Database)));
+                    menu.Items.Add(new Separator());
+                    menu.Items.Add(ActionItem("导出数据库…", () => _ = ExportDatabaseAsync(tag.Database)));
+                    menu.Items.Add(new Separator());
+                    menu.Items.Add(ActionItem("编辑数据库…", () => _ = EditDatabaseAsync(tag.Database)));
+                    menu.Items.Add(ActionItem("删除数据库…", () => _ = DropDatabaseAsync(tag.Database)));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("刷新", () => ReloadNode(item, tag)));
                     break;
@@ -933,6 +1112,11 @@ namespace wxd.files.wpf
                     menu.Items.Add(ActionItem(tag.IsView ? "查看视图 DDL" : "查看建表 DDL",
                         () => _ = ShowTableDdlAsync(tag.Database, tag.Table, tag.IsView)));
                     menu.Items.Add(new Separator());
+                    menu.Items.Add(ActionItem("导出表结构…",
+                        () => _ = ExportTableAsync(tag.Database, tag.Table, tag.IsView, DbDumpContent.Structure)));
+                    menu.Items.Add(ActionItem("导出表结构和数据…",
+                        () => _ = ExportTableAsync(tag.Database, tag.Table, tag.IsView, DbDumpContent.StructureAndData)));
+                    menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("复制表名", () => CopyText(tag.Table)));
                     menu.Items.Add(ActionItem("复制全限定名", () => CopyText(
                         DbValueFormatter.QuoteIdentifier(tag.Database) + "." +
@@ -940,6 +1124,7 @@ namespace wxd.files.wpf
                     if (!tag.IsView)
                     {
                         menu.Items.Add(new Separator());
+                        menu.Items.Add(ActionItem("复制表…", () => _ = CopyTableAsync(tag.Database, tag.Table)));
                         menu.Items.Add(ActionItem("重命名表…", () => _ = RenameTableAsync(tag.Database, tag.Table)));
                         menu.Items.Add(ActionItem("清空表…", () => _ = TruncateTableAsync(tag.Database, tag.Table)));
                     }
@@ -1071,6 +1256,50 @@ namespace wxd.files.wpf
             return Task.CompletedTask;
         }
 
+        /// <summary>双击库节点：切到该库，并在右栏列出表/视图及其基础信息。</summary>
+        private async Task ShowDatabaseTablesAsync(string database)
+        {
+            await SelectDatabaseAsync(database);
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            _rightOverride = new RightTarget { Kind = "database", Database = database };
+            ShowRightPanel("info");
+            OpenDatabaseTab(database, session);
+        }
+
+        /// <summary>库对象页签：表与视图的网格清单，同一个库只开一个页签。</summary>
+        private void OpenDatabaseTab(string database, DbMysqlSession session)
+        {
+            string key = "db:" + database;
+            foreach (var obj in tabsMain.Items)
+            {
+                if (obj is TabItem existing && string.Equals(existing.Tag as string, key, StringComparison.Ordinal))
+                {
+                    tabsMain.SelectedItem = existing;
+                    return;
+                }
+            }
+
+            var view = new DbTableListView(this, session, database,
+                (table, isView) => _ = OpenTableTabAsync(database, table, isView),
+                table => _ = CopyTableAsync(database, table));
+            var tab = new TabItem
+            {
+                Style = (Style)FindResource("TkToolTabItemLeft"),
+                Content = view,
+                Tag = view.TabKey
+            };
+            tab.Header = BuildTabHeader(view, tab);
+            view.StatusChanged += OnTabStatusChanged;
+            tabsMain.Items.Add(tab);
+            tabsMain.SelectedItem = tab;
+            RefreshStatusBar();
+        }
+
         private async Task OpenTableStructureAsync(string database, string table)
         {
             var session = _session;
@@ -1098,6 +1327,75 @@ namespace wxd.files.wpf
             ExpandActiveConnection();
             SetStatus($"表结构已更新：{database}.{table}", false, true);
             await Task.CompletedTask;
+        }
+
+        /// <summary>复制表：结构走 CREATE TABLE … LIKE，数据走 INSERT … SELECT；中途失败会把建了一半的新表删掉。</summary>
+        private async Task CopyTableAsync(string database, string table)
+        {
+            var session = _session;
+            if (session == null) return;
+            string? input = InputDialog.Prompt(this, "复制表",
+                $"把表 {database}.{table} 复制为（结构 + 数据）：", table + "_bak");
+            if (input == null) return;
+            string newName = input.Trim();
+            if (newName.Length == 0) return;
+            if (newName.Length > 64)
+            {
+                SetStatus("表名过长（最多 64 字符）", true);
+                return;
+            }
+            if (string.Equals(newName, table, StringComparison.OrdinalIgnoreCase))
+            {
+                SetStatus("新表名不能与原表相同", true);
+                return;
+            }
+
+            string qualifiedOld = DbValueFormatter.QuoteIdentifier(database) + "." +
+                                  DbValueFormatter.QuoteIdentifier(table);
+            string qualifiedNew = DbValueFormatter.QuoteIdentifier(database) + "." +
+                                  DbValueFormatter.QuoteIdentifier(newName);
+            bool created = false;
+            try
+            {
+                var tables = await _gate.RunAsync(c => session.GetTablesAsync(database, c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+                if (tables.Any(t => string.Equals(t.Name, newName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    SetStatus($"表 {newName} 已存在，未复制", true);
+                    return;
+                }
+
+                SetStatus($"正在复制表：{table} → {newName}…");
+                await _gate.RunAsync(
+                    c => session.ExecuteSqlAsync("CREATE TABLE " + qualifiedNew + " LIKE " + qualifiedOld, 10, c),
+                    CancellationToken.None);
+                created = true;
+                var copy = await _gate.RunAsync(
+                    c => session.ExecuteSqlAsync("INSERT INTO " + qualifiedNew + " SELECT * FROM " + qualifiedOld, 10, c),
+                    CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+                long rows = copy.Statements.Count > 0 ? copy.Statements[^1].Result.AffectedRows : 0;
+                BuildTree();
+                ExpandActiveConnection();
+                await ReloadListTabsForDatabaseAsync(database);
+                if (!ReferenceEquals(_session, session)) return;
+                SetStatus($"已复制：{database}.{table} → {newName}（{rows} 行）", false, true);
+            }
+            catch (Exception ex)
+            {
+                if (created)
+                {
+                    try
+                    {
+                        await _gate.RunAsync(
+                            c => session.ExecuteSqlAsync("DROP TABLE IF EXISTS " + qualifiedNew, 10, c),
+                            CancellationToken.None);
+                    }
+                    catch { }
+                }
+                SetStatus("复制表失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                Alert.ShowError(this, "复制表失败：\n" + ex.Message, "复制表失败", ex);
+            }
         }
 
         private async Task RenameTableAsync(string database, string table)
@@ -1195,6 +1493,269 @@ namespace wxd.files.wpf
             }
         }
 
+        // ==================== 库管理 ====================
+
+        private async Task<(List<DbCharsetInfo> Charsets, List<DbCollationInfo> Collations)?> LoadCharsetOptionsAsync(
+            DbMysqlSession session)
+        {
+            try
+            {
+                SetStatus("正在读取字符集与排序规则…");
+                var charsets = await _gate.RunAsync(c => session.GetCharsetsAsync(c), CancellationToken.None);
+                var collations = await _gate.RunAsync(c => session.GetCollationsAsync(c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return null;
+                return (charsets, collations);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("读取字符集失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                return null;
+            }
+        }
+
+        private async Task CreateDatabaseAsync()
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            var options = await LoadCharsetOptionsAsync(session);
+            if (options == null) return;
+
+            List<string> existing;
+            try
+            {
+                existing = await _gate.RunAsync(c => session.GetDatabasesAsync(c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+            }
+            catch (Exception ex)
+            {
+                SetStatus("读取数据库列表失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                return;
+            }
+
+            var dialog = new DbDatabaseDialog(null, existing, options.Value.Charsets, options.Value.Collations)
+            {
+                Owner = this
+            };
+            if (dialog.ShowDialog() != true)
+            {
+                SetStatus("已取消新建数据库");
+                return;
+            }
+
+            string sql = "CREATE DATABASE " + DbValueFormatter.QuoteIdentifier(dialog.Name) +
+                         " CHARACTER SET " + dialog.Charset + " COLLATE " + dialog.Collation + ";";
+            try
+            {
+                SetStatus($"正在新建数据库：{dialog.Name}…");
+                await _gate.RunAsync(c => session.ExecuteSqlAsync(sql, 10, c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+                SetStatus($"已新建数据库：{dialog.Name}", false, true);
+                RebuildTree();
+            }
+            catch (Exception ex)
+            {
+                SetStatus("新建数据库失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                Alert.ShowError(this, "新建数据库失败：\n" + ex.Message, "新建数据库失败", ex);
+            }
+        }
+
+        private async Task EditDatabaseAsync(string database)
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            var options = await LoadCharsetOptionsAsync(session);
+            if (options == null) return;
+
+            string charset = "", collation = "";
+            try
+            {
+                var infos = await _gate.RunAsync(c => session.GetDatabaseInfosAsync(c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+                var info = infos.FirstOrDefault(d =>
+                    string.Equals(d.Name, database, StringComparison.OrdinalIgnoreCase));
+                if (info != null)
+                {
+                    charset = info.Charset;
+                    collation = info.Collation;
+                }
+            }
+            catch (Exception ex)
+            {
+                SetStatus("读取数据库信息失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                return;
+            }
+
+            var dialog = new DbDatabaseDialog(database, new List<string>(), options.Value.Charsets,
+                options.Value.Collations, charset, collation)
+            {
+                Owner = this
+            };
+            if (dialog.ShowDialog() != true)
+            {
+                SetStatus("已取消编辑数据库");
+                return;
+            }
+            if (string.Equals(dialog.Charset, charset, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(dialog.Collation, collation, StringComparison.OrdinalIgnoreCase))
+            {
+                SetStatus("字符集与排序规则没有变化");
+                return;
+            }
+
+            string sql = "ALTER DATABASE " + DbValueFormatter.QuoteIdentifier(database) +
+                         " CHARACTER SET " + dialog.Charset + " COLLATE " + dialog.Collation + ";";
+            try
+            {
+                SetStatus($"正在修改数据库：{database}…");
+                await _gate.RunAsync(c => session.ExecuteSqlAsync(sql, 10, c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+                SetStatus($"已修改数据库：{database}", false, true);
+                var keepTarget = _rightOverride;
+                InvalidateRightPanel();
+                _rightOverride = keepTarget;
+                RefreshRightPanel();
+            }
+            catch (Exception ex)
+            {
+                SetStatus("修改数据库失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                Alert.ShowError(this, "修改数据库失败：\n" + ex.Message, "修改数据库失败", ex);
+            }
+        }
+
+        private async Task DropDatabaseAsync(string database)
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            string? input = InputDialog.Prompt(this, "删除数据库",
+                $"删除数据库 {database} 会连同其中所有表与视图一起删除，不可恢复。\n请输入库名确认：", "");
+            if (input == null)
+            {
+                SetStatus("已取消删除");
+                return;
+            }
+            if (!string.Equals(input.Trim(), database, StringComparison.Ordinal))
+            {
+                SetStatus("输入名称不匹配，已取消删除", true);
+                return;
+            }
+
+            string sql = "DROP DATABASE " + DbValueFormatter.QuoteIdentifier(database) + ";";
+            try
+            {
+                SetStatus($"正在删除数据库：{database}…");
+                await _gate.RunAsync(c => session.ExecuteSqlAsync(sql, 10, c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+                CloseDataTabsForDatabase(database);
+                if (string.Equals(_currentDb, database, StringComparison.OrdinalIgnoreCase))
+                {
+                    _currentDb = null;
+                    session.ForgetCurrentDatabase();
+                    UpdateConnInfo();
+                }
+                SetStatus($"已删除数据库：{database}", false, true);
+                InvalidateRightPanel();
+                RebuildTree();
+                RefreshWorkspace();
+            }
+            catch (Exception ex)
+            {
+                SetStatus("删除数据库失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                Alert.ShowError(this, "删除数据库失败：\n" + ex.Message, "删除数据库失败", ex);
+            }
+        }
+
+        // ==================== 导出 ====================
+
+        private async Task ExportDatabaseAsync(string database)
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            List<DbTableInfo> tables;
+            try
+            {
+                tables = await _gate.RunAsync(c => session.GetTablesAsync(database, c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+            }
+            catch (Exception ex)
+            {
+                SetStatus("读取表列表失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                return;
+            }
+
+            var items = tables.Select(t => new DbDumpTable { Name = t.Name, IsView = t.IsView }).ToList();
+            var dialog = new DbDumpDialog(database, items, DbDumpContent.StructureAndData, "导出数据库 - " + database)
+            {
+                Owner = this
+            };
+            if (dialog.ShowDialog() != true)
+            {
+                SetStatus("已取消导出");
+                return;
+            }
+            await RunDumpAsync(session, dialog.Request);
+        }
+
+        private Task ExportTableAsync(string database, string table, bool isView, DbDumpContent content)
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return Task.CompletedTask;
+            }
+            var items = new List<DbDumpTable> { new() { Name = table, IsView = isView } };
+            string title = (content == DbDumpContent.Structure ? "导出表结构 - " : "导出表结构和数据 - ") +
+                           database + "." + table;
+            var dialog = new DbDumpDialog(database, items, content, title) { Owner = this };
+            if (dialog.ShowDialog() != true)
+            {
+                SetStatus("已取消导出");
+                return Task.CompletedTask;
+            }
+            return RunDumpAsync(session, dialog.Request);
+        }
+
+        private async Task RunDumpAsync(DbMysqlSession session, DbDumpRequest request)
+        {
+            var progress = new DbDumpProgressWindow { Owner = this };
+            progress.Show();
+            try
+            {
+                DbDumpResult result = await _gate.RunAsync(
+                    c => DbDump.RunAsync(session, request, progress.Report, c), progress.Token);
+                progress.CloseSafely();
+                if (!ReferenceEquals(_session, session)) return;
+                SetStatus($"已导出 {result.Tables} 个对象、{result.Rows:N0} 行到 {request.Target}", false, true);
+            }
+            catch (OperationCanceledException)
+            {
+                progress.CloseSafely();
+                SetStatus("导出已取消");
+            }
+            catch (Exception ex)
+            {
+                progress.CloseSafely();
+                SetStatus("导出失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                Alert.ShowError(this, "导出失败：\n" + ex.Message, "导出失败", ex);
+            }
+        }
+
         // ==================== 工作区页签 ====================
 
         private IEnumerable<IDbWorkspaceTab> AllTabs()
@@ -1207,7 +1768,9 @@ namespace wxd.files.wpf
         private IDbWorkspaceTab? CurrentTab()
             => tabsMain.SelectedItem is TabItem item && item.Content is IDbWorkspaceTab view ? view : null;
 
-        private void NewSqlTab()
+        private void NewSqlTab() => OpenSqlTab();
+
+        private DbSqlTabView OpenSqlTab()
         {
             var view = new DbSqlTabView(this);
             var tab = new TabItem
@@ -1221,6 +1784,87 @@ namespace wxd.files.wpf
             tabsMain.Items.Add(tab);
             tabsMain.SelectedItem = tab;
             RefreshStatusBar();
+            return view;
+        }
+
+        /// <summary>库节点的新建查询：先切到该库，再开一个空 SQL 页签。</summary>
+        private async Task NewQueryForDatabaseAsync(string database)
+        {
+            if (_session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            await SelectDatabaseAsync(database);
+            OpenSqlTab().FocusEditor();
+        }
+
+        /// <summary>新建表/视图：在 SQL 页签里预填建表或建视图模板，库名已限定，执行后即真正建出来。</summary>
+        private async Task NewObjectTemplateAsync(string database, bool isView)
+        {
+            if (_session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            await SelectDatabaseAsync(database);
+            var view = OpenSqlTab();
+            view.SetSql(isView ? BuildCreateViewTemplate(database) : BuildCreateTableTemplate(database));
+            view.FocusEditor();
+            SetStatus(isView ? "已填入建视图模板，改完点“执行”" : "已填入建表模板，改完点“执行”");
+        }
+
+        /// <summary>执行 SQL 文件：选一个 .sql 载入新页签，并在该库立刻执行。</summary>
+        private async Task ExecuteSqlFileAsync(string database)
+        {
+            if (_session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            await SelectDatabaseAsync(database);
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "执行 SQL 文件",
+                Filter = "SQL 脚本 (*.sql)|*.sql|所有文件 (*.*)|*.*"
+            };
+            if (dialog.ShowDialog(this) != true) return;
+            var view = OpenSqlTab();
+            if (!view.LoadFile(dialog.FileName, out string error))
+            {
+                SetStatus("打开失败：" + error, true, full: error);
+                return;
+            }
+            await view.RunAsync();
+        }
+
+        private static string BuildCreateTableTemplate(string database)
+        {
+            string db = DbValueFormatter.QuoteIdentifier(database);
+            return "CREATE TABLE " + db + "." + DbValueFormatter.QuoteIdentifier("new_table") + " (\n"
+                + "  `id` BIGINT NOT NULL AUTO_INCREMENT,\n"
+                + "  `name` VARCHAR(255) NOT NULL,\n"
+                + "  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,\n"
+                + "  PRIMARY KEY (`id`)\n"
+                + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='';\n";
+        }
+
+        private static string BuildCreateViewTemplate(string database)
+        {
+            string db = DbValueFormatter.QuoteIdentifier(database);
+            return "CREATE VIEW " + db + "." + DbValueFormatter.QuoteIdentifier("new_view") + " AS\n"
+                + "SELECT *\n"
+                + "FROM " + db + "." + DbValueFormatter.QuoteIdentifier("some_table") + ";\n";
+        }
+
+        /// <summary>上次保存/打开的 SQL 文件还在，就载入到启动时新建的 SQL 页签。</summary>
+        private void RestoreLastSqlFile()
+        {
+            _lastSqlFile = _uiState.LastSqlFile ?? "";
+            if (_lastSqlFile.Length == 0 || !File.Exists(_lastSqlFile)) return;
+            if (CurrentTab() is not DbSqlTabView view) return;
+            if (!view.LoadFile(_lastSqlFile, out string error))
+                SetStatus("上次保存的 SQL 载入失败：" + error, true, full: error);
         }
 
         private async Task OpenTableTabAsync(string database, string table, bool isView = false)
@@ -1300,6 +1944,7 @@ namespace wxd.files.wpf
 
         private void CloseTab(TabItem tab)
         {
+            if (!ConfirmTabDiscard(tab)) return;
             if (tab.Content is IDisposable d)
             {
                 try { d.Dispose(); } catch { }
@@ -1310,8 +1955,22 @@ namespace wxd.files.wpf
             else RefreshStatusBar();
         }
 
+        /// <summary>页签里有未提交/未保存内容时先确认，避免误关丢改动。</summary>
+        private bool ConfirmTabDiscard(TabItem tab)
+        {
+            string? warn = (tab.Content as IDbWorkspaceTab)?.PendingWorkWarning;
+            if (string.IsNullOrEmpty(warn)) return true;
+            return Alert.ShowConfirm(this, warn!, "关闭页签") == MessageBoxResult.Yes;
+        }
+
         private void CloseAllDataTabs()
         {
+            int dirty = 0;
+            foreach (var obj in tabsMain.Items)
+                if (obj is TabItem t && t.Content is IDbWorkspaceTab v && !string.IsNullOrEmpty(v.PendingWorkWarning)) dirty++;
+            if (dirty > 0 && Alert.ShowConfirm(this,
+                    $"有 {dirty} 个页签存在未提交的修改，关闭会丢弃这些修改。是否继续？", "关闭数据页签") != MessageBoxResult.Yes)
+                return;
             for (int i = tabsMain.Items.Count - 1; i >= 0; i--)
             {
                 if (tabsMain.Items[i] is TabItem tab && tab.Content is DbTableDataView view)
@@ -1333,6 +1992,16 @@ namespace wxd.files.wpf
             }
         }
 
+        private async Task ReloadListTabsForDatabaseAsync(string database)
+        {
+            foreach (var view in AllTabs())
+            {
+                if (view is DbTableListView list &&
+                    string.Equals(list.Database, database, StringComparison.OrdinalIgnoreCase))
+                    await list.ReloadAsync();
+            }
+        }
+
         private void CloseDataTabsForTable(string database, string table)
         {
             string key = database + "." + table;
@@ -1349,10 +2018,35 @@ namespace wxd.files.wpf
             else RefreshStatusBar();
         }
 
+        private void CloseDataTabsForDatabase(string database)
+        {
+            for (int i = tabsMain.Items.Count - 1; i >= 0; i--)
+            {
+                if (tabsMain.Items[i] is not TabItem tab) continue;
+                bool match = tab.Content switch
+                {
+                    DbTableDataView view => string.Equals(view.Database, database, StringComparison.OrdinalIgnoreCase),
+                    DbTableListView list => string.Equals(list.Database, database, StringComparison.OrdinalIgnoreCase),
+                    _ => false
+                };
+                if (!match) continue;
+                if (tab.Content is IDisposable d)
+                {
+                    try { d.Dispose(); } catch { }
+                }
+                tabsMain.Items.RemoveAt(i);
+            }
+            if (tabsMain.Items.Count == 0) NewSqlTab();
+            else RefreshStatusBar();
+        }
+
         private void OnTabSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (!IsLoaded) return;
-            _rightOverride = null;
+            // 页签内容里的下拉/表格也会冒泡 SelectionChanged，这里只认页签自身的切换
+            if (!ReferenceEquals(e.OriginalSource, tabsMain)) return;
+            // 双击库/表选中的右栏目标要留住，直到切到能自己解析目标的页签才交还给页签
+            if (CurrentTab() is DbTableDataView or DbTableListView) _rightOverride = null;
             RefreshStatusBar();
             RefreshRightPanel();
         }
@@ -1465,6 +2159,7 @@ namespace wxd.files.wpf
             _uiState.SidebarVisible = _sidebarVisible;
             _uiState.RightPanelVisible = _rightVisible;
             _uiState.RightPanelMode = _rightMode;
+            _uiState.LastSqlFile = _lastSqlFile;
             if (_rightVisible && colRightPanel.ActualWidth > 200) _uiState.RightPanelWidth = colRightPanel.ActualWidth;
             _stateStore.Save(_uiState, out _);
         }
@@ -1638,6 +2333,8 @@ namespace wxd.files.wpf
         private RightTarget? ResolveRightTarget()
         {
             if (_rightOverride != null) return _rightOverride;
+            if (CurrentTab() is DbTableListView list)
+                return new RightTarget { Kind = "database", Database = list.Database };
             if (CurrentTab() is DbTableDataView view)
             {
                 return new RightTarget
@@ -1651,6 +2348,14 @@ namespace wxd.files.wpf
             return null;
         }
 
+        private CancellationToken BeginRightLoad()
+        {
+            try { _rightCts?.Cancel(); } catch { }
+            try { _rightCts?.Dispose(); } catch { }
+            _rightCts = new CancellationTokenSource();
+            return _rightCts.Token;
+        }
+
         private void RefreshRightPanel()
         {
             if (!_rightVisible) return;
@@ -1658,10 +2363,11 @@ namespace wxd.files.wpf
             if (target == null)
             {
                 _rightLoadedKey = "";
+                var ct = BeginRightLoad();
                 _rightTitle.Text = _activeProfile?.Name ?? "对象信息";
                 _rightTitle.ToolTip = null;
                 ApplyRightModeButtons(ddlAvailable: false);
-                RenderConnectionInfo();
+                RenderConnectionInfo(ct);
                 _rightDdlBox.Text = "";
                 _rightMessage.Text = "";
                 _rightMessage.Visibility = Visibility.Collapsed;
@@ -1703,10 +2409,7 @@ namespace wxd.files.wpf
 
         private async Task LoadRightPanelAsync(RightTarget target)
         {
-            try { _rightCts?.Cancel(); } catch { }
-            try { _rightCts?.Dispose(); } catch { }
-            _rightCts = new CancellationTokenSource();
-            var ct = _rightCts.Token;
+            var ct = BeginRightLoad();
             var session = _session;
             if (session == null)
             {
@@ -1732,9 +2435,12 @@ namespace wxd.files.wpf
                 else
                 {
                     var tables = await _gate.RunAsync(c => session.GetTablesAsync(target.Database, c), ct);
+                    var databases = await _gate.RunAsync(c => session.GetDatabaseInfosAsync(c), ct);
                     string ddl = await _gate.RunAsync(c => session.GetDatabaseDdlAsync(target.Database, c), ct);
                     if (ct.IsCancellationRequested || !ReferenceEquals(_session, session)) return;
-                    RenderDatabaseInfo(target, tables, ddl);
+                    var database = databases.FirstOrDefault(d =>
+                        string.Equals(d.Name, target.Database, StringComparison.OrdinalIgnoreCase));
+                    RenderDatabaseInfo(target, tables, database, ddl);
                 }
                 _rightLoadedKey = target.Key;
                 ApplyRightVisibility(hasContent: true);
@@ -1782,7 +2488,7 @@ namespace wxd.files.wpf
             _rightDdlBox.Text = ddl;
         }
 
-        private void RenderDatabaseInfo(RightTarget target, List<DbTableInfo> tables, string ddl)
+        private void RenderDatabaseInfo(RightTarget target, List<DbTableInfo> tables, DbDatabaseInfo? database, string ddl)
         {
             _rightInfoPanel.Children.Clear();
             AddInfoRows(new List<(string Label, string Value)>
@@ -1792,21 +2498,29 @@ namespace wxd.files.wpf
                 ("连接", ConnectionText()),
                 ("服务端", _session?.ServerVersion ?? ""),
                 ("表", tables.Count(t => !t.IsView).ToString()),
-                ("视图", tables.Count(t => t.IsView).ToString())
+                ("视图", tables.Count(t => t.IsView).ToString()),
+                ("字符集", string.IsNullOrEmpty(database?.Charset) ? "—" : database!.Charset),
+                ("排序规则", string.IsNullOrEmpty(database?.Collation) ? "—" : database!.Collation),
+                ("预估大小", database == null
+                    ? "—"
+                    : $"{FormatBytes(database.TotalBytes)}（数据 {FormatBytes(database.DataBytes)} · 索引 {FormatBytes(database.IndexBytes)}）"),
+                ("碎片空间", database == null ? "—" : FormatBytes(database.FreeBytes))
             });
+
+            if (tables.Count == 0) _rightInfoPanel.Children.Add(MakeHint("这个库还没有表或视图（双击库节点在中间打开清单）"));
             _rightDdlBox.Text = ddl;
         }
 
         private string ConnectionText()
             => _activeProfile == null ? "—" : $"{_activeProfile.Name}（{_activeProfile.Host}:{_activeProfile.Port}）";
 
-        private void RenderConnectionInfo()
+        private void RenderConnectionInfo(CancellationToken ct)
         {
             _rightInfoPanel.Children.Clear();
             if (_session == null)
             {
                 AddInfoRows(new List<(string Label, string Value)> { ("状态", "未连接") });
-                _rightInfoPanel.Children.Add(MakeHint("连接后这里显示表/视图的基础信息与 DDL"));
+                _rightInfoPanel.Children.Add(MakeHint("连接后这里显示连接数、各库预估大小与基础信息"));
                 return;
             }
             AddInfoRows(new List<(string Label, string Value)>
@@ -1817,7 +2531,111 @@ namespace wxd.files.wpf
                 ("数据库", _databases.Count.ToString()),
                 ("驱动", $"MySqlConnector {_driverManager.Definition.Version}")
             });
+            var host = new StackPanel();
+            host.Children.Add(MakeHint("正在读取连接数与各库大小…"));
+            _rightInfoPanel.Children.Add(host);
             _rightInfoPanel.Children.Add(MakeHint("打开表或视图页签后，这里显示该对象的基础信息与 DDL"));
+            _ = LoadServerOverviewAsync(host, ct);
+        }
+
+        /// <summary>连接数与各库大小是动态值，每次刷新右栏都重新读一遍。</summary>
+        private async Task LoadServerOverviewAsync(StackPanel host, CancellationToken ct)
+        {
+            var session = _session;
+            if (session == null) return;
+            try
+            {
+                var status = await _gate.RunAsync(c => session.GetServerStatusAsync(c), ct);
+                var databases = await _gate.RunAsync(c => session.GetDatabaseInfosAsync(c), ct);
+                if (ct.IsCancellationRequested || !ReferenceEquals(_session, session)) return;
+                host.Children.Clear();
+                var current = string.IsNullOrEmpty(_currentDb)
+                    ? null
+                    : databases.FirstOrDefault(d =>
+                        string.Equals(d.Name, _currentDb, StringComparison.OrdinalIgnoreCase));
+                if (current != null)
+                {
+                    AddInfoRows(host, new List<(string Label, string Value)>
+                    {
+                        ("当前库大小", $"{FormatBytes(current.TotalBytes)}（数据 {FormatBytes(current.DataBytes)} · 索引 {FormatBytes(current.IndexBytes)}）")
+                    });
+                }
+                host.Children.Add(MakeSectionTitle("连接数"));
+                AddInfoRows(host, new List<(string Label, string Value)>
+                {
+                    ("当前连接数", status.ThreadsConnected.ToString("N0")),
+                    ("最大连接数", status.MaxConnections > 0
+                        ? $"{status.MaxConnections:N0}（max_connections）"
+                        : "—"),
+                    ("历史峰值", status.MaxUsedConnections.ToString("N0")),
+                    ("运行线程", status.ThreadsRunning.ToString("N0")),
+                    ("占用率", status.MaxConnections > 0
+                        ? (status.ThreadsConnected * 100.0 / status.MaxConnections)
+                            .ToString("0.0", CultureInfo.InvariantCulture) + "%"
+                        : "—"),
+                    ("用户上限", status.MaxUserConnections > 0
+                        ? status.MaxUserConnections.ToString("N0")
+                        : "不限"),
+                    ("运行时长", FormatUptime(status.UptimeSeconds))
+                });
+                long total = databases.Sum(d => d.TotalBytes);
+                host.Children.Add(MakeSectionTitle($"数据库（{databases.Count} 个 · 合计 {FormatBytes(total)}）"));
+                foreach (var database in databases)
+                {
+                    host.Children.Add(MakeDetailLine(database.Name, FormatBytes(database.TotalBytes),
+                        DescribeDatabase(database)));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                if (!ReferenceEquals(_session, session)) return;
+                host.Children.Clear();
+                host.Children.Add(MakeHint("读取连接数与各库大小失败：" + ex.Message));
+            }
+        }
+
+        private string DescribeDatabase(DbDatabaseInfo database)
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(_currentDb) &&
+                string.Equals(_currentDb, database.Name, StringComparison.OrdinalIgnoreCase))
+                parts.Add("当前库");
+            parts.Add(database.TableCount > 0 ? $"表 {database.TableCount:N0}" : "无表");
+            if (database.ViewCount > 0) parts.Add($"视图 {database.ViewCount:N0}");
+            if (!string.IsNullOrEmpty(database.Charset)) parts.Add(database.Charset);
+            if (!string.IsNullOrEmpty(database.Collation)) parts.Add(database.Collation);
+            parts.Add($"数据 {FormatBytes(database.DataBytes)}");
+            parts.Add($"索引 {FormatBytes(database.IndexBytes)}");
+            if (database.FreeBytes > 0) parts.Add($"碎片 {FormatBytes(database.FreeBytes)}");
+            return string.Join(" · ", parts);
+        }
+
+        internal static string FormatBytes(long bytes)
+        {
+            if (bytes <= 0) return "0 B";
+            string[] units = { "B", "KB", "MB", "GB", "TB" };
+            double value = bytes;
+            int unit = 0;
+            while (value >= 1024 && unit < units.Length - 1)
+            {
+                value /= 1024;
+                unit++;
+            }
+            return unit == 0
+                ? $"{bytes:N0} {units[unit]}"
+                : value.ToString("0.##", CultureInfo.InvariantCulture) + " " + units[unit];
+        }
+
+        private static string FormatUptime(long seconds)
+        {
+            if (seconds <= 0) return "—";
+            var span = TimeSpan.FromSeconds(seconds);
+            if (span.TotalDays >= 1) return $"{(int)span.TotalDays} 天 {span.Hours} 小时";
+            if (span.TotalHours >= 1) return $"{(int)span.TotalHours} 小时 {span.Minutes} 分";
+            return $"{(int)span.TotalMinutes} 分 {span.Seconds} 秒";
         }
 
         private TextBlock MakeHint(string text)
@@ -1860,7 +2678,9 @@ namespace wxd.files.wpf
             return string.Join(" · ", parts);
         }
 
-        private void AddInfoRows(List<(string Label, string Value)> rows)
+        private void AddInfoRows(List<(string Label, string Value)> rows) => AddInfoRows(_rightInfoPanel, rows);
+
+        private static void AddInfoRows(Panel host, List<(string Label, string Value)> rows)
         {
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
@@ -1896,7 +2716,7 @@ namespace wxd.files.wpf
                 grid.Children.Add(valueBlock);
                 index++;
             }
-            _rightInfoPanel.Children.Add(grid);
+            host.Children.Add(grid);
         }
 
         private TextBlock MakeSectionTitle(string text)
@@ -1936,7 +2756,11 @@ namespace wxd.files.wpf
 
         // ==================== 状态栏 ====================
 
-        private void OnTabStatusChanged() => RefreshStatusBar();
+        private void OnTabStatusChanged()
+        {
+            RefreshTabHeaders();
+            RefreshStatusBar();
+        }
 
         private void SetStatus(string text, bool error = false, bool success = false, string? full = null)
         {
