@@ -227,7 +227,7 @@ namespace wxd.files.wpf
                 _profiles.Remove(dlg.Profile);
                 return;
             }
-            RebuildTree();
+            _ = RebuildTreePreservingExpansionAsync();
             SetStatus("已保存连接：" + dlg.Profile.Name);
             if (dlg.ConnectAfterSave) _ = ConnectProfileAsync(dlg.Profile);
         }
@@ -347,7 +347,7 @@ namespace wxd.files.wpf
         {
             profile.Pinned = !profile.Pinned;
             if (!SaveProfiles()) return;
-            RebuildTree();
+            _ = RebuildTreePreservingExpansionAsync();
             SetStatus(profile.Pinned ? $"已置顶：{profile.Name}" : $"已取消置顶：{profile.Name}");
         }
 
@@ -468,6 +468,69 @@ namespace wxd.files.wpf
         {
             BuildTree();
             ExpandActiveConnection();
+        }
+
+        /// <summary>节点身份键：重建后据此找回展开状态；计数会变的分组只取标签首词。</summary>
+        private static string? TreeNodeKey(DbNodeTag tag)
+        {
+            switch (tag.Kind)
+            {
+                case DbNodeKind.Connection: return "c:" + tag.ProfileId;
+                case DbNodeKind.Database: return "d:" + tag.Database;
+                case DbNodeKind.Group:
+                    {
+                        string head = (tag.Label ?? "").Split(' ')[0];
+                        return "g:" + tag.Database + "/" + tag.Table + "/" + (tag.IsView ? "v" : "t") + "/" + head;
+                    }
+                case DbNodeKind.Table: return "t:" + tag.Database + "/" + tag.Table;
+                case DbNodeKind.QueryGroup: return "q:" + tag.Database;
+                case DbNodeKind.QueryFile: return "f:" + tag.Database + "/" + tag.Table;
+                default: return null;
+            }
+        }
+
+        private HashSet<string> CaptureExpandedTreeKeys()
+        {
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var node in EnumerateLogicalTreeItems(treeObjects))
+            {
+                if (!node.IsExpanded || node.Tag is not DbNodeTag tag) continue;
+                if (TreeNodeKey(tag) is string key) keys.Add(key);
+            }
+            return keys;
+        }
+
+        /// <summary>按层级恢复展开状态：先加载子节点再展开，展开事件因已加载直接返回。</summary>
+        private async Task RestoreExpandedTreeAsync(IReadOnlyList<TreeViewItem> nodes, HashSet<string> keys)
+        {
+            foreach (var node in nodes)
+            {
+                if (node.Tag is not DbNodeTag tag) continue;
+                if (TreeNodeKey(tag) is not string key || !keys.Contains(key)) continue;
+                switch (tag.Kind)
+                {
+                    case DbNodeKind.Connection:
+                        await EnsureConnectionChildrenAsync(node, tag);
+                        break;
+                    case DbNodeKind.Database:
+                        // 恢复展开不切当前库，避免把用户正在用的库顶掉
+                        await EnsureDatabaseChildrenAsync(node, tag, switchDatabase: false);
+                        break;
+                    case DbNodeKind.Table:
+                        await EnsureTableChildrenAsync(node, tag);
+                        break;
+                }
+                node.IsExpanded = true;
+                await RestoreExpandedTreeAsync(node.Items.OfType<TreeViewItem>().ToList(), keys);
+            }
+        }
+
+        /// <summary>重建连接树并恢复重建前的展开状态（连接/库/分组/表/查询组都不收起）。</summary>
+        private async Task RebuildTreePreservingExpansionAsync()
+        {
+            var keys = CaptureExpandedTreeKeys();
+            BuildTree();
+            await RestoreExpandedTreeAsync(treeObjects.Items.OfType<TreeViewItem>().ToList(), keys);
         }
 
         private TextBlock MakeTreeText(string text, bool muted = false, string? tooltip = null)
@@ -765,7 +828,7 @@ namespace wxd.files.wpf
         private void RefreshQueryGroups()
         {
             bool changed = false;
-            foreach (var item in EnumerateTreeItems(treeObjects).ToList())
+            foreach (var item in EnumerateLogicalTreeItems(treeObjects).ToList())
             {
                 if (item.Tag is not DbNodeTag tag || tag.Kind != DbNodeKind.QueryGroup) continue;
                 FillQueryGroup(item, tag);
@@ -926,7 +989,7 @@ namespace wxd.files.wpf
             }
         }
 
-        private async Task EnsureDatabaseChildrenAsync(TreeViewItem item, DbNodeTag tag)
+        private async Task EnsureDatabaseChildrenAsync(TreeViewItem item, DbNodeTag tag, bool switchDatabase = true)
         {
             if (tag.Loading || tag.Loaded) return;
             var session = _session;
@@ -937,7 +1000,7 @@ namespace wxd.files.wpf
                 return;
             }
             // 展开库时顺带切到该库，避免随后执行未带 USE 的 SQL 报 No database selected
-            await SelectDatabaseAsync(tag.Database);
+            if (switchDatabase) await SelectDatabaseAsync(tag.Database);
             if (!ReferenceEquals(_session, session)) return;
             tag.Loading = true;
             item.Items.Clear();
@@ -1204,8 +1267,7 @@ namespace wxd.files.wpf
             try { _treeCts?.Cancel(); } catch { }
             try { _treeCts?.Dispose(); } catch { }
             _treeCts = new CancellationTokenSource();
-            BuildTree();
-            ExpandActiveConnection();
+            await RebuildTreePreservingExpansionAsync();
             SetStatus("连接树已刷新", false, true);
             await Task.CompletedTask;
         }
@@ -1406,8 +1468,7 @@ namespace wxd.files.wpf
                     CancellationToken.None);
                 if (!ReferenceEquals(_session, session)) return;
                 long rows = copy.Statements.Count > 0 ? copy.Statements[^1].Result.AffectedRows : 0;
-                BuildTree();
-                ExpandActiveConnection();
+                await RebuildTreePreservingExpansionAsync();
                 await ReloadListTabsForDatabaseAsync(database);
                 if (!ReferenceEquals(_session, session)) return;
                 SetStatus($"已复制：{database}.{table} → {newName}（{rows} 行）", false, true);
@@ -1453,8 +1514,7 @@ namespace wxd.files.wpf
                 if (!ReferenceEquals(_session, session)) return;
                 CloseDataTabsForTable(database, table);
                 SetStatus($"已重命名：{database}.{table} → {newName}", false, true);
-                BuildTree();
-                ExpandActiveConnection();
+                await RebuildTreePreservingExpansionAsync();
             }
             catch (Exception ex)
             {
@@ -1514,8 +1574,7 @@ namespace wxd.files.wpf
                 if (!ReferenceEquals(_session, session)) return;
                 CloseDataTabsForTable(database, table);
                 SetStatus($"已删除{kind}：{database}.{table}", false, true);
-                BuildTree();
-                ExpandActiveConnection();
+                await RebuildTreePreservingExpansionAsync();
             }
             catch (Exception ex)
             {
@@ -1585,7 +1644,7 @@ namespace wxd.files.wpf
                 await _gate.RunAsync(c => session.ExecuteSqlAsync(sql, 10, c), CancellationToken.None);
                 if (!ReferenceEquals(_session, session)) return;
                 SetStatus($"已新建数据库：{dialog.Name}", false, true);
-                RebuildTree();
+                await RebuildTreePreservingExpansionAsync();
             }
             catch (Exception ex)
             {
@@ -1697,7 +1756,7 @@ namespace wxd.files.wpf
                 }
                 SetStatus($"已删除数据库：{database}", false, true);
                 InvalidateRightPanel();
-                RebuildTree();
+                await RebuildTreePreservingExpansionAsync();
                 RefreshWorkspace();
             }
             catch (Exception ex)
