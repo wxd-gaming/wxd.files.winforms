@@ -50,6 +50,9 @@ namespace wxd.files.wpf
         private readonly Button _btnSummary;
         private readonly Button _btnPlan;
         private readonly Button _btnCollapse;
+        private readonly Button _btnTxBegin;
+        private readonly Button _btnTxCommit;
+        private readonly Button _btnTxRollback;
         private readonly ComboBox _cboConnection;
         private readonly ComboBox _cboDatabase;
         private readonly Border _resultArea;
@@ -96,9 +99,17 @@ namespace wxd.files.wpf
             }
         }
 
-        public string? PendingWorkWarning => _dirty && (_editor.Text ?? "").Length > 0
-            ? "SQL 有未保存的修改，关闭页签会丢弃这些修改。是否继续？"
-            : null;
+        public string? PendingWorkWarning
+        {
+            get
+            {
+                if (_host.Session?.HasManualTransaction == true)
+                    return "当前连接有未提交的手动事务，关闭页签不会自动提交或回滚。是否继续？";
+                return _dirty && (_editor.Text ?? "").Length > 0
+                    ? "SQL 有未保存的修改，关闭页签会丢弃这些修改。是否继续？"
+                    : null;
+            }
+        }
 
         public event Action? StatusChanged;
 
@@ -179,6 +190,24 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(btnFormat, "dbSqlFormat");
             btnFormat.Click += (_, _) => FormatSql();
             left.Children.Add(btnFormat);
+            _btnTxBegin = MakeButton("开始事务");
+            _btnTxBegin.Margin = new Thickness(6, 0, 0, 0);
+            _btnTxBegin.ToolTip = "开启手动事务：之后执行的语句在提交前不会生效（同一连接的所有页签共用）";
+            AutomationProperties.SetAutomationId(_btnTxBegin, "dbSqlTxBegin");
+            _btnTxBegin.Click += (_, _) => _ = BeginTransactionAsync();
+            left.Children.Add(_btnTxBegin);
+            _btnTxCommit = MakeButton("提交");
+            _btnTxCommit.Margin = new Thickness(6, 0, 0, 0);
+            _btnTxCommit.ToolTip = "提交当前手动事务";
+            AutomationProperties.SetAutomationId(_btnTxCommit, "dbSqlTxCommit");
+            _btnTxCommit.Click += (_, _) => _ = CommitTransactionAsync();
+            left.Children.Add(_btnTxCommit);
+            _btnTxRollback = MakeButton("回滚");
+            _btnTxRollback.Margin = new Thickness(6, 0, 0, 0);
+            _btnTxRollback.ToolTip = "回滚当前手动事务，撤销事务内的全部修改";
+            AutomationProperties.SetAutomationId(_btnTxRollback, "dbSqlTxRollback");
+            _btnTxRollback.Click += (_, _) => _ = RollbackTransactionAsync();
+            left.Children.Add(_btnTxRollback);
             var btnMore = MakeButton("≡");
             btnMore.Margin = new Thickness(6, 0, 0, 0);
             btnMore.ToolTip = "更多";
@@ -820,6 +849,7 @@ namespace wxd.files.wpf
                 _suppressSelectors = false;
             }
             _editor.CloseCompletion();
+            UpdateButtons();
             string conn = _host.ActiveProfile?.Name ?? "";
             if (!string.Equals(conn, _lastCatalogConn, StringComparison.OrdinalIgnoreCase))
             {
@@ -878,6 +908,79 @@ namespace wxd.files.wpf
         {
             _btnExecute.IsEnabled = !_busy;
             _btnStop.IsEnabled = _busy;
+            var session = _host.Session;
+            bool inTx = session?.HasManualTransaction == true;
+            _btnTxBegin.IsEnabled = session != null && !inTx && !_busy;
+            _btnTxCommit.IsEnabled = inTx && !_busy;
+            _btnTxRollback.IsEnabled = inTx && !_busy;
+        }
+
+        private async Task BeginTransactionAsync()
+        {
+            if (_busy || _disposed) return;
+            var session = _host.Session;
+            if (session == null)
+            {
+                _host.SetStatus("请先连接数据库", true);
+                return;
+            }
+            try
+            {
+                await _host.Gate.RunAsync(_ => session.BeginManualTransactionAsync(), CancellationToken.None);
+                UpdateButtons();
+                StatusChanged?.Invoke();
+                _host.SetStatus("已开启事务：后续语句在提交前不会生效（同一连接的所有页签共用）", false, true);
+            }
+            catch (Exception ex)
+            {
+                _host.SetStatus("开启事务失败：" + FirstLine(ex.Message), true, full: ex.Message);
+            }
+        }
+
+        private async Task CommitTransactionAsync()
+        {
+            if (_busy || _disposed) return;
+            var session = _host.Session;
+            if (session == null)
+            {
+                _host.SetStatus("请先连接数据库", true);
+                return;
+            }
+            try
+            {
+                await _host.Gate.RunAsync(_ => session.CommitManualTransactionAsync(), CancellationToken.None);
+                UpdateButtons();
+                StatusChanged?.Invoke();
+                _host.SetStatus("事务已提交", false, true);
+            }
+            catch (Exception ex)
+            {
+                UpdateButtons();
+                _host.SetStatus("提交事务失败：" + FirstLine(ex.Message), true, full: ex.Message);
+            }
+        }
+
+        private async Task RollbackTransactionAsync()
+        {
+            if (_busy || _disposed) return;
+            var session = _host.Session;
+            if (session == null)
+            {
+                _host.SetStatus("请先连接数据库", true);
+                return;
+            }
+            try
+            {
+                await _host.Gate.RunAsync(_ => session.RollbackManualTransactionAsync(), CancellationToken.None);
+                UpdateButtons();
+                StatusChanged?.Invoke();
+                _host.SetStatus("事务已回滚", false, true);
+            }
+            catch (Exception ex)
+            {
+                UpdateButtons();
+                _host.SetStatus("回滚事务失败：" + FirstLine(ex.Message), true, full: ex.Message);
+            }
         }
 
         private void Cancel()

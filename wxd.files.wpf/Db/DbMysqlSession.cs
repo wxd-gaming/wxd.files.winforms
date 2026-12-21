@@ -27,6 +27,11 @@ namespace wxd.files.winforms
         public bool IsOpen => !_disposed && _connection != null && _connection.State == ConnectionState.Open;
         private DbConnection Connection => _connection ?? throw new ObjectDisposedException(nameof(DbMysqlSession));
 
+        private DbTransaction? _manualTx;
+
+        /// <summary>是否有未提交的手动事务；手动事务挂在连接上，同一连接的所有页签共用。</summary>
+        public bool HasManualTransaction => _manualTx != null;
+
         private DbMysqlSession(AssemblyLoadContext loadContext, DbConnection connection, string serverVersion, string? currentDatabase)
         {
             _loadContext = loadContext;
@@ -155,6 +160,7 @@ namespace wxd.files.winforms
             DbCommand cmd = Connection.CreateCommand();
             cmd.CommandText = sql;
             cmd.CommandTimeout = 0;
+            if (_manualTx != null) cmd.Transaction = _manualTx;
             return cmd;
         }
 
@@ -673,6 +679,43 @@ namespace wxd.files.winforms
             return result;
         }
 
+        /// <summary>开启手动事务；之后经本会话执行的语句都落在该事务里，直到提交或回滚。</summary>
+        public Task BeginManualTransactionAsync(CancellationToken ct = default)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(DbMysqlSession));
+            if (_manualTx != null) throw new InvalidOperationException("已有未提交的手动事务");
+            _manualTx = Connection.BeginTransaction();
+            return Task.CompletedTask;
+        }
+
+        public async Task CommitManualTransactionAsync(CancellationToken ct = default)
+        {
+            var tx = _manualTx ?? throw new InvalidOperationException("当前没有手动事务");
+            _manualTx = null;
+            try
+            {
+                await tx.CommitAsync(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                tx.Dispose();
+            }
+        }
+
+        public async Task RollbackManualTransactionAsync(CancellationToken ct = default)
+        {
+            var tx = _manualTx ?? throw new InvalidOperationException("当前没有手动事务");
+            _manualTx = null;
+            try
+            {
+                await tx.RollbackAsync(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                tx.Dispose();
+            }
+        }
+
         /// <summary>
         /// 在一个事务里按顺序执行多条 DML；任一条失败即整体回滚并抛出原异常。返回每条语句的影响行数。
         /// </summary>
@@ -680,6 +723,7 @@ namespace wxd.files.winforms
             CancellationToken ct = default)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(DbMysqlSession));
+            if (_manualTx != null) throw new InvalidOperationException("请先提交或回滚当前手动事务");
             var affected = new List<long>(statements.Count);
             if (statements.Count == 0) return affected;
 
@@ -798,6 +842,14 @@ namespace wxd.files.winforms
         {
             if (_disposed) return;
             _disposed = true;
+            var manualTx = _manualTx;
+            _manualTx = null;
+            if (manualTx != null)
+            {
+                // 连接关闭前把未提交的手动事务回滚掉，避免服务端挂着半截事务
+                try { await manualTx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                try { manualTx.Dispose(); } catch { }
+            }
             var connection = _connection;
             _connection = null;
             var loadContext = _loadContext;
