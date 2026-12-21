@@ -284,7 +284,8 @@ namespace wxd.files.wpf
                 return;
             }
             string db = string.IsNullOrEmpty(_currentDb) ? "" : $" · 当前库 {_currentDb}";
-            lblConnInfo.Text = $"MySQL {_session.ServerVersion} · {_activeProfile.Host}:{_activeProfile.Port}{db}";
+            string readOnly = _activeProfile.ReadOnly ? " · 只读" : "";
+            lblConnInfo.Text = $"MySQL {_session.ServerVersion} · {_activeProfile.Host}:{_activeProfile.Port}{db}{readOnly}";
             lblConnInfo.ToolTip = _activeProfile.Name;
         }
 
@@ -620,6 +621,12 @@ namespace wxd.files.wpf
             endpoint.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
             endpoint.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
             header.Children.Add(endpoint);
+            if (profile.ReadOnly)
+            {
+                var readOnly = MakeTreeText("只读", muted: true, "只读连接：写语句会被会话层拦截");
+                readOnly.Margin = new Thickness(6, 0, 0, 0);
+                header.Children.Add(readOnly);
+            }
             if (active)
             {
                 var status = new Ellipse

@@ -24,6 +24,8 @@ namespace wxd.files.winforms
 
         public string ServerVersion { get; }
         public string? CurrentDatabase { get; private set; }
+        /// <summary>只读连接：执行写语句会被会话层拦截。</summary>
+        public bool ReadOnly { get; }
         public bool IsOpen => !_disposed && _connection != null && _connection.State == ConnectionState.Open;
         private DbConnection Connection => _connection ?? throw new ObjectDisposedException(nameof(DbMysqlSession));
 
@@ -32,12 +34,14 @@ namespace wxd.files.winforms
         /// <summary>是否有未提交的手动事务；手动事务挂在连接上，同一连接的所有页签共用。</summary>
         public bool HasManualTransaction => _manualTx != null;
 
-        private DbMysqlSession(AssemblyLoadContext loadContext, DbConnection connection, string serverVersion, string? currentDatabase)
+        private DbMysqlSession(AssemblyLoadContext loadContext, DbConnection connection, string serverVersion,
+            string? currentDatabase, bool readOnly)
         {
             _loadContext = loadContext;
             _connection = connection;
             ServerVersion = serverVersion;
             CurrentDatabase = currentDatabase;
+            ReadOnly = readOnly;
         }
 
         public static async Task<DbMysqlSession> OpenAsync(DbConnectionProfile profile, string password,
@@ -72,7 +76,7 @@ namespace wxd.files.winforms
                     string version = "";
                     try { version = conn.ServerVersion ?? ""; } catch { }
                     string db = (profile.Database ?? "").Trim();
-                    return new DbMysqlSession(alc, conn, version, db.Length == 0 ? null : db);
+                    return new DbMysqlSession(alc, conn, version, db.Length == 0 ? null : db, profile.ReadOnly);
                 }
                 catch
                 {
@@ -628,6 +632,15 @@ namespace wxd.files.winforms
         {
             var parts = SqlScriptSplitter.Split(sql);
             if (parts.Count == 0) throw new InvalidOperationException("请输入要执行的 SQL 语句");
+            if (ReadOnly)
+            {
+                foreach (string statement in parts)
+                {
+                    if (IsWriteStatement(statement))
+                        throw new InvalidOperationException(
+                            "当前连接为只读连接，已拦截写语句（" + FirstKeyword(statement) + "）");
+                }
+            }
 
             var sw = Stopwatch.StartNew();
             var result = new DbExecutionResult();
@@ -723,6 +736,7 @@ namespace wxd.files.winforms
             CancellationToken ct = default)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(DbMysqlSession));
+            if (ReadOnly) throw new InvalidOperationException("当前连接为只读连接，禁止提交数据修改");
             if (_manualTx != null) throw new InvalidOperationException("请先提交或回滚当前手动事务");
             var affected = new List<long>(statements.Count);
             if (statements.Count == 0) return affected;
@@ -745,6 +759,20 @@ namespace wxd.files.winforms
                 throw;
             }
             return affected;
+        }
+
+        /// <summary>只读连接放行的首关键字白名单；白名单之外一律按写语句拦截。</summary>
+        private static readonly HashSet<string> ReadOnlyKeywords = new(StringComparer.Ordinal)
+        {
+            "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "WITH", "ANALYZE", "CHECK",
+            "CHECKSUM", "HELP", "TABLE", "VALUES", "USE"
+        };
+
+        /// <summary>按首个关键字判断是否写语句；取不到关键字时按写语句处理，避免漏拦。</summary>
+        public static bool IsWriteStatement(string sql)
+        {
+            string word = FirstKeyword(sql);
+            return word.Length == 0 || !ReadOnlyKeywords.Contains(word);
         }
 
         /// <summary>跳过前导空白与注释后取出首个关键字（大写）；取不到返回空串。</summary>

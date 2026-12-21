@@ -109,7 +109,7 @@ namespace wxd.files.wpf
             _openStructure = openStructure;
             _showDdl = showDdl;
             _filters = _filterStore.Load(host.ActiveProfile?.Id ?? "", database, table);
-            _editAllowed = !isView;
+            _editAllowed = !isView && !session.ReadOnly;
 
             ToolUi.ApplyPanelBackdrop(this);
 

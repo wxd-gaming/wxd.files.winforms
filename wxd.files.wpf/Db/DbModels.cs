@@ -24,6 +24,8 @@ namespace wxd.files.winforms
         public string Remark { get; set; } = "";
         /// <summary>连接树里置顶显示。</summary>
         public bool Pinned { get; set; }
+        /// <summary>只读连接：会话层拦截所有写语句（SELECT/SHOW/EXPLAIN 等只读语句放行）。</summary>
+        public bool ReadOnly { get; set; }
         public DateTime CreatedAt { get; set; } = DateTime.Now;
         public DateTime UpdatedAt { get; set; } = DateTime.Now;
 

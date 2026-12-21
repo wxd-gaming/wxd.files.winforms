@@ -49,6 +49,7 @@ namespace wxd.files.wpf
         private readonly TextBlock _remarkPlaceholder;
         private readonly ComboBox _ssl;
         private readonly ToolField _timeout;
+        private readonly CheckBox _chkReadOnly;
         private readonly TextBlock _lblDbInfo;
         private readonly TextBlock _lblTestStatus;
         private readonly Button _btnTest;
@@ -95,6 +96,9 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(_urlParameters.Edit, "dbConnUrlParams");
             _timeout = ToolUi.MakeField("15", 120, new Thickness(0));
             AutomationProperties.SetAutomationId(_timeout.Edit, "dbConnTimeout");
+            _chkReadOnly = ToolUi.MakeCheckBox("只读连接（拦截所有写语句）");
+            AutomationProperties.SetAutomationId(_chkReadOnly, "dbConnReadOnly");
+            _chkReadOnly.ToolTip = "只读连接下 SELECT / SHOW / EXPLAIN 等照常执行，其余语句会被会话层拦截";
 
             _passwordBox = MakePasswordBox();
             _passwordText = MakePasswordTextBox();
@@ -224,6 +228,7 @@ namespace wxd.files.wpf
                 _urlParameters.Edit.Text = existing.UrlParameters;
                 _remark.Text = existing.Remark;
                 _timeout.Edit.Text = Math.Max(1, existing.ConnectTimeoutSeconds).ToString(CultureInfo.InvariantCulture);
+                _chkReadOnly.IsChecked = existing.ReadOnly;
                 string password = DbCredentialProtector.Unprotect(existing.PasswordCipher);
                 _passwordBox.Password = password;
                 _passwordText.Text = password;
@@ -368,6 +373,8 @@ namespace wxd.files.wpf
             int row = 0;
             _timeout.HorizontalAlignment = HorizontalAlignment.Left;
             AddRow(grid, ref row, "连接超时（秒）", _timeout);
+            _chkReadOnly.HorizontalAlignment = HorizontalAlignment.Left;
+            AddRow(grid, ref row, "只读", _chkReadOnly);
             var hint = new TextBlock
             {
                 Text = "会话固定使用：命令超时=不限制、连接池关闭、禁止 LOAD DATA LOCAL INFILE；" +
@@ -633,6 +640,7 @@ namespace wxd.files.wpf
             profile.UrlParameters = (_urlParameters.Edit.Text ?? "").Trim();
             profile.Remark = (_remark.Text ?? "").Trim();
             profile.Pinned = _existing?.Pinned ?? false;
+            profile.ReadOnly = _chkReadOnly.IsChecked == true;
             profile.PasswordCipher = DbCredentialProtector.Protect(password);
             string name = (_name.Edit.Text ?? "").Trim();
             profile.Name = name.Length > 0 ? name : profile.DisplayEndpoint;
