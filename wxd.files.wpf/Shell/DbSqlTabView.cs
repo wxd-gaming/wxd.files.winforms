@@ -173,6 +173,12 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(btnHistory, "dbSqlHistory");
             btnHistory.Click += (_, _) => ShowHistory();
             left.Children.Add(btnHistory);
+            var btnFormat = MakeButton("格式化");
+            btnFormat.Margin = new Thickness(6, 0, 0, 0);
+            btnFormat.ToolTip = "格式化选区或全文（Ctrl+Shift+F），字符串与注释原样保留";
+            AutomationProperties.SetAutomationId(btnFormat, "dbSqlFormat");
+            btnFormat.Click += (_, _) => FormatSql();
+            left.Children.Add(btnFormat);
             var btnMore = MakeButton("≡");
             btnMore.Margin = new Thickness(6, 0, 0, 0);
             btnMore.ToolTip = "更多";
@@ -220,6 +226,12 @@ namespace wxd.files.wpf
                 {
                     e.Handled = true;
                     OpenFile();
+                    return;
+                }
+                if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.F)
+                {
+                    e.Handled = true;
+                    FormatSql();
                     return;
                 }
                 bool ctrlEnter = e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control;
@@ -525,6 +537,9 @@ namespace wxd.files.wpf
             var history = new MenuItem { Header = "执行历史…" };
             history.Click += (_, _) => ShowHistory();
             menu.Items.Add(history);
+            var format = new MenuItem { Header = "格式化 SQL" };
+            format.Click += (_, _) => FormatSql();
+            menu.Items.Add(format);
             menu.Items.Add(DbSqlSnippets.BuildMenu(_editor));
             menu.IsOpen = true;
         }
@@ -546,6 +561,9 @@ namespace wxd.files.wpf
             var history = new MenuItem { Header = "执行历史…" };
             history.Click += (_, _) => ShowHistory();
             menu.Items.Add(history);
+            var format = new MenuItem { Header = "格式化 SQL" };
+            format.Click += (_, _) => FormatSql();
+            menu.Items.Add(format);
             menu.Items.Add(DbSqlSnippets.BuildMenu(_editor));
             return menu;
         }
@@ -575,6 +593,30 @@ namespace wxd.files.wpf
             else _editor.Text = sql;
             _editor.Focus();
             _host.SetStatus("已从执行历史回填 SQL", false, true);
+        }
+
+        /// <summary>格式化选区（没有选区时格式化全文）；字符串、注释与反引号标识符原样保留。</summary>
+        private void FormatSql()
+        {
+            if (_busy || _disposed) return;
+            string text = _editor.Text ?? "";
+            if (text.Trim().Length == 0) return;
+            int start = _editor.SelectionStart;
+            int length = _editor.SelectionLength;
+            if (length > 0 && start >= 0 && start + length <= text.Length)
+            {
+                string formatted = DbSqlFormatter.Format(text.Substring(start, length));
+                _editor.Text = text[..start] + formatted + text[(start + length)..];
+                _editor.Editor.Select(start, formatted.Length);
+            }
+            else
+            {
+                string formatted = DbSqlFormatter.Format(text);
+                _editor.Text = formatted;
+                _editor.Editor.CaretIndex = Math.Min(Math.Max(0, start), formatted.Length);
+            }
+            _editor.Focus();
+            _host.SetStatus("已格式化 SQL", false, true);
         }
 
         private void RecordHistory(string sql, bool success, double elapsedMs, int statements, long rows, string error)

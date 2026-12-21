@@ -134,6 +134,7 @@ internal static class Program
         TempFallbackTests.Run(failures);
         HttpParamTests.Run(failures);
         HttpBodySwitchTests.Run(failures);
+        DbSqlTests.Run(failures);
 
         if (failures.Count == 0)
         {
