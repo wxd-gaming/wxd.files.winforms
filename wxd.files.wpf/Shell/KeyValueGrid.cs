@@ -22,6 +22,31 @@ namespace wxd.files.wpf
         {
             public string Key { get; set; } = "";
             public string Value { get; set; } = "";
+            /// <summary>0 普通行，1 上一行的子字段（缩进显示，组体时嵌一层）。</summary>
+            public int Depth { get; set; }
+            /// <summary>宿主塞的行附注（HTTP 页放值的 JSON 类型），网格本身不看内容。</summary>
+            public object? Tag { get; set; }
+            /// <summary>仅 allowFile 模式有意义：该行值是本地文件路径，按文件段发送。</summary>
+            public bool IsFile { get; set; }
+        }
+
+        /// <summary>网格行数据：给 SetRows/GetRows 用，带层级与附注。</summary>
+        public readonly struct RowData
+        {
+            public RowData(string key, string value, int depth = 0, object? tag = null, bool isFile = false)
+            {
+                Key = key;
+                Value = value;
+                Depth = depth;
+                Tag = tag;
+                IsFile = isFile;
+            }
+
+            public string Key { get; }
+            public string Value { get; }
+            public int Depth { get; }
+            public object? Tag { get; }
+            public bool IsFile { get; }
         }
 
         private sealed class RowUi
@@ -30,15 +55,19 @@ namespace wxd.files.wpf
             public required Border Root;
             public required Border HeadCell;
             public required TextBlock HeadText;
+            public required Border KeyCellHost;
             public required FrameworkElement KeyCell;
             public required FrameworkElement ValueCell;
             public required TextBox KeyEdit;
             public required TextBox ValueEdit;
+            public ComboBox? TypeBox;
+            public Button? BrowseBtn;
         }
 
         private readonly bool _editable;
         private readonly bool _suggestKeys;
         private readonly bool _suggestValues;
+        private readonly bool _allowFile;
         private readonly string _automationPrefix;
         private readonly List<PairRow> _rows = new();
         private readonly List<RowUi> _rowUis = new();
@@ -47,15 +76,17 @@ namespace wxd.files.wpf
         private readonly Grid _headerGrid;
         private int _selectedRow = -1;
         private bool _hooked;
+        private bool _loading;
 
         public Func<string, string[]>? ValueSuggestions { get; set; }
 
-        public KeyValueGrid(bool editable, bool suggestHeaders = false, string automationPrefix = "")
+        public KeyValueGrid(bool editable, bool suggestHeaders = false, string automationPrefix = "", bool allowFile = false)
         {
             _editable = editable;
             _suggestKeys = suggestHeaders;
             _suggestValues = suggestHeaders;
             _automationPrefix = automationPrefix;
+            _allowFile = allowFile;
             Focusable = true;
             IsTabStop = false;
             SetResourceReference(BackgroundProperty, "Tk.Surface");
@@ -69,10 +100,12 @@ namespace wxd.files.wpf
             _headerBorder.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
             _headerGrid = new Grid();
             _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
-            _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(35, GridUnitType.Star) });
-            _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(65, GridUnitType.Star) });
+            _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_allowFile ? 30 : 35, GridUnitType.Star) });
+            _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_allowFile ? 45 : 65, GridUnitType.Star) });
+            if (_allowFile) _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(TypeColumnWidth) });
             AddHeaderCell("键", 1);
             AddHeaderCell("值", 2);
+            if (_allowFile) AddHeaderCell("段类型", 3);
             _headerBorder.Child = _headerGrid;
             Grid.SetRow(_headerBorder, 0);
             root.Children.Add(_headerBorder);
@@ -132,41 +165,65 @@ namespace wxd.files.wpf
             RefreshRowVisuals();
         }
 
+        /// <summary>
+        /// 段类型列里的下拉/按钮按样式最小高度是 ButtonHeight，行高若还用表格行高，
+        /// 控件会顶出行框、和行间线叠在一起，所以带文件列的网格行要按控件高度让位。
+        /// </summary>
+        private double RowHeightPx()
+            => _allowFile ? Math.Max(Theme.P.RowHeight, Theme.P.ButtonHeight + 4) : Theme.P.RowHeight;
+
         private void ApplyThemeMetrics()
         {
-            double h = Theme.P.RowHeight;
+            double h = RowHeightPx();
+            double ctl = Theme.P.ButtonHeight;
             _headerBorder.Height = h + 4;
             foreach (var ui in _rowUis)
             {
                 ui.Root.Height = h;
                 ui.KeyEdit.Height = h;
                 ui.ValueEdit.Height = h;
+                if (ui.TypeBox != null) ui.TypeBox.Height = ctl;
+                if (ui.BrowseBtn != null) ui.BrowseBtn.Height = ctl;
             }
         }
 
         public void SetPairs(IEnumerable<string[]> rows)
+            => SetRows(rows.Where(r => r != null)
+                .Select(r => new RowData(r.Length > 0 ? r[0] ?? "" : "", r.Length > 1 ? r[1] ?? "" : ""))
+                .ToList());
+
+        /// <summary>带层级地重填网格；可编辑模式照例补一个空尾行。</summary>
+        public void SetRows(IReadOnlyList<RowData> rows)
         {
             _rows.Clear();
             _rowsPanel.Children.Clear();
             _rowUis.Clear();
             _selectedRow = -1;
-            foreach (var r in rows)
+            // 赋值单元格会走 TextChanged，不挡住就会每行后头插一个空尾行，层级也跟着错
+            _loading = true;
+            try
             {
-                if (r == null) continue;
-                var pair = new PairRow
+                foreach (var r in rows)
                 {
-                    Key = r.Length > 0 ? r[0] ?? "" : "",
-                    Value = r.Length > 1 ? r[1] ?? "" : ""
-                };
-                _rows.Add(pair);
-                AddRowUi(pair);
+                    var pair = new PairRow
+                    {
+                        Key = r.Key ?? "",
+                        Value = r.Value ?? "",
+                        Depth = Math.Max(0, r.Depth),
+                        Tag = r.Tag,
+                        IsFile = r.IsFile
+                    };
+                    _rows.Add(pair);
+                    AddRowUi(pair);
+                }
+                if (_editable)
+                {
+                    var sentinel = new PairRow();
+                    _rows.Add(sentinel);
+                    AddRowUi(sentinel);
+                }
             }
-            if (_editable)
-            {
-                var sentinel = new PairRow();
-                _rows.Add(sentinel);
-                AddRowUi(sentinel);
-            }
+            finally { _loading = false; }
             RefreshRowVisuals();
             ApplyThemeMetrics();
         }
@@ -174,14 +231,22 @@ namespace wxd.files.wpf
         public List<KeyValuePair<string, string>> GetPairs()
         {
             var pairs = new List<KeyValuePair<string, string>>();
+            foreach (var row in GetRows()) pairs.Add(new KeyValuePair<string, string>(row.Key, row.Value));
+            return pairs;
+        }
+
+        /// <summary>当前行（含层级与附注），空键行跳过，可编辑模式丢掉尾行。</summary>
+        public List<RowData> GetRows()
+        {
+            var rows = new List<RowData>();
             int count = _editable ? Math.Max(0, _rows.Count - 1) : _rows.Count;
             for (int i = 0; i < count; i++)
             {
                 string key = (_rows[i].Key ?? "").Trim();
                 if (key.Length == 0) continue;
-                pairs.Add(new KeyValuePair<string, string>(key, _rows[i].Value ?? ""));
+                rows.Add(new RowData(key, _rows[i].Value ?? "", _rows[i].Depth, _rows[i].Tag, _rows[i].IsFile));
             }
-            return pairs;
+            return rows;
         }
 
         private void AddRowUi(PairRow pair)
@@ -190,8 +255,9 @@ namespace wxd.files.wpf
             rootBorder.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(35, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(65, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_allowFile ? 30 : 35, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_allowFile ? 45 : 65, GridUnitType.Star) });
+            if (_allowFile) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(TypeColumnWidth) });
             rootBorder.Child = grid;
 
             var headCell = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Cursor = Cursors.Arrow };
@@ -241,7 +307,7 @@ namespace wxd.files.wpf
                 valueEdit.IsTabStop = false;
             }
 
-            WrapCell(keyCell, keyEdit, 1, grid, pair, isKey: true);
+            var keyHost = WrapCell(keyCell, keyEdit, 1, grid, pair, isKey: true);
             WrapCell(valueCell, valueEdit, 2, grid, pair, isKey: false);
 
             // 实际取到单元格内真正的 TextBox（SuggestBox 包装后是内部 Edit）
@@ -265,17 +331,93 @@ namespace wxd.files.wpf
             };
 
             _rowsPanel.Children.Add(rootBorder);
-            _rowUis.Add(new RowUi
+            var rowUi = new RowUi
             {
                 Row = pair,
                 Root = rootBorder,
                 HeadCell = headCell,
                 HeadText = headText,
+                KeyCellHost = keyHost,
                 KeyCell = keyCell,
                 ValueCell = valueCell,
                 KeyEdit = keyEdit,
                 ValueEdit = valueEdit
-            });
+            };
+            if (_allowFile) AddTypeCell(grid, pair, _rows.Count - 1, rowUi);
+            _rowUis.Add(rowUi);
+        }
+
+        /// <summary>段类型列宽：下拉「文本/文件」+ 浏览按钮。</summary>
+        private const double TypeColumnWidth = 124;
+
+        /// <summary>多段式提交用的行类型：文本段直接取值，文件段取路径并按文件上传。</summary>
+        private void AddTypeCell(Grid rowGrid, PairRow pair, int rowIndex, RowUi ui)
+        {
+            double ctl = Theme.P.ButtonHeight;
+            var host = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(3, 0, 7, 0)
+            };
+            var type = new ComboBox
+            {
+                Width = 66,
+                Height = ctl,
+                ItemsSource = new[] { "文本", "文件" }
+            };
+            type.SetResourceReference(FrameworkElement.StyleProperty, "TkCombo");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(type, _automationPrefix + "Type" + rowIndex);
+            type.SelectedIndex = pair.IsFile ? 1 : 0;
+            type.SelectionChanged += (_, _) =>
+            {
+                if (_loading) return;
+                pair.IsFile = type.SelectedIndex == 1;
+                if (pair.IsFile && pair.Value.Length == 0) BrowseFile(pair);
+                else RefreshRowVisuals();
+            };
+
+            var browse = new Button
+            {
+                Content = "浏览",
+                Width = 40,
+                Height = ctl,
+                Margin = new Thickness(4, 0, 0, 0),
+                Padding = new Thickness(0),
+                ToolTip = "选择文件（值填路径也可以）"
+            };
+            browse.SetResourceReference(FrameworkElement.StyleProperty, "TkGhostButton");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(browse, _automationPrefix + "Browse" + rowIndex);
+            browse.Click += (_, _) =>
+            {
+                if (type.SelectedIndex != 1) type.SelectedIndex = 1;
+                else BrowseFile(pair);
+            };
+
+            host.Children.Add(type);
+            host.Children.Add(browse);
+            var cell = new Border { BorderThickness = new Thickness(0, 0, 0, 0), Child = host };
+            Grid.SetColumn(cell, 3);
+            rowGrid.Children.Add(cell);
+            ui.TypeBox = type;
+            ui.BrowseBtn = browse;
+        }
+
+        private void BrowseFile(PairRow pair)
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "选择要上传的文件",
+                CheckFileExists = true,
+                Multiselect = false
+            };
+            if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+            {
+                pair.Value = dialog.FileName;
+                var ui = _rowUis.FirstOrDefault(u => ReferenceEquals(u.Row, pair));
+                if (ui != null) ui.ValueEdit.Text = dialog.FileName;
+            }
+            RefreshRowVisuals();
         }
 
         private static TextBox? FindEdit(FrameworkElement element)
@@ -287,7 +429,7 @@ namespace wxd.files.wpf
             return null;
         }
 
-        private void WrapCell(FrameworkElement cell, TextBox edit, int col, Grid rowGrid, PairRow pair, bool isKey)
+        private Border WrapCell(FrameworkElement cell, TextBox edit, int col, Grid rowGrid, PairRow pair, bool isKey)
         {
             if (cell is SuggestBox sb)
             {
@@ -312,6 +454,7 @@ namespace wxd.files.wpf
             }
             Grid.SetColumn(border, col);
             rowGrid.Children.Add(border);
+            return border;
         }
 
         private static TextBox MakeCellTextBox()
@@ -339,7 +482,7 @@ namespace wxd.files.wpf
 
         private void OnCellEdited(PairRow pair)
         {
-            if (!_editable) return;
+            if (!_editable || _loading) return;
             if (_rows.Count == 0) return;
             if (ReferenceEquals(pair, _rows[_rows.Count - 1])
                 && ((pair.Key ?? "").Length > 0 || (pair.Value ?? "").Length > 0))
@@ -367,6 +510,9 @@ namespace wxd.files.wpf
             RefreshRowVisuals();
         }
 
+        /// <summary>子行键列缩进，和父行一眼分开。</summary>
+        private const double ChildIndent = 16;
+
         private void RefreshRowVisuals()
         {
             var pSurface = TryBrush("Tk.Surface");
@@ -376,21 +522,48 @@ namespace wxd.files.wpf
             var pText = TryBrush("Tk.Text");
             var pSelText = TryBrush("Tk.SelectionText");
             var pMuted = TryBrush("Tk.Muted");
+            var pLine = TryBrush("Tk.GridLine");
 
+            int band = -1;
             for (int i = 0; i < _rowUis.Count; i++)
             {
                 var ui = _rowUis[i];
+                int depth = _rows[i].Depth;
+                bool group = depth == 0 && i + 1 < _rows.Count && _rows[i + 1].Depth > 0;
+                if (depth == 0) band++;
                 bool selected = i == _selectedRow;
-                Brush? bg = selected ? pSelection : (i % 2 == 1 ? pZebra : pSurface);
+                // 隔行按分组走，父行和它的子行同色，否则一组被拆成两截
+                Brush? bg = selected ? pSelection : (band % 2 == 1 ? pZebra : pSurface);
                 if (bg != null) ui.Root.Background = bg;
                 ui.HeadCell.Background = selected ? pSelection : pHeader;
+                ui.HeadCell.BorderBrush = pLine ?? ui.HeadCell.BorderBrush;
                 ui.HeadText.Foreground = selected ? pSelText : pMuted;
-                ui.HeadText.Text = _editable && i == _rows.Count - 1 ? "*" : (i + 1).ToString();
+                ui.HeadText.Text = _editable && i == _rows.Count - 1 ? "*"
+                    : depth > 0 ? "└" : (band + 1).ToString();
+                ui.KeyCellHost.Padding = depth > 0 ? new Thickness(ChildIndent, 0, 0, 0) : new Thickness(0);
+                ui.KeyCellHost.BorderThickness = depth > 0
+                    ? new Thickness(1, 0, 1, 0)
+                    : new Thickness(0, 0, 1, 0);
+                ui.KeyCellHost.BorderBrush = pLine ?? ui.KeyCellHost.BorderBrush;
+                ui.KeyEdit.FontWeight = group ? FontWeights.SemiBold : FontWeights.Normal;
                 var fg = selected ? pSelText : pText;
                 if (fg != null && _editable)
                 {
                     ui.KeyEdit.Foreground = fg;
                     ui.ValueEdit.Foreground = fg;
+                }
+                if (_allowFile && _rows[i].IsFile)
+                {
+                    // 路径长到列宽装不下，悬停看全文
+                    ui.ValueEdit.ToolTip = (_rows[i].Value ?? "").Trim();
+                    if (!selected)
+                    {
+                        // 文件段路径不存在就标红，发出去之前看得见
+                        string path = (_rows[i].Value ?? "").Trim();
+                        bool missing = path.Length == 0 || !System.IO.File.Exists(path);
+                        var danger = missing ? TryBrush("Tk.DangerFg") : null;
+                        if (danger != null) ui.ValueEdit.Foreground = danger;
+                    }
                 }
             }
         }
@@ -418,9 +591,15 @@ namespace wxd.files.wpf
         private void RemoveRow(int index)
         {
             if (index < 0 || index >= _rows.Count) return;
-            _rows.RemoveAt(index);
-            _rowsPanel.Children.RemoveAt(index);
-            _rowUis.RemoveAt(index);
+            int last = index;
+            while (last + 1 < _rows.Count && _rows[last + 1].Depth > 0) last++;
+            int count = last - index + 1;
+            _rows.RemoveRange(index, count);
+            for (int i = 0; i < count; i++)
+            {
+                _rowsPanel.Children.RemoveAt(index);
+                _rowUis.RemoveAt(index);
+            }
             _selectedRow = -1;
             RefreshRowVisuals();
         }

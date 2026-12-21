@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -64,11 +65,15 @@ namespace wxd.files.wpf
         private readonly StackPanel _bodyTypeRow = new() { Orientation = Orientation.Horizontal };
         private readonly RowDefinition _bodyTypeRowDef = new() { Height = new GridLength(30) };
         private readonly Grid _paramsPane = new();
-        private readonly KeyValueGrid _params = new(editable: true, automationPrefix: "httpParam");
+        private readonly KeyValueGrid _params = new(editable: true, automationPrefix: "httpParam", allowFile: true);
         private readonly KeyValueGrid _headers = new(editable: true, suggestHeaders: true, automationPrefix: "httpHeader");
         private readonly KeyValueGrid _reqHeaders = new(editable: false, automationPrefix: "httpReqHeader");
         private readonly KeyValueGrid _respHeaders = new(editable: false, automationPrefix: "httpRespHeader");
+        private readonly TextBox _bodyText = ToolUi.MakeEditor();
+        private readonly Border _bodyBorder;
+        private readonly Border _paramsBorder;
         private readonly TextBlock _noneHint;
+        private readonly TextBlock _noBodyHint;
         private readonly TextBlock _respMeta;
         private readonly TextBox _reqLine = MakeEditor(readOnly: true);
         private readonly TextBox _reqBody = MakeEditor(readOnly: true);
@@ -78,6 +83,7 @@ namespace wxd.files.wpf
         private readonly Button _deleteButton;
         private bool _sending;
         private bool _savedUpdating;
+        private bool _loadingSaved;
 
         internal HttpToolPanel()
         {
@@ -111,6 +117,9 @@ namespace wxd.files.wpf
             _deleteButton = ToolUi.MakeButton("删除", false, new Thickness(0, 0, ToolUi.Gap, ToolUi.Gap));
             _saveButton.Click += (_, _) => SaveCurrent();
             _deleteButton.Click += (_, _) => DeleteSaved();
+
+            _bodyBorder = ToolUi.Bordered(_bodyText, new Thickness(ToolUi.Edge, 0, ToolUi.Edge, ToolUi.Gap));
+            _paramsBorder = ToolUi.Bordered(_params, new Thickness(ToolUi.Edge, 0, ToolUi.Edge, ToolUi.Gap));
 
             // ==================== 左侧：已保存列表 ====================
             _savedList.BorderThickness = new Thickness(0);
@@ -165,14 +174,16 @@ namespace wxd.files.wpf
             _inputTabs.SetResourceReference(FrameworkElement.StyleProperty, "TkToolTabs");
             _inputTabs.SetResourceReference(Control.BackgroundProperty, "Tk.Window");
 
-            // 参数页
+            // 参数页：请求体按类型给对应编辑器，只有 multipart 用键值网格
             _paramsPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(22) });
             _paramsPane.RowDefinitions.Add(_bodyTypeRowDef);
             _paramsPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            var paramsHint = ToolUi.MakeHint("参数（GET / DELETE 拼到 URL；POST / PUT 按下方类型组请求体）");
+            var paramsHint = ToolUi.MakeHint("请求体整段编辑、按原文发送；查询参数直接写在上面的 URL 里");
             paramsHint.VerticalAlignment = VerticalAlignment.Center;
+            paramsHint.Margin = new Thickness(ToolUi.Edge, 0, ToolUi.Edge, 0);
             Grid.SetRow(paramsHint, 0);
             _paramsPane.Children.Add(paramsHint);
+            System.Windows.Automation.AutomationProperties.SetAutomationId(_bodyText, "httpBodyText");
 
             string[] bodyTypeLabels = { "none", "application/json", "x-www-form-urlencoded", "multipart/form-data" };
             _bodyTypeRow.Margin = new Thickness(ToolUi.Edge, 6, 0, 0);
@@ -185,22 +196,29 @@ namespace wxd.files.wpf
                 _bodyType[i] = radio;
                 _bodyTypeRow.Children.Add(radio);
             }
-            _bodyType[3].IsChecked = true;
+            _bodyType[1].IsChecked = true;
             foreach (var radio in _bodyType)
                 radio.Checked += (_, _) => UpdateBodyEditor();
             Grid.SetRow(_bodyTypeRow, 1);
             _paramsPane.Children.Add(_bodyTypeRow);
 
             var paramsHost = new Grid();
-            var paramsBorder = ToolUi.Bordered(_params, new Thickness(ToolUi.Edge, 0, ToolUi.Edge, ToolUi.Gap));
-            paramsHost.Children.Add(paramsBorder);
-            _noneHint = MakeHint("none：无请求体。请求头里手写 Content-Type 时，参数会按原样 k=v&k=v 组体（游戏服手写解析用）");
+            paramsHost.Children.Add(_bodyBorder);
+            paramsHost.Children.Add(_paramsBorder);
+            _noneHint = MakeHint("none：不带请求体。要发原文就切 x-www-form-urlencoded，并在请求头里手写 Content-Type");
             _noneHint.TextAlignment = TextAlignment.Center;
             _noneHint.TextWrapping = TextWrapping.Wrap;
             _noneHint.HorizontalAlignment = HorizontalAlignment.Stretch;
             _noneHint.VerticalAlignment = VerticalAlignment.Center;
             _noneHint.Visibility = Visibility.Collapsed;
             paramsHost.Children.Add(_noneHint);
+            _noBodyHint = MakeHint("GET / DELETE 不组请求体，参数直接写在 URL 的 ? 后面");
+            _noBodyHint.TextAlignment = TextAlignment.Center;
+            _noBodyHint.TextWrapping = TextWrapping.Wrap;
+            _noBodyHint.HorizontalAlignment = HorizontalAlignment.Stretch;
+            _noBodyHint.VerticalAlignment = VerticalAlignment.Center;
+            _noBodyHint.Visibility = Visibility.Collapsed;
+            paramsHost.Children.Add(_noBodyHint);
             Grid.SetRow(paramsHost, 2);
             _paramsPane.Children.Add(paramsHost);
 
@@ -309,7 +327,7 @@ namespace wxd.files.wpf
 
             LoadSavedFile();
 
-            SetStatus("GET 参数拼 URL，POST / PUT 按 Content-Type 组请求体；次数 > 1 按线程数并发并统计 QPS，30 秒超时");
+            SetStatus("GET 参数拼 URL，POST / PUT 按 Content-Type 组请求体；次数 > 1 按线程数并发并统计 QPS，30 秒超时；「识别输入」可把 a=1&b=2 或两层 JSON 拆成参数行");
         }
 
         private static TextBlock MakeTopLabel(string text)
@@ -388,19 +406,121 @@ namespace wxd.files.wpf
             return 0;
         }
 
-        /// <summary>单选 none 时隐藏键值网格，露出说明文字。</summary>
+        /// <summary>按方法 + 请求体类型切换编辑器：JSON / 表单用整段文本框，multipart 用键值网格。</summary>
         private void UpdateBodyEditor()
         {
             bool isBodyMethod = ToolUi.ComboText(_method) is "POST" or "PUT";
             _bodyTypeRow.Visibility = isBodyMethod ? Visibility.Visible : Visibility.Collapsed;
             _bodyTypeRowDef.Height = new GridLength(isBodyMethod ? 30 : 0);
-            bool none = isBodyMethod && BodyTypeIndex() == 0;
-            _noneHint.Visibility = none ? Visibility.Visible : Visibility.Collapsed;
-            foreach (var child in ((Grid)_noneHint.Parent).Children)
-                if (child is Border border) border.Visibility = none ? Visibility.Collapsed : Visibility.Visible;
+            int index = BodyTypeIndex();
+            _noBodyHint.Visibility = isBodyMethod ? Visibility.Collapsed : Visibility.Visible;
+            _noneHint.Visibility = isBodyMethod && index == 0 ? Visibility.Visible : Visibility.Collapsed;
+            _bodyBorder.Visibility = isBodyMethod && (index == 1 || index == 2) ? Visibility.Visible : Visibility.Collapsed;
+            _paramsBorder.Visibility = isBodyMethod && index == 3 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         // ==================== 请求 ====================
+
+
+        /// <summary>参数网格当前行转成组体用的行：手填的行 Kind 为空，按字符串发（行为与旧版一致）。</summary>
+        private List<HttpParamRow> HttpParamRows()
+        {
+            var rows = new List<HttpParamRow>();
+            foreach (var r in _params.GetRows())
+                rows.Add(new HttpParamRow(r.Key, r.Value, r.Depth, r.Tag is HttpParamKind kind ? kind : HttpParamKind.Text, r.IsFile));
+            return rows;
+        }
+
+        /// <summary>multipart 的段：来自键值网格，文本段直接取值，文件段取路径读字节。</summary>
+        private sealed class Segment
+        {
+            internal string Name = "";
+            internal string Text = "";
+            internal bool IsFile;
+            internal string FileName = "";
+            internal string FileMime = "";
+            internal byte[]? FileBytes;
+        }
+
+        /// <summary>一段 multipart 的字段名 + 内容；文件段缺文件时返回 null 并给出原因。</summary>
+        private List<Segment>? BuildSegments(out string? error)
+        {
+            error = null;
+            var segments = new List<Segment>();
+            foreach (var pair in HttpToolEngine.SendablePairs(HttpParamRows()))
+            {
+                var segment = new Segment { Name = pair.Key, IsFile = pair.Value.IsFile };
+                if (segment.IsFile)
+                {
+                    string path = pair.Value.Value.Trim().Trim('"');
+                    if (path.Length == 0 || !File.Exists(path))
+                    {
+                        error = $"文件段 {pair.Key} 的路径不存在：{(path.Length == 0 ? "(空)" : path)}";
+                        return null;
+                    }
+                    try { segment.FileBytes = File.ReadAllBytes(path); }
+                    catch (Exception ex)
+                    {
+                        error = $"文件段 {pair.Key} 读不出来：{ex.Message}";
+                        return null;
+                    }
+                    segment.FileName = Path.GetFileName(path);
+                    segment.FileMime = MimeOf(path);
+                }
+                else segment.Text = pair.Value.Value;
+                segments.Add(segment);
+            }
+            return segments;
+        }
+
+        private static string MimeOf(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            ".txt" or ".log" => "text/plain",
+            ".json" => "application/json",
+            ".csv" => "text/csv",
+            ".xml" => "application/xml",
+            ".zip" => "application/zip",
+            ".gz" => "application/gzip",
+            ".pdf" => "application/pdf",
+            _ => "application/octet-stream"
+        };
+
+        /// <summary>把段塞进 multipart 内容：文本段按所选编码，文件段带文件名与 MIME。</summary>
+        private static void AddSegments(MultipartFormDataContent content, List<Segment> segments, Encoding encoding)
+        {
+            foreach (var s in segments)
+            {
+                if (s.IsFile)
+                {
+                    var file = new ByteArrayContent(s.FileBytes ?? Array.Empty<byte>());
+                    file.Headers.ContentType = new MediaTypeHeaderValue(s.FileMime);
+                    content.Add(file, s.Name, s.FileName);
+                }
+                else content.Add(new StringContent(s.Text, encoding), s.Name);
+            }
+        }
+
+        /// <summary>multipart 预览：文本段照原样，文件段只写名字与字节数，不把二进制贴进界面。</summary>
+        private static string MultipartPreview(List<Segment> segments, string boundary)
+        {
+            var sb = new StringBuilder();
+            foreach (var s in segments)
+            {
+                sb.Append("--").Append(boundary).Append("\r\n");
+                sb.Append("Content-Disposition: form-data; name=\"").Append(s.Name).Append('"');
+                if (s.IsFile) sb.Append("; filename=\"").Append(s.FileName).Append('"');
+                sb.Append("\r\n");
+                if (s.IsFile) sb.Append("Content-Type: ").Append(s.FileMime).Append("\r\n");
+                sb.Append("\r\n");
+                sb.Append(s.IsFile ? $"<文件 {s.FileName}，{s.FileBytes?.Length ?? 0} 字节>" : s.Text);
+                sb.Append("\r\n");
+            }
+            return sb.Append("--").Append(boundary).Append("--").ToString();
+        }
 
         private async void SendRequest()
         {
@@ -421,12 +541,10 @@ namespace wxd.files.wpf
             var headerPairs = _headers.GetPairs();
 
             bool isBodyMethod = method is "POST" or "PUT";
-            var pairs = _params.GetPairs();
-            string radioCt = BodyTypeValues[BodyTypeIndex()];
+            int bodyIndex = BodyTypeIndex();
+            string radioCt = BodyTypeValues[bodyIndex];
             string manualCt = headerPairs.FirstOrDefault(kv =>
                 kv.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value?.Trim() ?? "";
-            bool wantBody = isBodyMethod && pairs.Count > 0 && (radioCt.Length > 0 || manualCt.Length > 0);
-            string assembleCt = radioCt.Length > 0 ? radioCt : manualCt;
 
             Encoding encoding = HttpToolEngine.GetEncoding(ToolUi.ComboText(_encoding));
 
@@ -435,33 +553,41 @@ namespace wxd.files.wpf
             string boundary = "";
             string? bodyPreview = null;
             string? sentContentType = null;
-            if (wantBody)
+            List<Segment> segments = new();
+            if (isBodyMethod && bodyIndex != 0)
             {
-                if (assembleCt.Contains("multipart", StringComparison.OrdinalIgnoreCase))
+                if (bodyIndex == 3)
                 {
+                    segments = BuildSegments(out string? fileError) ?? new List<Segment>();
+                    if (fileError != null)
+                    {
+                        SetStatus(fileError, error: true);
+                        return;
+                    }
+                    if (segments.Count == 0)
+                    {
+                        SetStatus("multipart/form-data 至少要填一段", error: true);
+                        return;
+                    }
                     multipart = true;
                     boundary = "----wxd" + Guid.NewGuid().ToString("N");
-                    using var sample = new MultipartFormDataContent(boundary);
-                    foreach (var kv in pairs) sample.Add(new StringContent(kv.Value, encoding), kv.Key);
-                    bodyPreview = await sample.ReadAsStringAsync();
-                    sentContentType = sample.Headers.ContentType!.ToString();
+                    using (var sample = new MultipartFormDataContent(boundary))
+                    {
+                        AddSegments(sample, segments, encoding);
+                        sentContentType = sample.Headers.ContentType!.ToString();
+                    }
+                    bodyPreview = MultipartPreview(segments, boundary);
                 }
                 else
                 {
-                    bodyText = assembleCt.Contains("urlencoded", StringComparison.OrdinalIgnoreCase)
-                        ? HttpToolEngine.BuildFormBody(pairs, encoding)
-                        : assembleCt.Contains("json", StringComparison.OrdinalIgnoreCase)
-                            ? HttpToolEngine.BuildJsonBody(pairs)
-                            : HttpToolEngine.BuildRawBody(pairs);
-                    bodyPreview = bodyText;
-                    sentContentType = manualCt.Length > 0 ? manualCt
-                        : radioCt.Length > 0 ? radioCt
-                        : null;
+                    string raw = (_bodyText.Text ?? "").TrimEnd('\r', '\n');
+                    if (raw.Length > 0)
+                    {
+                        bodyText = raw;
+                        bodyPreview = raw;
+                        sentContentType = manualCt.Length > 0 ? manualCt : radioCt;
+                    }
                 }
-            }
-            else if (!isBodyMethod && pairs.Count > 0)
-            {
-                url = HttpToolEngine.BuildUrl(url, pairs);
             }
 
             Func<HttpRequestMessage> makeRequest = () =>
@@ -470,7 +596,7 @@ namespace wxd.files.wpf
                 if (multipart)
                 {
                     var content = new MultipartFormDataContent(boundary);
-                    foreach (var kv in pairs) content.Add(new StringContent(kv.Value, encoding), kv.Key);
+                    AddSegments(content, segments, encoding);
                     request.Content = content;
                 }
                 else if (bodyText != null)
@@ -666,27 +792,72 @@ namespace wxd.files.wpf
             int methodIndex = Array.IndexOf(methods, saved.Method);
             _method.SelectedIndex = methodIndex >= 0 ? methodIndex : 0;
             bool bodyMethod = saved.Method is "POST" or "PUT";
-            _url.Edit.Text = saved.Url;
-            var rows = bodyMethod ? (saved.BodyParams ?? saved.Params) : saved.Params;
-            _params.SetPairs(rows ?? Array.Empty<string[]>());
-            string contentType;
-            if (saved.ContentType == null)
-                contentType = bodyMethod
-                    ? (saved.BodyFormat == "Form" ? "application/x-www-form-urlencoded" : "application/json")
-                    : "";
-            else
-                contentType = saved.ContentType;
+            string contentType = saved.ContentType ?? (bodyMethod
+                ? (saved.BodyFormat == "Form" ? "application/x-www-form-urlencoded" : "application/json")
+                : "");
             int radioIndex =
                 contentType.Contains("multipart", StringComparison.OrdinalIgnoreCase) ? 3 :
                 contentType.Contains("urlencoded", StringComparison.OrdinalIgnoreCase) ? 2 :
                 contentType.Contains("json", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            _bodyType[radioIndex].IsChecked = true;
+            _url.Edit.Text = saved.Url;
+
+            var encoding = HttpToolEngine.GetEncoding(ToolUi.ComboText(_encoding));
+            var rows = RowsFromSaved(bodyMethod ? (saved.BodyParams ?? saved.Params) : saved.Params);
+            if (radioIndex == 3)
+            {
+                // 多段式只认键值行；整段框里放的是另一种写法，不能拿行拼成查询串塞回去
+                _params.SetRows(rows);
+                _bodyText.Text = saved.Body ?? "";
+            }
+            else
+            {
+                _params.SetRows(new List<KeyValueGrid.RowData>());
+                if (saved.Body != null) _bodyText.Text = saved.Body;
+                else if (rows.Count > 0 && bodyMethod)
+                    _bodyText.Text = BodyFromRows(radioIndex, rows, encoding);   // 旧档只有键值行，按当年组体的样子还原成整段
+                else
+                {
+                    _bodyText.Text = "";
+                    if (rows.Count > 0)
+                        _url.Edit.Text = HttpToolEngine.BuildUrl(saved.Url, ToParamRows(rows), encoding);   // 旧档 GET 的参数是发时拼进 URL 的
+                }
+            }
             var headerRows = new List<string[]>(saved.Headers ?? Array.Empty<string[]>());
             if (radioIndex == 0 && contentType.Length > 0)
                 headerRows.Add(new[] { "Content-Type", contentType });
             _headers.SetPairs(headerRows);
-            _bodyType[radioIndex].IsChecked = true;
             _count.Edit.Text = saved.Count.ToString();
             _threads.Edit.Text = saved.Threads.ToString();
+        }
+
+        /// <summary>旧档的键值行转成整段请求体文本，保持当时真正发出去的写法。</summary>
+        private static string BodyFromRows(int radioIndex, List<KeyValueGrid.RowData> rows, Encoding encoding)
+        {
+            var pairs = ToParamRows(rows);
+            return radioIndex == 1 ? HttpToolEngine.BuildJsonBody(pairs)
+                : radioIndex == 2 ? HttpToolEngine.BuildFormBody(pairs, encoding)
+                : HttpToolEngine.BuildRawBody(pairs);
+        }
+
+        private static List<HttpParamRow> ToParamRows(IEnumerable<KeyValueGrid.RowData> rows)
+            => rows.Select(r => new HttpParamRow(r.Key, r.Value, r.Depth,
+                r.Tag is HttpParamKind kind ? kind : HttpParamKind.Text, r.IsFile)).ToList();
+
+        /// <summary>存档行 [key, value, depth, kind, file]；旧档只有两列时按普通字符串行读回。</summary>
+        private static List<KeyValueGrid.RowData> RowsFromSaved(string[][]? saved)
+        {
+            var rows = new List<KeyValueGrid.RowData>();
+            if (saved == null) return rows;
+            foreach (var r in saved)
+            {
+                if (r == null || r.Length == 0) continue;
+                int depth = r.Length > 2 && int.TryParse(r[2], out int d) ? Math.Max(0, d) : 0;
+                HttpParamKind kind = r.Length > 3 && Enum.TryParse(r[3], out HttpParamKind k) ? k : HttpParamKind.Text;
+                bool isFile = r.Length > 4 && r[4].Equals("file", StringComparison.OrdinalIgnoreCase);
+                rows.Add(new KeyValueGrid.RowData(r[0] ?? "", r.Length > 1 ? r[1] ?? "" : "", depth, kind, isFile));
+            }
+            return rows;
         }
 
         private void SaveCurrent()
@@ -705,7 +876,16 @@ namespace wxd.files.wpf
             string method = ToolUi.ComboText(_method);
             if (method.Length == 0) method = "GET";
             bool bodyMethod = method is "POST" or "PUT";
-            var rows = _params.GetPairs().Select(kv => new[] { kv.Key, kv.Value }).ToArray();
+            bool multipart = BodyTypeIndex() == 3;
+            // 只有多段式提交存键值行（含文件段标记），JSON / 表单存整段原文
+            var rows = multipart ? _params.GetRows().Select(r => new[]
+            {
+                r.Key,
+                r.Value,
+                r.Depth.ToString(),
+                r.Tag is HttpParamKind kind ? kind.ToString() : nameof(HttpParamKind.Text),
+                r.IsFile ? "file" : "text"
+            }).ToArray() : Array.Empty<string[]>();
             var entry = new SavedHttpRequest
             {
                 Name = name,
@@ -713,8 +893,9 @@ namespace wxd.files.wpf
                 Url = _url.Edit.Text.Trim(),
                 ContentType = contentType.Length > 0 ? contentType : "",
                 BodyFormat = contentType.Contains("urlencoded", StringComparison.OrdinalIgnoreCase) ? "Form" : "JSON",
-                Params = bodyMethod ? Array.Empty<string[]>() : rows,
-                BodyParams = bodyMethod ? rows : Array.Empty<string[]>(),
+                Params = Array.Empty<string[]>(),
+                BodyParams = rows,
+                Body = bodyMethod ? (_bodyText.Text ?? "").TrimEnd('\r', '\n') : null,
                 Headers = headerPairs.Select(kv => new[] { kv.Key, kv.Value }).ToArray(),
                 Count = ParseBounded(_count.Edit.Text, fallback: 1, min: 1, max: 500),
                 Threads = ParseBounded(_threads.Edit.Text, fallback: 1, min: 1, max: 64),
