@@ -658,7 +658,7 @@ namespace wxd.files.wpf
         private void UpdateTrayHint()
         {
             _lblTrayHint.Text = _chkTray.IsChecked == true
-                ? "关闭窗口时收起到托盘，双击托盘图标可恢复"
+                ? "关闭窗口时收起到托盘，单击托盘图标可恢复"
                 : "关闭窗口直接退出程序，不再收起到托盘";
         }
 

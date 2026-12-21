@@ -9,7 +9,7 @@ using System.Windows.Interop;
 namespace wxd.files.wpf
 {
     /// <summary>
-    /// 系统托盘图标（WPF 版 NotifyIcon 替代）：Shell_NotifyIcon 注册、双击恢复主窗、右键主题菜单。
+    /// 系统托盘图标（WPF 版 NotifyIcon 替代）：Shell_NotifyIcon 注册、单击恢复主窗、右键主题菜单。
     /// </summary>
     internal sealed class TrayIcon : IDisposable
     {
@@ -17,7 +17,7 @@ namespace wxd.files.wpf
         private const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
         private const uint NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4, NIF_INFO = 0x10;
         private const uint NIIF_INFO = 1;
-        private const int WM_LBUTTONDBLCLK = 0x0203;
+        private const int WM_LBUTTONUP = 0x0202;
         private const int WM_RBUTTONUP = 0x0205;
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -134,7 +134,7 @@ namespace wxd.files.wpf
             _hintShown = true;
             var data = MakeData(NIF_INFO);
             data.szInfoTitle = "程序仍在运行";
-            data.szInfo = "已收起到托盘：双击图标恢复窗口，右键菜单可退出。";
+            data.szInfo = "已收起到托盘：单击图标恢复窗口，右键菜单可退出。";
             data.dwInfoFlags = NIIF_INFO;
             data.uVersion = 0;
             Shell_NotifyIconW(NIM_MODIFY, ref data);
@@ -145,7 +145,7 @@ namespace wxd.files.wpf
             if (msg == (int)WM_TRAYICON)
             {
                 int ev = (int)(lParam.ToInt64() & 0xFFFF);
-                if (ev == WM_LBUTTONDBLCLK)
+                if (ev == WM_LBUTTONUP)
                 {
                     handled = true;
                     _window.Dispatcher.BeginInvoke(new Action(() => _showMain()));
