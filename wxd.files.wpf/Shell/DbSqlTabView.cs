@@ -1341,8 +1341,8 @@ namespace wxd.files.wpf
                 if (string.IsNullOrWhiteSpace(input)) return;
                 table = input.Trim();
             }
-            string content = DbExport.Build(format, _lastResult, table ?? "table");
-            if (!DbExport.TrySave(_host.Owner, "查询结果", format, content, out string path, out string error))
+            if (!DbExport.TrySave(_host.Owner, "查询结果", format, _lastResult, table ?? "table",
+                    out string path, out string error))
             {
                 if (!string.IsNullOrEmpty(error)) _host.SetStatus("导出失败：" + error, true);
                 return;

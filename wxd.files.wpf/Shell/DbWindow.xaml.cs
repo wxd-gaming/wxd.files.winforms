@@ -2956,6 +2956,25 @@ namespace wxd.files.wpf
             tab.GoToPage(Math.Max(1, tab.GetStatus().PageCount));
         }
 
+        /// <summary>跳页输入框：回车跳到指定页，越界时夹到有效范围内。</summary>
+        private void OnPageJumpKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            var tab = CurrentTab();
+            if (tab == null) return;
+            string text = (txtPageJump.Text ?? "").Trim();
+            if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int page))
+            {
+                SetStatus("页码必须是整数", true);
+                return;
+            }
+            var info = tab.GetStatus();
+            page = info.PageCount > 0 ? Math.Min(Math.Max(1, page), info.PageCount) : Math.Max(1, page);
+            tab.GoToPage(page);
+            txtPageJump.Text = "";
+        }
+
         private void OnExportClick(object sender, RoutedEventArgs e) => CurrentTab()?.ShowExportMenu(btnExport);
 
         private static string FirstLine(string? text)

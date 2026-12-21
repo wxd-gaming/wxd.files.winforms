@@ -119,6 +119,12 @@
                             <Button x:Name="btnLastPage" Content="»" Style="{StaticResource DbPagerButtonStyle}"
                                     Click="OnLastPageClick" ToolTip="末页"
                                     AutomationProperties.AutomationId="dbPageLast" />
+                            <TextBox x:Name="txtPageJump" Width="54" Height="22" Margin="8,0,0,0"
+                                     VerticalAlignment="Center" VerticalContentAlignment="Center"
+                                     FontFamily="{DynamicResource Tk.Font}" FontSize="{DynamicResource Tk.FontSizeCaption}"
+                                     ToolTip="输入页码后按回车跳转"
+                                     KeyDown="OnPageJumpKeyDown"
+                                     AutomationProperties.AutomationId="dbPageJump" />
                         </StackPanel>
                         <Button x:Name="btnExport" Content="导出" Style="{StaticResource TkGhostButton}"
                                 Margin="12,0,0,0" Height="22" Padding="8,0,8,0" Click="OnExportClick"

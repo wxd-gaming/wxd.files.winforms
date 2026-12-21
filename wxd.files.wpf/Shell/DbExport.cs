@@ -1,4 +1,5 @@
 using System;
+using System.Data;
 using System.Globalization;
 using System.Text;
 using System.Windows;
@@ -12,10 +13,11 @@ namespace wxd.files.wpf
         Csv,
         Json,
         Markdown,
-        Insert
+        Insert,
+        Excel
     }
 
-    /// <summary>结果集导出：CSV / JSON / Markdown / SQL INSERT，文本生成与落盘。</summary>
+    /// <summary>结果集导出：CSV / JSON / Markdown / SQL INSERT / Excel，文本生成与落盘。</summary>
     internal static class DbExport
     {
         /// <summary>导出全部数据时的行数上限；超过会提示已截断。</summary>
@@ -26,6 +28,7 @@ namespace wxd.files.wpf
             DbExportFormat.Csv => "csv",
             DbExportFormat.Json => "json",
             DbExportFormat.Markdown => "md",
+            DbExportFormat.Excel => "xlsx",
             _ => "sql"
         };
 
@@ -34,13 +37,18 @@ namespace wxd.files.wpf
             DbExportFormat.Csv => "CSV",
             DbExportFormat.Json => "JSON",
             DbExportFormat.Markdown => "Markdown",
+            DbExportFormat.Excel => "Excel",
             _ => "SQL INSERT"
         };
 
-        /// <summary>往菜单里挂四个格式项；onPick 收到被选中的格式。</summary>
+        /// <summary>往菜单里挂格式项；onPick 收到被选中的格式。</summary>
         public static void AddFormatItems(MenuItem parent, Action<DbExportFormat> onPick)
         {
-            foreach (DbExportFormat format in new[] { DbExportFormat.Csv, DbExportFormat.Json, DbExportFormat.Markdown, DbExportFormat.Insert })
+            foreach (DbExportFormat format in new[]
+                     {
+                         DbExportFormat.Csv, DbExportFormat.Json, DbExportFormat.Markdown,
+                         DbExportFormat.Insert, DbExportFormat.Excel
+                     })
             {
                 DbExportFormat picked = format;
                 var item = new MenuItem { Header = LabelOf(picked) };
@@ -49,12 +57,14 @@ namespace wxd.files.wpf
             }
         }
 
+        /// <summary>文本类格式的内容；Excel 是二进制，走 TrySave 的结果集重载。</summary>
         public static string Build(DbExportFormat format, DbQueryResult result, string table)
             => format switch
             {
                 DbExportFormat.Csv => ToCsv(result),
                 DbExportFormat.Json => ToJson(result),
                 DbExportFormat.Markdown => ToMarkdown(result),
+                DbExportFormat.Excel => "",
                 _ => ToInsert(result, table)
             };
 
@@ -78,6 +88,95 @@ namespace wxd.files.wpf
                 ? new UTF8Encoding(encoderShouldEmitUTF8Identifier: true)
                 : new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
             return AtomicFileWriter.TryWriteAllText(path, content, encoding, out error);
+        }
+
+        /// <summary>按格式导出结果集：文本类走内容写盘，Excel 走 MiniExcel 写 xlsx。</summary>
+        public static bool TrySave(Window? owner, string baseName, DbExportFormat format, DbQueryResult result,
+            string table, out string path, out string error)
+        {
+            if (format != DbExportFormat.Excel)
+                return TrySave(owner, baseName, format, Build(format, result, table), out path, out error);
+
+            path = "";
+            error = "";
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "导出结果",
+                Filter = "Excel 文件 (*.xlsx)|*.xlsx|所有文件 (*.*)|*.*",
+                FileName = SanitizeFileName(baseName) + ".xlsx"
+            };
+            if (dialog.ShowDialog(owner) != true) return false;
+            path = dialog.FileName;
+            try
+            {
+                WriteExcel(path, ToDataTable(result), baseName);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static DataTable ToDataTable(DbQueryResult result)
+        {
+            var data = new DataTable();
+            var used = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (DbResultColumn column in result.Columns)
+            {
+                // 同名列（SELECT a.id, b.id）会让 DataTable 抛异常，这里补后缀去重
+                string name = string.IsNullOrEmpty(column.Name) ? "列" : column.Name;
+                string unique = name;
+                int n = 2;
+                while (used.Contains(unique)) unique = name + "_" + n++;
+                used.Add(unique);
+                data.Columns.Add(unique, typeof(object));
+            }
+            foreach (object?[] row in result.Rows)
+            {
+                var line = data.NewRow();
+                for (int i = 0; i < result.Columns.Count; i++)
+                    line[i] = ExcelValue(i < row.Length ? row[i] : null);
+                data.Rows.Add(line);
+            }
+            return data;
+        }
+
+        private static object ExcelValue(object? value)
+        {
+            if (DbValueFormatter.IsNull(value)) return DBNull.Value;
+            return value is byte[] ? DbValueFormatter.Format(value) : value!;
+        }
+
+        private static void WriteExcel(string path, DataTable data, string sheet)
+        {
+            string directory = System.IO.Path.GetDirectoryName(path) ?? "";
+            if (directory.Length > 0) System.IO.Directory.CreateDirectory(directory);
+            string temp = System.IO.Path.Combine(directory,
+                System.IO.Path.GetFileNameWithoutExtension(path) + ".tmp.xlsx");
+            try
+            {
+                MiniExcelLibs.MiniExcel.SaveAs(temp, data, printHeader: true, sheetName: SheetNameOf(sheet));
+                System.IO.File.Move(temp, path, true);
+            }
+            catch
+            {
+                try { if (System.IO.File.Exists(temp)) System.IO.File.Delete(temp); } catch { }
+                throw;
+            }
+        }
+
+        private static readonly char[] SheetInvalidChars = { ':', '\\', '/', '?', '*', '[', ']' };
+
+        private static string SheetNameOf(string name)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in name ?? "")
+                sb.Append(Array.IndexOf(SheetInvalidChars, c) >= 0 ? '_' : c);
+            string text = sb.ToString().Trim();
+            if (text.Length == 0) text = "Sheet1";
+            return text.Length > 31 ? text[..31] : text;
         }
 
         private static string SanitizeFileName(string name)

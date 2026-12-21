@@ -1201,9 +1201,9 @@ namespace wxd.files.wpf
                     _host.SetStatus("没有可导出的数据", true);
                     return;
                 }
-                string content = DbExport.Build(format, result, _database + "." + _table);
                 string baseName = _table + (all ? "_全部" : $"_第{_page}页");
-                if (!DbExport.TrySave(_host.Owner, baseName, format, content, out string path, out string error))
+                if (!DbExport.TrySave(_host.Owner, baseName, format, result, _database + "." + _table,
+                        out string path, out string error))
                 {
                     if (!string.IsNullOrEmpty(error)) _host.SetStatus("导出失败：" + error, true);
                     return;
