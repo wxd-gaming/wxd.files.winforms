@@ -61,7 +61,8 @@ namespace wxd.files.wpf
         private readonly List<Border> _rowBorders = new();
         private readonly List<List<TextBlock>> _rowCells = new();
         private readonly List<List<Border>> _rowCellBorders = new();
-        private readonly List<TextBlock> _headerNames = new();
+        private readonly List<Border> _headerCells = new();
+        private readonly List<TextBlock> _headerIndicators = new();
         private readonly List<int> _view = new();
         private readonly Dictionary<int, Dictionary<int, object?>> _originalValues = new();
         private readonly HashSet<int> _newRows = new();
@@ -838,7 +839,8 @@ namespace wxd.files.wpf
             _bodyScroll.Visibility = Visibility.Collapsed;
             _rowsPanel.Children.Clear();
             _headerPanel.Children.Clear();
-            _headerNames.Clear();
+            _headerCells.Clear();
+            _headerIndicators.Clear();
             _rowBorders.Clear();
             _rowCells.Clear();
             _rowCellBorders.Clear();
@@ -909,10 +911,11 @@ namespace wxd.files.wpf
 
         private void UpdateHeaderIndicators()
         {
-            for (int c = 0; c < _headerNames.Count && c < _columns.Count; c++)
+            for (int c = 0; c < _headerIndicators.Count && c < _columns.Count; c++)
             {
-                string indicator = c == _sortColumn ? (_sortAscending ? "  ▲" : "  ▼") : "";
-                _headerNames[c].Text = _columns[c].Name + indicator;
+                bool active = c == _sortColumn;
+                _headerIndicators[c].Text = active ? (_sortAscending ? "▲" : "▼") : "";
+                _headerIndicators[c].Visibility = active ? Visibility.Visible : Visibility.Collapsed;
             }
         }
 
@@ -1002,7 +1005,8 @@ namespace wxd.files.wpf
             _messageHost.Visibility = Visibility.Collapsed;
             _headerPanel.Children.Clear();
             _rowsPanel.Children.Clear();
-            _headerNames.Clear();
+            _headerCells.Clear();
+            _headerIndicators.Clear();
             _rowBorders.Clear();
             _rowCells.Clear();
             _rowCellBorders.Clear();
@@ -1042,11 +1046,21 @@ namespace wxd.files.wpf
                 var rowBorder = new Border
                 {
                     Height = rowHeight,
-                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    BorderThickness = Theme.P.ShowGridLines ? new Thickness(0, 0, 0, 1) : new Thickness(0),
                     Cursor = Cursors.Arrow
                 };
-                rowBorder.SetResourceReference(Border.BackgroundProperty, "Tk.Surface");
+                rowBorder.SetResourceReference(Border.BackgroundProperty, RowBackgroundKey(viewIndex));
                 rowBorder.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
+                rowBorder.MouseEnter += (_, _) =>
+                {
+                    if (_selectedRow != viewIndex)
+                        rowBorder.SetResourceReference(Border.BackgroundProperty, "Tk.Hover");
+                };
+                rowBorder.MouseLeave += (_, _) =>
+                {
+                    if (_selectedRow != viewIndex)
+                        rowBorder.SetResourceReference(Border.BackgroundProperty, RowBackgroundKey(viewIndex));
+                };
                 rowBorder.MouseLeftButtonDown += (_, e) =>
                 {
                     SelectRow(viewIndex);
@@ -1071,9 +1085,10 @@ namespace wxd.files.wpf
                 var numberCell = new Border
                 {
                     Width = RowNumberColWidth,
-                    BorderThickness = new Thickness(0, 0, 1, 0)
+                    BorderThickness = Theme.P.ShowGridLines ? new Thickness(0, 0, 1, 0) : new Thickness(0)
                 };
                 numberCell.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
+                numberCell.SetResourceReference(Border.BackgroundProperty, "Tk.RowHead");
                 if (isNew || isDeleted)
                 {
                     numberCell.SetResourceReference(Border.BackgroundProperty, isDeleted ? "Tk.Danger" : "Tk.Success");
@@ -1111,7 +1126,7 @@ namespace wxd.files.wpf
                     var cell = new Border
                     {
                         Width = _columnWidths[c],
-                        BorderThickness = new Thickness(0, 0, 1, 0)
+                        BorderThickness = Theme.P.ShowGridLines ? new Thickness(0, 0, 1, 0) : new Thickness(0)
                     };
                     cell.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
                     if (dirty) cell.SetResourceReference(Border.BackgroundProperty, "Tk.HighlightBg");
@@ -1173,15 +1188,21 @@ namespace wxd.files.wpf
             {
                 Width = width,
                 Height = height,
-                BorderThickness = new Thickness(0, 0, 1, 0),
+                BorderThickness = Theme.P.ShowGridLines ? new Thickness(0, 0, 1, 0) : new Thickness(0),
                 Background = Brushes.Transparent
             };
             cell.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
+            var host = new Grid();
             var stack = new StackPanel
             {
                 Orientation = Orientation.Vertical,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(6, 0, 6, 0)
+            };
+            var nameRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
             };
             var nameText = new TextBlock
             {
@@ -1193,7 +1214,26 @@ namespace wxd.files.wpf
             nameText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
             nameText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
             nameText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
-            stack.Children.Add(nameText);
+            nameRow.Children.Add(nameText);
+
+            TextBlock? indicator = null;
+            if (column >= 0)
+            {
+                // 排序箭头单独占位，不拼进列名文本，避免点排序时列名文字来回跳
+                indicator = new TextBlock
+                {
+                    Text = "",
+                    Margin = new Thickness(4, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Visibility = Visibility.Collapsed
+                };
+                indicator.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+                indicator.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+                indicator.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+                nameRow.Children.Add(indicator);
+            }
+
+            stack.Children.Add(nameRow);
             if (!string.IsNullOrEmpty(type))
             {
                 var typeText = new TextBlock
@@ -1207,10 +1247,28 @@ namespace wxd.files.wpf
                 typeText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
                 stack.Children.Add(typeText);
             }
-            cell.Child = stack;
+            host.Children.Add(stack);
             if (column >= 0)
             {
-                _headerNames.Add(nameText);
+                // 列宽拖拽手柄：贴右边缘，拖动时只改这一列并同步表头与所有行
+                var grip = new Thumb
+                {
+                    Width = 6,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Stretch,
+                    Cursor = Cursors.SizeWE,
+                    Background = Brushes.Transparent,
+                    Opacity = 0
+                };
+                grip.DragDelta += (_, e) => ResizeColumn(column, e.HorizontalChange);
+                grip.MouseLeftButtonUp += (_, e) => e.Handled = true;
+                host.Children.Add(grip);
+            }
+            cell.Child = host;
+            if (column >= 0)
+            {
+                _headerCells.Add(cell);
+                _headerIndicators.Add(indicator!);
                 bool clickable = ClientSort || HeaderClicked != null;
                 if (clickable)
                 {
@@ -1231,6 +1289,22 @@ namespace wxd.files.wpf
                 nameText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
             }
             return cell;
+        }
+
+        /// <summary>拖拽表头右边缘调列宽：夹在最小/最大宽度之间，并同步表头与全部行单元格。</summary>
+        private void ResizeColumn(int column, double delta)
+        {
+            if (column < 0 || column >= _columnWidths.Length) return;
+            double width = Math.Clamp(_columnWidths[column] + delta, MinColWidth, 1200);
+            if (Math.Abs(width - _columnWidths[column]) < 0.5) return;
+            _columnWidths[column] = width;
+            if (column < _headerCells.Count) _headerCells[column].Width = width;
+            foreach (var row in _rowCellBorders)
+                if (column < row.Count) row[column].Width = width;
+            double total = RowNumberColWidth;
+            foreach (double w in _columnWidths) total += w;
+            _headerPanel.Width = total;
+            _rowsPanel.Width = total;
         }
 
         private void OnHeaderClick(int column)
@@ -1371,11 +1445,15 @@ namespace wxd.files.wpf
             ApplyRowSelected(index, true);
         }
 
+        /// <summary>行底色资源键：皮肤开了斑马纹就隔行用 Tk.Zebra，否则统一 Tk.Surface。</summary>
+        private static string RowBackgroundKey(int viewIndex)
+            => Theme.P.ZebraOn && (viewIndex & 1) == 1 ? "Tk.Zebra" : "Tk.Surface";
+
         private void ApplyRowSelected(int index, bool selected)
         {
             if (index < 0 || index >= _rowBorders.Count) return;
             _rowBorders[index].SetResourceReference(Border.BackgroundProperty,
-                selected ? "Tk.Selection" : "Tk.Surface");
+                selected ? "Tk.Selection" : RowBackgroundKey(index));
             var texts = _rowCells[index];
             foreach (var tb in texts)
             {
