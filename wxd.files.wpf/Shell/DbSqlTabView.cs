@@ -161,6 +161,7 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(_btnStop, "dbSqlCancel");
             _btnStop.Click += (_, _) => Cancel();
             left.Children.Add(_btnStop);
+            left.Children.Add(MakeGroupSeparator());
             var btnOpen = MakeButton("打开…");
             btnOpen.Margin = new Thickness(6, 0, 0, 0);
             btnOpen.ToolTip = "打开 SQL 文件（Ctrl+O）";
@@ -178,6 +179,7 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(btnSaveAs, "dbSqlSaveAs");
             btnSaveAs.Click += (_, _) => SaveFile(saveAs: true);
             left.Children.Add(btnSaveAs);
+            left.Children.Add(MakeGroupSeparator());
             var btnHistory = MakeButton("历史");
             btnHistory.Margin = new Thickness(6, 0, 0, 0);
             btnHistory.ToolTip = "SQL 执行历史：可搜索、双击回填";
@@ -190,6 +192,7 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(btnFormat, "dbSqlFormat");
             btnFormat.Click += (_, _) => FormatSql();
             left.Children.Add(btnFormat);
+            left.Children.Add(MakeGroupSeparator());
             _btnTxBegin = MakeButton("开始事务");
             _btnTxBegin.Margin = new Thickness(6, 0, 0, 0);
             _btnTxBegin.ToolTip = "开启手动事务：之后执行的语句在提交前不会生效（同一连接的所有页签共用）";
@@ -208,6 +211,7 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(_btnTxRollback, "dbSqlTxRollback");
             _btnTxRollback.Click += (_, _) => _ = RollbackTransactionAsync();
             left.Children.Add(_btnTxRollback);
+            left.Children.Add(MakeGroupSeparator());
             var btnMore = MakeButton("≡");
             btnMore.Margin = new Thickness(6, 0, 0, 0);
             btnMore.ToolTip = "更多";
@@ -454,6 +458,20 @@ namespace wxd.files.wpf
             b.Height = ToolUi.RowH;
             b.Padding = new Thickness(10, 0, 10, 0);
             return b;
+        }
+
+        /// <summary>工具栏分组竖线：把「执行 / 文件 / 历史与格式化 / 事务 / 更多」几组按钮隔开。</summary>
+        private static Border MakeGroupSeparator()
+        {
+            var line = new Border
+            {
+                Width = 1,
+                Height = ToolUi.RowH - 8,
+                Margin = new Thickness(8, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            line.SetResourceReference(Border.BackgroundProperty, "Tk.Divider");
+            return line;
         }
 
         private DbResultGrid CreateResultGrid(int index)
@@ -913,6 +931,10 @@ namespace wxd.files.wpf
             _btnTxBegin.IsEnabled = session != null && !inTx && !_busy;
             _btnTxCommit.IsEnabled = inTx && !_busy;
             _btnTxRollback.IsEnabled = inTx && !_busy;
+            // 没有事务时收起提交/回滚，工具栏只留「开始事务」，开启后再露出两个出口
+            _btnTxBegin.Visibility = inTx ? Visibility.Collapsed : Visibility.Visible;
+            _btnTxCommit.Visibility = inTx ? Visibility.Visible : Visibility.Collapsed;
+            _btnTxRollback.Visibility = inTx ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private async Task BeginTransactionAsync()
