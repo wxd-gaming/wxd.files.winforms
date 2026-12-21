@@ -17,3 +17,4 @@ tools/restyle-shots/*.log
 tools/restyle-shots/appout/
 tools/
 /shot-selftest/
+.workbuddy/
