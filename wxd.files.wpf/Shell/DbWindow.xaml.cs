@@ -1914,25 +1914,22 @@ namespace wxd.files.wpf
         /// <summary>执行 SQL 文件：选一个 .sql 载入新页签，并在该库立刻执行。</summary>
         private async Task ExecuteSqlFileAsync(string database)
         {
-            if (_session == null)
+            var session = _session;
+            if (session == null)
             {
                 SetStatus("请先连接数据库", true);
                 return;
             }
             await SelectDatabaseAsync(database);
+            if (!ReferenceEquals(_session, session)) return;
             var dialog = new Microsoft.Win32.OpenFileDialog
             {
                 Title = "执行 SQL 文件",
                 Filter = "SQL 脚本 (*.sql)|*.sql|所有文件 (*.*)|*.*"
             };
             if (dialog.ShowDialog(this) != true) return;
-            var view = OpenSqlTab();
-            if (!view.LoadFile(dialog.FileName, out string error))
-            {
-                SetStatus("打开失败：" + error, true, full: error);
-                return;
-            }
-            await view.RunAsync();
+            DbSqlFileRunDialog.Show(this, session, _gate, dialog.FileName, database);
+            SetStatus("SQL 文件执行结束：" + dialog.FileName, false, true);
         }
 
         private static string BuildCreateTableTemplate(string database)

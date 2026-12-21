@@ -1,3 +1,4 @@
+using System.IO;
 using wxd.files.winforms;
 
 namespace wxd.files.wpf.TableTests;
@@ -48,6 +49,43 @@ internal static class DbSqlTests
         Check(failures, masked.Contains("name='?'"), "字符串未脱敏：" + masked);
         Check(failures, masked.Contains("id=?"), "数字未脱敏：" + masked);
         Check(failures, masked.Contains("-- keep 'x'"), "注释内容被脱敏：" + masked);
+
+        // 脚本拆批：分号 / DELIMITER / GO；字符串与注释里的分隔符不拆；只有注释的批次不产出
+        string dir = Path.Combine(Path.GetTempPath(), "wxd-db-sql-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string script = Path.Combine(dir, "script.sql");
+        try
+        {
+            File.WriteAllText(script,
+                "select 1;\n" +
+                "select 'a;b';\n" +
+                "-- 注释 ; 不拆\n" +
+                "DELIMITER $$\n" +
+                "create procedure p() begin select 1; select 2; end$$\n" +
+                "DELIMITER ;\n" +
+                "select 3\n" +
+                "GO\n" +
+                "select 4;\n");
+            var batches = DbSqlScriptReader.ReadBatches(script).ToList();
+            Check(failures, batches.Count == 5, "脚本拆批数量应为 5，实际 " + batches.Count);
+            if (batches.Count == 5)
+            {
+                Check(failures, batches[0].Sql == "select 1" && batches[0].Line == 1,
+                    "第 1 批不对：" + batches[0].Sql + " @" + batches[0].Line);
+                Check(failures, batches[1].Sql == "select 'a;b'" && batches[1].Line == 2,
+                    "字符串内的分号被拆开：" + batches[1].Sql);
+                Check(failures, batches[2].Line == 5 && batches[2].Sql.Contains("select 1; select 2;"),
+                    "DELIMITER 未生效：" + batches[2].Sql + " @" + batches[2].Line);
+                Check(failures, batches[3].Sql == "select 3" && batches[3].Line == 7,
+                    "GO 未拆批：" + batches[3].Sql + " @" + batches[3].Line);
+                Check(failures, batches[4].Sql == "select 4" && batches[4].Line == 9,
+                    "末批不对：" + batches[4].Sql + " @" + batches[4].Line);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
     }
 
     private static void Check(List<string> failures, bool ok, string message)
