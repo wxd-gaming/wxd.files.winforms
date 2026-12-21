@@ -1479,6 +1479,35 @@ namespace wxd.files.wpf
                 else CopyAllRows();
                 return;
             }
+
+            // 键盘导航：上下/翻页/Home/End 移动选中行，左右移动焦点列（只读网格同样可用）
+            if (Keyboard.Modifiers == ModifierKeys.None && _view.Count > 0)
+            {
+                int current = _selectedRow;
+                int target = e.Key switch
+                {
+                    Key.Down => current < 0 ? 0 : Math.Min(_view.Count - 1, current + 1),
+                    Key.Up => current <= 0 ? 0 : current - 1,
+                    Key.PageDown => current < 0 ? 0 : Math.Min(_view.Count - 1, current + PageStep()),
+                    Key.PageUp => current <= 0 ? 0 : Math.Max(0, current - PageStep()),
+                    Key.Home => 0,
+                    Key.End => _view.Count - 1,
+                    _ => -1
+                };
+                if (target >= 0)
+                {
+                    e.Handled = true;
+                    MoveToViewRow(target);
+                    return;
+                }
+                if (e.Key == Key.Left || e.Key == Key.Right)
+                {
+                    e.Handled = true;
+                    MoveFocusColumn(e.Key == Key.Left ? -1 : 1);
+                    return;
+                }
+            }
+
             if (!Editable) return;
             if (e.Key == Key.F2)
             {
@@ -1497,6 +1526,36 @@ namespace wxd.files.wpf
                 RefreshCellVisual(_view.IndexOf(_focusRow), _focusRow, _focusCol);
                 RaiseEditChanged();
             }
+        }
+
+        /// <summary>一屏能放下的行数（至少 1），用于 PageUp / PageDown 的步长。</summary>
+        private int PageStep()
+        {
+            double rowHeight = Theme.P.RowHeight + 4;
+            if (rowHeight <= 0 || _bodyScroll.ViewportHeight <= 0) return 10;
+            return Math.Max(1, (int)(_bodyScroll.ViewportHeight / rowHeight) - 1);
+        }
+
+        /// <summary>把选中行移到指定视图行，并让这一行滚进可视区；焦点行同步到结果集行号。</summary>
+        private void MoveToViewRow(int viewIndex)
+        {
+            if (viewIndex < 0 || viewIndex >= _view.Count) return;
+            SelectRow(viewIndex);
+            _focusRow = _view[viewIndex];
+            if (_focusCol < 0 && _columns.Count > 0) _focusCol = 0;
+            if (viewIndex < _rowBorders.Count) _rowBorders[viewIndex].BringIntoView();
+        }
+
+        /// <summary>左右键移动焦点列，并把该列滚进可视区（选中行内定位，不改选中行）。</summary>
+        private void MoveFocusColumn(int step)
+        {
+            if (_columns.Count == 0) return;
+            int col = _focusCol < 0 ? 0 : Math.Clamp(_focusCol + step, 0, _columns.Count - 1);
+            _focusCol = col;
+            if (_selectedRow < 0) return;
+            if (_selectedRow >= _rowCellBorders.Count) return;
+            var cells = _rowCellBorders[_selectedRow];
+            if (col < cells.Count) cells[col].BringIntoView();
         }
 
         private void CopySelectedRow()
