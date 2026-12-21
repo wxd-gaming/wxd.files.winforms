@@ -22,7 +22,8 @@ namespace wxd.files.wpf
 {
     /// <summary>
     /// HTTP 页签（对齐 WinForms HttpToolPanel）：左已保存请求列表 + 右请求详情，
-    /// 五页签 参数/请求头/响应/请求/响应头，支持单次请求与并发压测。
+    /// 六页签 查询/请求体/请求头/响应/请求/响应头，支持单次请求与并发压测。
+    /// 参数以键值表为真源，整段原文双向同步；切换请求体类型时现有参数自动换算。
     /// </summary>
     internal sealed class HttpToolPanel : ToolPanelBase
     {
@@ -52,6 +53,9 @@ namespace wxd.files.wpf
         private static readonly string[] BodyTypeValues =
             { "", "application/json", "application/x-www-form-urlencoded", "multipart/form-data" };
 
+        /// <summary>预览里用的占位 boundary：真实发送每次随机，界面不需要跟着变。</summary>
+        private const string PreviewBoundary = "----wxdBoundary";
+
         private readonly ComboBox _method;
         private readonly ComboBox _encoding;
         private readonly ToolField _url;
@@ -63,8 +67,10 @@ namespace wxd.files.wpf
         private readonly TabControl _inputTabs = new();
         private readonly RadioButton[] _bodyType = new RadioButton[4];
         private readonly StackPanel _bodyTypeRow = new() { Orientation = Orientation.Horizontal };
-        private readonly RowDefinition _bodyTypeRowDef = new() { Height = new GridLength(30) };
-        private readonly Grid _paramsPane = new();
+        private readonly Grid _queryPane = new();
+        private readonly Grid _bodyPane = new();
+        private readonly Grid _bodyHost = new();
+        private readonly KeyValueGrid _query = new(editable: true, automationPrefix: "httpQuery");
         private readonly KeyValueGrid _params = new(editable: true, automationPrefix: "httpParam", allowFile: true);
         private readonly KeyValueGrid _headers = new(editable: true, suggestHeaders: true, automationPrefix: "httpHeader");
         private readonly KeyValueGrid _reqHeaders = new(editable: false, automationPrefix: "httpReqHeader");
@@ -72,8 +78,22 @@ namespace wxd.files.wpf
         private readonly TextBox _bodyText = ToolUi.MakeEditor();
         private readonly Border _bodyBorder;
         private readonly Border _paramsBorder;
-        private readonly TextBlock _noneHint;
-        private readonly TextBlock _noBodyHint;
+        private readonly Border _queryBorder;
+        private readonly TextBlock _queryHint;
+        private readonly TextBlock _bodyHint;
+        private TextBlock _queryCounter = new();
+        private readonly StackPanel _queryTools = new()
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(ToolUi.Edge, 0, 0, ToolUi.Gap)
+        };
+        private readonly StackPanel _rawTools = new()
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(ToolUi.Edge, 0, 0, 2)
+        };
         private readonly TextBlock _respMeta;
         private readonly TextBox _reqLine = MakeEditor(readOnly: true);
         private readonly TextBox _reqBody = MakeEditor(readOnly: true);
@@ -83,7 +103,15 @@ namespace wxd.files.wpf
         private readonly Button _deleteButton;
         private bool _sending;
         private bool _savedUpdating;
-        private bool _loadingSaved;
+        /// <summary>程序回填表格或原文框期间压掉事件，避免宿主自己把自己改回去。</summary>
+        private bool _syncing;
+        /// <summary>读档中：单选钮的 Checked 事件此时只做状态赋值，不能触发参数转换。</summary>
+        private bool _applying;
+        private HttpBodyType _bodyKind = HttpBodyType.Json;
+        /// <summary>原文框的内容无法换成键值行，发送时以原文为准。</summary>
+        private bool _rawWins;
+        /// <summary>切到 none 时收起来的原文，切回其他形态再放回去，不静默吃掉用户写的东西。</summary>
+        private string? _rawStash;
 
         internal HttpToolPanel()
         {
@@ -119,7 +147,8 @@ namespace wxd.files.wpf
             _deleteButton.Click += (_, _) => DeleteSaved();
 
             _bodyBorder = ToolUi.Bordered(_bodyText, new Thickness(ToolUi.Edge, 0, ToolUi.Edge, ToolUi.Gap));
-            _paramsBorder = ToolUi.Bordered(_params, new Thickness(ToolUi.Edge, 0, ToolUi.Edge, ToolUi.Gap));
+            _paramsBorder = ToolUi.Bordered(_params, new Thickness(ToolUi.Edge, 0, ToolUi.Edge, 2));
+            _queryBorder = ToolUi.Bordered(_query, new Thickness(ToolUi.Edge, 0, ToolUi.Edge, ToolUi.Gap));
 
             // ==================== 左侧：已保存列表 ====================
             _savedList.BorderThickness = new Thickness(0);
@@ -170,57 +199,111 @@ namespace wxd.files.wpf
             Grid.SetRow(saveRow, 2);
             savedPane.Children.Add(saveRow);
 
-            // ==================== 右侧：五页签 ====================
+            // ==================== 右侧：六页签 ====================
             _inputTabs.SetResourceReference(FrameworkElement.StyleProperty, "TkToolTabs");
             _inputTabs.SetResourceReference(Control.BackgroundProperty, "Tk.Window");
 
-            // 参数页：请求体按类型给对应编辑器，只有 multipart 用键值网格
-            _paramsPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(22) });
-            _paramsPane.RowDefinitions.Add(_bodyTypeRowDef);
-            _paramsPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            var paramsHint = ToolUi.MakeHint("请求体整段编辑、按原文发送；查询参数直接写在上面的 URL 里");
-            paramsHint.VerticalAlignment = VerticalAlignment.Center;
-            paramsHint.Margin = new Thickness(ToolUi.Edge, 0, ToolUi.Edge, 0);
-            Grid.SetRow(paramsHint, 0);
-            _paramsPane.Children.Add(paramsHint);
-            System.Windows.Automation.AutomationProperties.SetAutomationId(_bodyText, "httpBodyText");
+            // 查询页：独立一张键值表，发送时自动转义拼到 URL 上
+            _queryPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(22) });
+            _queryPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(ToolUi.RowH + ToolUi.Gap) });
+            _queryPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            _queryHint = MakeHint("查询参数发送时自动转义拼到 URL；子字段写 user[name]，与请求体互不影响");
+            _queryHint.Margin = new Thickness(ToolUi.Edge, 0, ToolUi.Edge, 0);
+            Grid.SetRow(_queryHint, 0);
+            _queryPane.Children.Add(_queryHint);
+
+            var splitBtn = ToolUi.MakeButton("从 URL 拆出参数", false, new Thickness(0, 0, ToolUi.Gap, 0));
+            splitBtn.Click += (_, _) => SplitUrlQuery();
+            _queryTools.Children.Add(splitBtn);
+            var mergeBtn = ToolUi.MakeButton("拼回 URL", false, new Thickness(0, 0, ToolUi.Gap, 0));
+            mergeBtn.Click += (_, _) => MergeQueryIntoUrl();
+            _queryTools.Children.Add(mergeBtn);
+            var queryCount = MakeHint("");
+            queryCount.Margin = new Thickness(ToolUi.Gap, 0, 0, 0);
+            _queryTools.Children.Add(queryCount);
+            _queryCounter = queryCount;
+            _query.RowsChanged += () => { if (!_syncing) UpdateQueryCounter(); };
+            Grid.SetRow(_queryTools, 1);
+            _queryPane.Children.Add(_queryTools);
+            Grid.SetRow(_queryBorder, 2);
+            _queryPane.Children.Add(_queryBorder);
+
+            // 请求体页：上面键值表、下面整段原文，两边双向同步
+            _bodyPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(22) });
+            _bodyPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            _bodyHint = MakeHint("");
+            _bodyHint.Margin = new Thickness(ToolUi.Edge, 0, ToolUi.Edge, 0);
+            _bodyHint.TextWrapping = TextWrapping.NoWrap;
+            Grid.SetRow(_bodyHint, 0);
+            _bodyPane.Children.Add(_bodyHint);
+
+            _bodyHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(ToolUi.RowH + 10) });
+            _bodyHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(5, GridUnitType.Star) });
+            _bodyHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(6) });
+            _bodyHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(ToolUi.RowH + 2) });
+            _bodyHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(4, GridUnitType.Star) });
 
             string[] bodyTypeLabels = { "none", "application/json", "x-www-form-urlencoded", "multipart/form-data" };
             _bodyTypeRow.Margin = new Thickness(ToolUi.Edge, 6, 0, 0);
             _bodyTypeRow.VerticalAlignment = VerticalAlignment.Top;
             for (int i = 0; i < bodyTypeLabels.Length; i++)
             {
+                int index = i;
                 var radio = ToolUi.MakeRadio(bodyTypeLabels[i]);
                 radio.GroupName = "httpBodyType";
                 radio.Margin = new Thickness(0, 0, 14, 0);
                 _bodyType[i] = radio;
                 _bodyTypeRow.Children.Add(radio);
+                radio.Checked += (_, _) => OnBodyTypeChecked((HttpBodyType)index);
             }
-            _bodyType[1].IsChecked = true;
-            foreach (var radio in _bodyType)
-                radio.Checked += (_, _) => UpdateBodyEditor();
-            Grid.SetRow(_bodyTypeRow, 1);
-            _paramsPane.Children.Add(_bodyTypeRow);
+            _bodyType[(int)HttpBodyType.Json].IsChecked = true;
+            Grid.SetRow(_bodyTypeRow, 0);
+            _bodyHost.Children.Add(_bodyTypeRow);
 
-            var paramsHost = new Grid();
-            paramsHost.Children.Add(_bodyBorder);
-            paramsHost.Children.Add(_paramsBorder);
-            _noneHint = MakeHint("none：不带请求体。要发原文就切 x-www-form-urlencoded，并在请求头里手写 Content-Type");
-            _noneHint.TextAlignment = TextAlignment.Center;
-            _noneHint.TextWrapping = TextWrapping.Wrap;
-            _noneHint.HorizontalAlignment = HorizontalAlignment.Stretch;
-            _noneHint.VerticalAlignment = VerticalAlignment.Center;
-            _noneHint.Visibility = Visibility.Collapsed;
-            paramsHost.Children.Add(_noneHint);
-            _noBodyHint = MakeHint("GET / DELETE 不组请求体，参数直接写在 URL 的 ? 后面");
-            _noBodyHint.TextAlignment = TextAlignment.Center;
-            _noBodyHint.TextWrapping = TextWrapping.Wrap;
-            _noBodyHint.HorizontalAlignment = HorizontalAlignment.Stretch;
-            _noBodyHint.VerticalAlignment = VerticalAlignment.Center;
-            _noBodyHint.Visibility = Visibility.Collapsed;
-            paramsHost.Children.Add(_noBodyHint);
-            Grid.SetRow(paramsHost, 2);
-            _paramsPane.Children.Add(paramsHost);
+            Grid.SetRow(_paramsBorder, 1);
+            _bodyHost.Children.Add(_paramsBorder);
+
+            var bodySplitter = new GridSplitter
+            {
+                Height = 6,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Center,
+                ResizeDirection = GridResizeDirection.Rows,
+                ResizeBehavior = GridResizeBehavior.PreviousAndNext
+            };
+            bodySplitter.SetResourceReference(Control.BackgroundProperty, "Tk.Window");
+            Grid.SetRow(bodySplitter, 2);
+            _bodyHost.Children.Add(bodySplitter);
+
+            var rawLabel = MakeHint("整段原文");
+            rawLabel.Margin = new Thickness(0, 0, ToolUi.Gap, 0);
+            _rawTools.Children.Add(rawLabel);
+            AddRawButton(_rawTools, "URL 编码", (_, _) => TransformBodyText(encode: true));
+            AddRawButton(_rawTools, "URL 解码", (_, _) => TransformBodyText(encode: false));
+            AddRawButton(_rawTools, "JSON 格式化", (_, _) => FormatBodyJson());
+            AddRawButton(_rawTools, "解析成参数", (_, _) => ParseRawIntoRows());
+            Grid.SetRow(_rawTools, 3);
+            _bodyHost.Children.Add(_rawTools);
+            Grid.SetRow(_bodyBorder, 4);
+            _bodyHost.Children.Add(_bodyBorder);
+            Grid.SetRow(_bodyHost, 1);
+            _bodyPane.Children.Add(_bodyHost);
+
+            System.Windows.Automation.AutomationProperties.SetAutomationId(_bodyText, "httpBodyText");
+            _bodyText.LostFocus += (_, _) => SyncRawToRows(quiet: true);
+            _bodyText.TextChanged += (_, _) =>
+            {
+                if (_syncing || _bodyText.IsReadOnly) return;
+                _rawWins = true;
+                UpdateBodyHint();
+            };
+            _params.RowsChanged += () =>
+            {
+                if (_syncing) return;
+                _rawWins = false;
+                RenderBodyText();
+            };
+            UpdateBodyTypeControls();
 
             // 请求头页
             var headersPane = new Grid();
@@ -244,12 +327,14 @@ namespace wxd.files.wpf
             Grid.SetRow(headersBorder, 1);
             headersPane.Children.Add(headersBorder);
 
-            var paramsTab = MakeTab("参数 (Params)", _paramsPane);
+            var queryTab = MakeTab("查询 (Query)", _queryPane);
+            var bodyTab = MakeTab("请求体 (Body)", _bodyPane);
             var headersTab = MakeTab("请求头 (Headers)", headersPane);
-            _inputTabs.Items.Add(paramsTab);
+            _inputTabs.Items.Add(queryTab);
+            _inputTabs.Items.Add(bodyTab);
             _inputTabs.Items.Add(headersTab);
-            _method.SelectionChanged += (_, _) => UpdateBodyEditor();
-            UpdateBodyEditor();
+            _method.SelectionChanged += (_, _) => UpdateBodyTypeControls();
+            UpdateBodyTypeControls();
 
             // 响应页
             _respBody.Text = "";
@@ -327,7 +412,7 @@ namespace wxd.files.wpf
 
             LoadSavedFile();
 
-            SetStatus("GET 参数拼 URL，POST / PUT 按 Content-Type 组请求体；次数 > 1 按线程数并发并统计 QPS，30 秒超时；「识别输入」可把 a=1&b=2 或两层 JSON 拆成参数行");
+            SetStatus("查询页参数自动转义拼 URL，请求体切类型时现有参数自动换算；次数 > 1 按线程并发统计 QPS，30 秒超时");
         }
 
         private static TextBlock MakeTopLabel(string text)
@@ -397,39 +482,336 @@ namespace wxd.files.wpf
                 b.Width = ToolUi.FitWidth(text);
                 b.Height = ToolUi.RowH;
             }
+            // 工具条按钮宽度按字量，字体缩放后重新量一遍
+            foreach (var panel in new[] { _queryTools, _rawTools })
+                foreach (var child in panel.Children)
+                    if (child is Button b)
+                    {
+                        b.Width = ToolUi.FitWidth(b.Content as string ?? "");
+                        b.Height = ToolUi.RowH;
+                    }
+            _queryPane.RowDefinitions[1].Height = new GridLength(ToolUi.RowH + ToolUi.Gap);
+            _bodyHost.RowDefinitions[0].Height = new GridLength(ToolUi.RowH + 10);
+            _bodyHost.RowDefinitions[3].Height = new GridLength(ToolUi.RowH + 2);
         }
 
-        private int BodyTypeIndex()
+        private static Button AddRawButton(Panel host, string text, RoutedEventHandler onClick)
         {
-            for (int i = 0; i < _bodyType.Length; i++)
-                if (_bodyType[i].IsChecked == true) return i;
-            return 0;
+            var button = ToolUi.MakeButton(text, false, new Thickness(0, 0, ToolUi.Gap, 0));
+            button.Click += onClick;
+            host.Children.Add(button);
+            return button;
         }
 
-        /// <summary>按方法 + 请求体类型切换编辑器：JSON / 表单用整段文本框，multipart 用键值网格。</summary>
-        private void UpdateBodyEditor()
+        private Encoding CurrentEncoding() => HttpToolEngine.GetEncoding(ToolUi.ComboText(_encoding));
+
+        /// <summary>键值表当前行，手填的行 Kind 为空按字符串发；查询表没有文件段。</summary>
+        private List<HttpParamRow> BodyRows() => ToParamRows(_params.GetRows());
+
+        private List<HttpParamRow> QueryRows() => ToParamRows(_query.GetRows());
+
+        private static List<HttpParamRow> ToParamRows(IEnumerable<KeyValueGrid.RowData> rows)
+            => rows.Select(r => new HttpParamRow(r.Key, r.Value, r.Depth,
+                r.Tag is HttpParamKind kind ? kind : HttpParamKind.Text, r.IsFile)).ToList();
+
+        private static List<KeyValueGrid.RowData> ToGridRows(IEnumerable<HttpParamRow> rows)
+            => rows.Select(r => new KeyValueGrid.RowData(r.Key, r.Value, r.Depth, r.Kind, r.IsFile)).ToList();
+
+        private static string BodyTypeLabel(HttpBodyType type) => type switch
         {
-            bool isBodyMethod = ToolUi.ComboText(_method) is "POST" or "PUT";
-            _bodyTypeRow.Visibility = isBodyMethod ? Visibility.Visible : Visibility.Collapsed;
-            _bodyTypeRowDef.Height = new GridLength(isBodyMethod ? 30 : 0);
-            int index = BodyTypeIndex();
-            _noBodyHint.Visibility = isBodyMethod ? Visibility.Collapsed : Visibility.Visible;
-            _noneHint.Visibility = isBodyMethod && index == 0 ? Visibility.Visible : Visibility.Collapsed;
-            _bodyBorder.Visibility = isBodyMethod && (index == 1 || index == 2) ? Visibility.Visible : Visibility.Collapsed;
-            _paramsBorder.Visibility = isBodyMethod && index == 3 ? Visibility.Visible : Visibility.Collapsed;
+            HttpBodyType.Json => "JSON",
+            HttpBodyType.Form => "x-www-form-urlencoded",
+            HttpBodyType.Multipart => "multipart/form-data",
+            _ => "none"
+        };
+
+        private bool IsBodyMethod() => ToolUi.ComboText(_method) is "POST" or "PUT";
+
+        /// <summary>方法切换只影响请求体页可见性与提示，参数本身不动。</summary>
+        private void UpdateBodyTypeControls()
+        {
+            _bodyHost.Visibility = IsBodyMethod() ? Visibility.Visible : Visibility.Collapsed;
+            _params.SetTypeColumnVisible(_bodyKind == HttpBodyType.Multipart);
+            UpdateBodyHint();
+        }
+
+        /// <summary>换请求体形态：先把当前输入收敛成键值行，再按新形态重排原文。</summary>
+        private void OnBodyTypeChecked(HttpBodyType next)
+        {
+            if (_applying) { _bodyKind = next; return; }
+            var prev = _bodyKind;
+            if (prev == next) return;
+
+            var encoding = CurrentEncoding();
+            var rows = BodyRows();
+            string raw = (_bodyText.Text ?? "").Trim();
+            // 只有 json / form 的框里是用户正文；none 是空框、multipart 是自动预览，都不能当正文回收
+            bool verbatim = _rawWins && raw.Length > 0 && prev is HttpBodyType.Json or HttpBodyType.Form;
+            bool rescued = false;
+            if (verbatim && HttpToolEngine.TryParseBodyAny(raw, encoding, out var parsed))
+            {
+                rows = parsed;
+                rescued = true;
+            }
+
+            bool carriesText = next is HttpBodyType.Json or HttpBodyType.Form;
+            _syncing = true;
+            try
+            {
+                _params.SetRows(ToGridRows(rows));
+                _bodyKind = next;
+                if (verbatim && !rescued && !carriesText)
+                {
+                    // 换不成键值、新形态又没有原文可放：暂存起来，切回 json / form 再放回框里，不静默吃字
+                    _rawStash = raw;
+                    _rawWins = false;
+                    RenderBodyText();
+                }
+                else if (carriesText && _rawStash != null && _rawStash.Trim().Length > 0)
+                {
+                    _bodyText.IsReadOnly = false;
+                    _bodyText.Text = _rawStash;
+                    _rawStash = null;
+                    _rawWins = true;
+                }
+                else RenderBodyText();
+            }
+            finally { _syncing = false; }
+            UpdateBodyTypeControls();
+
+            if (rescued) SetStatus($"原文已换成 {rows.Count} 行参数，并按 {BodyTypeLabel(next)} 重排");
+            else if (_rawStash != null) SetStatus("原文拆不成键值，已暂存；切回 JSON / 表单时放回原文框，本次按表格里 " + rows.Count + " 行发送", error: true);
+            else if (verbatim) SetStatus("原文无法解析成键值，已保留原样，只换 Content-Type 为 " + BodyTypeLabel(next), error: true);
+            else if (rows.Count > 0 && next != HttpBodyType.None) SetStatus($"已按 {BodyTypeLabel(next)} 重排 {rows.Count} 个参数");
+            UpdateQueryCounter();
+        }
+
+        /// <summary>表格 → 原文：按当前形态组一段文本回填，multipart 给只读预览。</summary>
+        private void RenderBodyText()
+        {
+            var encoding = CurrentEncoding();
+            var rows = BodyRows();
+            _syncing = true;
+            try
+            {
+                switch (_bodyKind)
+                {
+                    case HttpBodyType.None:
+                        _bodyText.IsReadOnly = true;
+                        _bodyText.Text = "";
+                        _rawWins = false;
+                        break;
+                    case HttpBodyType.Multipart:
+                        _bodyText.IsReadOnly = true;
+                        _bodyText.Text = rows.Count == 0 ? ""
+                            : MultipartPreview(HttpToolEngine.SendablePairs(rows), PreviewBoundary);
+                        // 预览是自动生成的，绝不能被当成用户正文再解析回表格
+                        _rawWins = false;
+                        break;
+                    default:
+                        _bodyText.IsReadOnly = false;
+                        // _rawWins：原文拆不成等价键值（或存档就是以原文发的），别拿表格把它盖掉
+                        if (!_rawWins)
+                        {
+                            _bodyText.Text = rows.Count == 0 ? "" : HttpToolEngine.BuildBody(_bodyKind, rows, encoding);
+                            _rawWins = false;
+                        }
+                        break;
+                }
+            }
+            finally { _syncing = false; }
+            _params.SetTypeColumnVisible(_bodyKind == HttpBodyType.Multipart);
+            UpdateBodyHint();
+        }
+
+        /// <summary>原文 → 表格：只有解析结果能等价还原时才回填，否则原文优先按原样发。</summary>
+        private void SyncRawToRows(bool quiet)
+        {
+            // 只有用户真改过原文框才需要回收：none / multipart 的框是空的或自动预览，
+            // 而表格刚渲染出去的文本本来就等价于行，再解析一遍只会把生成内容当正文吃回去
+            if (_syncing || !_rawWins) return;
+            if (_bodyKind is HttpBodyType.None or HttpBodyType.Multipart) { _rawWins = false; return; }
+            string raw = (_bodyText.Text ?? "").Trim();
+            var encoding = CurrentEncoding();
+            _syncing = true;
+            try
+            {
+                if (raw.Length == 0)
+                {
+                    _params.SetRows(new List<KeyValueGrid.RowData>());
+                    _rawWins = false;
+                    return;
+                }
+                if (HttpToolEngine.TryParseBody(raw, _bodyKind, encoding, out var rows))
+                {
+                    _params.SetRows(ToGridRows(rows));
+                    _rawWins = false;
+                    _bodyText.Text = HttpToolEngine.BuildBody(_bodyKind, rows, encoding);
+                    return;
+                }
+            }
+            finally { _syncing = false; }
+            _rawWins = true;
+            UpdateBodyHint();
+            if (!quiet) SetStatus("原文不是合法的 " + BodyTypeLabel(_bodyKind) + "，将按原文发送", error: true);
+        }
+
+        private void UpdateBodyHint()
+        {
+            if (!IsBodyMethod())
+            {
+                _bodyHint.Text = "GET / DELETE 不发送请求体；参数写在「查询」页拼进 URL";
+                return;
+            }
+            string hint = _bodyKind switch
+            {
+                HttpBodyType.None => "none：不发送请求体，表格与参数都留着；请求头里手写 Content-Type 时改按原样 k=v&k=v 发送",
+                HttpBodyType.Json => "表格与下方 JSON 双向同步；粘一段原文后点「解析成参数」拆成行，子字段写 user[name]，值留类型则按原类型写",
+                HttpBodyType.Form => "表格按所选编码自动 URL 转义成 a=%E4%B8%AD&b=1；粘进来的表单串点「解析成参数」拆回行",
+                HttpBodyType.Multipart => "多段表单：段类型选「文件」按文件上传；文本段按 RFC 原样发送，不做 URL 转义",
+                _ => ""
+            };
+            if (_rawWins) hint += "｜当前以原文框内容为准（点「解析成参数」可回填表格）";
+            _bodyHint.Text = hint;
+        }
+
+        private void UpdateQueryCounter()
+        {
+            int n = _query.GetRows().Count;
+            _queryCounter.Text = n == 0 ? "" : $"{n} 个查询参数";
+        }
+
+        /// <summary>把 URL 里手写的 ?a=1&amp;b=2 拆进查询表：URL 只留到 path，参数在表格里可见可改。</summary>
+        private void SplitUrlQuery()
+        {
+            string url = _url.Edit.Text.Trim();
+            var split = HttpToolEngine.SplitQuery(url, CurrentEncoding());
+            if (split.Value.Count == 0)
+            {
+                SetStatus("URL 里没有查询串", error: true);
+                return;
+            }
+            var rows = _query.GetRows();
+            int added = 0;
+            foreach (var r in split.Value)
+            {
+                if (rows.Any(x => x.Depth == 0 && x.Key == r.Key)) continue;
+                rows.Add(new KeyValueGrid.RowData(r.Key, r.Value, r.Depth, r.Kind, r.IsFile));
+                added++;
+            }
+            _syncing = true;
+            try { _query.SetRows(rows); }
+            finally { _syncing = false; }
+            _url.Edit.Text = split.Key;
+            UpdateQueryCounter();
+            SetStatus($"已从 URL 拆出 {added} 个查询参数（同名键保留表格里的原值）");
+        }
+
+        /// <summary>反向操作：查询表内容拼回 URL 并清空表格，方便整段复制或喂给别处。</summary>
+        private void MergeQueryIntoUrl()
+        {
+            var rows = QueryRows();
+            if (rows.Count == 0)
+            {
+                SetStatus("查询表是空的", error: true);
+                return;
+            }
+            _url.Edit.Text = HttpToolEngine.BuildUrl(_url.Edit.Text.Trim(), rows, CurrentEncoding());
+            _syncing = true;
+            try { _query.SetRows(new List<KeyValueGrid.RowData>()); }
+            finally { _syncing = false; }
+            UpdateQueryCounter();
+            SetStatus($"已把 {rows.Count} 个查询参数拼回 URL 并转义，表格已清空");
+        }
+
+        /// <summary>对原文框整段（有选区则只对选区）做 URL 编码 / 解码。</summary>
+        private void TransformBodyText(bool encode)
+        {
+            if (_bodyText.IsReadOnly)
+            {
+                SetStatus("当前形态的原文是自动生成的，改不了", error: true);
+                return;
+            }
+            var encoding = CurrentEncoding();
+            int start = _bodyText.SelectionLength > 0 ? _bodyText.SelectionStart : 0;
+            int len = _bodyText.SelectionLength > 0 ? _bodyText.SelectionLength : _bodyText.Text.Length;
+            string slice = _bodyText.Text.Substring(start, len);
+            string done = encode ? HttpToolEngine.PercentEncode(slice, encoding) : HttpToolEngine.PercentDecode(slice, encoding);
+            _bodyText.Text = _bodyText.Text.Remove(start, len).Insert(start, done);
+            _bodyText.Select(start, done.Length);
+            SetStatus(encode ? "已按 " + encoding.WebName + " 做 URL 编码" : "已按 " + encoding.WebName + " 做 URL 解码");
+        }
+
+        private void FormatBodyJson()
+        {
+            if (_bodyText.IsReadOnly)
+            {
+                SetStatus("当前形态没有可格式化的原文", error: true);
+                return;
+            }
+            try
+            {
+                var node = JsonNode.Parse(_bodyText.Text);
+                // 缩进只是换个写法，不算用户改了正文：压掉 TextChanged，免得被标成"原文优先"
+                _syncing = true;
+                try
+                {
+                    _bodyText.Text = node!.ToJsonString(new JsonSerializerOptions
+                    {
+                        WriteIndented = true,
+                        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                    });
+                }
+                finally { _syncing = false; }
+                SetStatus("请求体 JSON 已格式化（发送时按表格里的参数重排，不保留缩进）");
+            }
+            catch
+            {
+                SetStatus("请求体不是 JSON，保持原样", error: true);
+            }
+        }
+
+        /// <summary>
+        /// 把原文框（多半是从别处整段粘来的）解析成上面的键值行：先按当前形态解，
+        /// 解不动再按另一种写法试一次，解析成功前不动表格，坏输入不会把已有参数清掉。
+        /// </summary>
+        private void ParseRawIntoRows()
+        {
+            if (_bodyKind is HttpBodyType.None or HttpBodyType.Multipart)
+            {
+                SetStatus("none / 多段式没有整段原文可解析，多段请在上面的表格里逐段填", error: true);
+                return;
+            }
+            string raw = (_bodyText.Text ?? "").Trim();
+            if (raw.Length == 0)
+            {
+                SetStatus("原文框是空的", error: true);
+                return;
+            }
+            var encoding = CurrentEncoding();
+            bool sameKind = HttpToolEngine.TryParseBody(raw, _bodyKind, encoding, out var rows);
+            if (!sameKind && !HttpToolEngine.TryParseBodyAny(raw, encoding, out rows))
+            {
+                _rawWins = true;
+                UpdateBodyHint();
+                SetStatus("原文解析不出等价的键值行，保持按原文发送", error: true);
+                return;
+            }
+            _syncing = true;
+            try
+            {
+                _params.SetRows(ToGridRows(rows));
+                _rawStash = null;
+                _rawWins = false;
+                // 同形态解出来的，缩进/换行照用户原样留着；跨形态解的才换成当前写法的文本
+                if (!sameKind) _bodyText.Text = HttpToolEngine.BuildBody(_bodyKind, rows, encoding);
+            }
+            finally { _syncing = false; }
+            UpdateBodyHint();
+            SetStatus($"已把原文解析成 {rows.Count} 行参数");
         }
 
         // ==================== 请求 ====================
-
-
-        /// <summary>参数网格当前行转成组体用的行：手填的行 Kind 为空，按字符串发（行为与旧版一致）。</summary>
-        private List<HttpParamRow> HttpParamRows()
-        {
-            var rows = new List<HttpParamRow>();
-            foreach (var r in _params.GetRows())
-                rows.Add(new HttpParamRow(r.Key, r.Value, r.Depth, r.Tag is HttpParamKind kind ? kind : HttpParamKind.Text, r.IsFile));
-            return rows;
-        }
 
         /// <summary>multipart 的段：来自键值网格，文本段直接取值，文件段取路径读字节。</summary>
         private sealed class Segment
@@ -443,11 +825,11 @@ namespace wxd.files.wpf
         }
 
         /// <summary>一段 multipart 的字段名 + 内容；文件段缺文件时返回 null 并给出原因。</summary>
-        private List<Segment>? BuildSegments(out string? error)
+        private static List<Segment>? BuildSegments(List<HttpParamRow> rows, out string? error)
         {
             error = null;
             var segments = new List<Segment>();
-            foreach (var pair in HttpToolEngine.SendablePairs(HttpParamRows()))
+            foreach (var pair in HttpToolEngine.SendablePairs(rows))
             {
                 var segment = new Segment { Name = pair.Key, IsFile = pair.Value.IsFile };
                 if (segment.IsFile)
@@ -504,8 +886,44 @@ namespace wxd.files.wpf
             }
         }
 
-        /// <summary>multipart 预览：文本段照原样，文件段只写名字与字节数，不把二进制贴进界面。</summary>
-        private static string MultipartPreview(List<Segment> segments, string boundary)
+        /// <summary>
+        /// multipart 预览：文本段照原样，文件段只报文件名与大小（不读字节），
+        /// boundary 用固定占位串，真实发送时每次随机。
+        /// </summary>
+        private static string MultipartPreview(List<KeyValuePair<string, HttpParamRow>> pairs, string boundary)
+        {
+            var sb = new StringBuilder();
+            foreach (var pair in pairs)
+            {
+                bool file = pair.Value.IsFile;
+                string path = file ? pair.Value.Value.Trim().Trim('"') : "";
+                sb.Append("--").Append(boundary).Append("\r\n");
+                // 段名按 multipart 原样写，不做 URL 转义，否则预览和真实报文对不上
+                sb.Append("Content-Disposition: form-data; name=\"").Append(pair.Key).Append('"');
+                if (file) sb.Append("; filename=\"").Append(Path.GetFileName(path)).Append('"');
+                sb.Append("\r\n");
+                if (file) sb.Append("Content-Type: ").Append(MimeOf(path)).Append("\r\n");
+                sb.Append("\r\n");
+                sb.Append(file ? FileText(path) : pair.Value.Value);
+                sb.Append("\r\n");
+            }
+            return sb.Append("--").Append(boundary).Append("--").ToString();
+        }
+
+        /// <summary>文件段的预览文案：stat 一下拿到大小，读不到也不报错（预览而已）。</summary>
+        private static string FileText(string path)
+        {
+            if (path.Length == 0) return "<未选择文件>";
+            try
+            {
+                var info = new FileInfo(path);
+                return info.Exists ? $"<文件 {info.Name}，{info.Length:N0} 字节>" : $"<文件不存在：{path}>";
+            }
+            catch (Exception) { return $"<文件读不到：{path}>"; }
+        }
+
+        /// <summary>发出去那份的预览：用真实 boundary，和「请求」页要显示的内容一致。</summary>
+        private static string SentMultipartPreview(List<Segment> segments, string boundary)
         {
             var sb = new StringBuilder();
             foreach (var s in segments)
@@ -541,12 +959,16 @@ namespace wxd.files.wpf
             var headerPairs = _headers.GetPairs();
 
             bool isBodyMethod = method is "POST" or "PUT";
-            int bodyIndex = BodyTypeIndex();
-            string radioCt = BodyTypeValues[bodyIndex];
+            string radioCt = BodyTypeValues[(int)_bodyKind];
             string manualCt = headerPairs.FirstOrDefault(kv =>
                 kv.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value?.Trim() ?? "";
 
             Encoding encoding = HttpToolEngine.GetEncoding(ToolUi.ComboText(_encoding));
+            if (isBodyMethod) SyncRawToRows(quiet: true);
+
+            // 查询表里的参数发送时才拼到 URL 上，按所选编码转义
+            var queryRows = QueryRows();
+            if (queryRows.Count > 0) url = HttpToolEngine.BuildUrl(url, queryRows, encoding);
 
             string? bodyText = null;
             bool multipart = false;
@@ -554,11 +976,11 @@ namespace wxd.files.wpf
             string? bodyPreview = null;
             string? sentContentType = null;
             List<Segment> segments = new();
-            if (isBodyMethod && bodyIndex != 0)
+            if (isBodyMethod && _bodyKind != HttpBodyType.None)
             {
-                if (bodyIndex == 3)
+                if (_bodyKind == HttpBodyType.Multipart)
                 {
-                    segments = BuildSegments(out string? fileError) ?? new List<Segment>();
+                    segments = BuildSegments(BodyRows(), out string? fileError) ?? new List<Segment>();
                     if (fileError != null)
                     {
                         SetStatus(fileError, error: true);
@@ -576,17 +998,31 @@ namespace wxd.files.wpf
                         AddSegments(sample, segments, encoding);
                         sentContentType = sample.Headers.ContentType!.ToString();
                     }
-                    bodyPreview = MultipartPreview(segments, boundary);
+                    bodyPreview = SentMultipartPreview(segments, boundary);
                 }
                 else
                 {
-                    string raw = (_bodyText.Text ?? "").TrimEnd('\r', '\n');
-                    if (raw.Length > 0)
+                    var rows = BodyRows();
+                    string body = _rawWins ? (_bodyText.Text ?? "").TrimEnd('\r', '\n')
+                        : rows.Count > 0 ? HttpToolEngine.BuildBody(_bodyKind, rows, encoding) : "";
+                    if (body.Length > 0)
                     {
-                        bodyText = raw;
-                        bodyPreview = raw;
+                        bodyText = body;
+                        bodyPreview = body;
                         sentContentType = manualCt.Length > 0 ? manualCt : radioCt;
                     }
+                }
+            }
+            else if (isBodyMethod && manualCt.Length > 0)
+            {
+                // 选 none 但请求头手写了 Content-Type：按原样 k=v&k=v 组体，留给游戏服那种自己解析原始串的通道
+                var rows = BodyRows();
+                string body = HttpToolEngine.BuildRawBody(rows);
+                if (body.Length > 0)
+                {
+                    bodyText = body;
+                    bodyPreview = body;
+                    sentContentType = manualCt;
                 }
             }
 
@@ -786,63 +1222,63 @@ namespace wxd.files.wpf
             SetStatus($"已加载 {_saved[index].Name}");
         }
 
+        /// <summary>读一条存档：形态、两张参数表、原文、请求头一次性回填，全程不做类型转换。</summary>
         private void ApplySaved(SavedHttpRequest saved)
         {
             string[] methods = { "GET", "POST", "PUT", "DELETE" };
-            int methodIndex = Array.IndexOf(methods, saved.Method);
-            _method.SelectedIndex = methodIndex >= 0 ? methodIndex : 0;
-            bool bodyMethod = saved.Method is "POST" or "PUT";
-            string contentType = saved.ContentType ?? (bodyMethod
-                ? (saved.BodyFormat == "Form" ? "application/x-www-form-urlencoded" : "application/json")
-                : "");
-            int radioIndex =
-                contentType.Contains("multipart", StringComparison.OrdinalIgnoreCase) ? 3 :
-                contentType.Contains("urlencoded", StringComparison.OrdinalIgnoreCase) ? 2 :
-                contentType.Contains("json", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-            _bodyType[radioIndex].IsChecked = true;
-            _url.Edit.Text = saved.Url;
-
-            var encoding = HttpToolEngine.GetEncoding(ToolUi.ComboText(_encoding));
-            var rows = RowsFromSaved(bodyMethod ? (saved.BodyParams ?? saved.Params) : saved.Params);
-            if (radioIndex == 3)
+            _applying = true;
+            try
             {
-                // 多段式只认键值行；整段框里放的是另一种写法，不能拿行拼成查询串塞回去
-                _params.SetRows(rows);
-                _bodyText.Text = saved.Body ?? "";
-            }
-            else
-            {
-                _params.SetRows(new List<KeyValueGrid.RowData>());
-                if (saved.Body != null) _bodyText.Text = saved.Body;
-                else if (rows.Count > 0 && bodyMethod)
-                    _bodyText.Text = BodyFromRows(radioIndex, rows, encoding);   // 旧档只有键值行，按当年组体的样子还原成整段
-                else
+                int methodIndex = Array.IndexOf(methods, saved.Method);
+                _method.SelectedIndex = methodIndex >= 0 ? methodIndex : 0;
+                bool bodyMethod = saved.Method is "POST" or "PUT";
+                int encIndex = -1;
+                for (int i = 0; i < _encoding.Items.Count; i++)
                 {
-                    _bodyText.Text = "";
-                    if (rows.Count > 0)
-                        _url.Edit.Text = HttpToolEngine.BuildUrl(saved.Url, ToParamRows(rows), encoding);   // 旧档 GET 的参数是发时拼进 URL 的
+                    if (string.Equals(_encoding.Items[i]?.ToString(), saved.Encoding, StringComparison.OrdinalIgnoreCase))
+                    {
+                        encIndex = i;
+                        break;
+                    }
                 }
+                if (encIndex >= 0) _encoding.SelectedIndex = encIndex;
+
+                var bodyType = HttpToolEngine.ResolveBodyType(saved.BodyType, saved.ContentType, saved.BodyFormat);
+                _bodyType[(int)bodyType].IsChecked = true;
+                _bodyKind = bodyType;
+                _url.Edit.Text = saved.Url;
+
+                // 旧档没分查询/请求体：GET 的行是当年拼 URL 用的，POST 的行是请求体
+                var queryRows = RowsFromSaved(saved.QueryParams ?? (bodyMethod ? null : saved.Params));
+                var bodyRows = RowsFromSaved(bodyMethod ? saved.BodyParams ?? saved.Params : null);
+                _query.SetRows(queryRows);
+                _params.SetRows(bodyRows);
+
+                string body = saved.Body ?? "";
+                _rawWins = saved.BodyIsRaw
+                    ?? (bodyMethod && body.Length > 0 && bodyRows.Count == 0
+                        && bodyType is HttpBodyType.Json or HttpBodyType.Form);
+                _rawStash = null;
+                if (_rawWins)
+                {
+                    if (bodyType == HttpBodyType.None) _rawStash = body;
+                    else if (bodyType is HttpBodyType.Json or HttpBodyType.Form) _bodyText.Text = body;
+                }
+                RenderBodyText();
+                UpdateBodyTypeControls();
+                UpdateQueryCounter();
+
+                var headerRows = new List<string[]>(saved.Headers ?? Array.Empty<string[]>());
+                // 认不出的自定义 Content-Type 落在 none 上，得写回请求头，否则"手写 CT 发原样串"这条通道读档就断了
+                if (bodyType == HttpBodyType.None && !string.IsNullOrWhiteSpace(saved.ContentType)
+                    && !headerRows.Any(r => r.Length > 0 && r[0].Equals("Content-Type", StringComparison.OrdinalIgnoreCase)))
+                    headerRows.Add(new[] { "Content-Type", saved.ContentType! });
+                _headers.SetPairs(headerRows);
+                _count.Edit.Text = saved.Count.ToString();
+                _threads.Edit.Text = saved.Threads.ToString();
             }
-            var headerRows = new List<string[]>(saved.Headers ?? Array.Empty<string[]>());
-            if (radioIndex == 0 && contentType.Length > 0)
-                headerRows.Add(new[] { "Content-Type", contentType });
-            _headers.SetPairs(headerRows);
-            _count.Edit.Text = saved.Count.ToString();
-            _threads.Edit.Text = saved.Threads.ToString();
+            finally { _applying = false; }
         }
-
-        /// <summary>旧档的键值行转成整段请求体文本，保持当时真正发出去的写法。</summary>
-        private static string BodyFromRows(int radioIndex, List<KeyValueGrid.RowData> rows, Encoding encoding)
-        {
-            var pairs = ToParamRows(rows);
-            return radioIndex == 1 ? HttpToolEngine.BuildJsonBody(pairs)
-                : radioIndex == 2 ? HttpToolEngine.BuildFormBody(pairs, encoding)
-                : HttpToolEngine.BuildRawBody(pairs);
-        }
-
-        private static List<HttpParamRow> ToParamRows(IEnumerable<KeyValueGrid.RowData> rows)
-            => rows.Select(r => new HttpParamRow(r.Key, r.Value, r.Depth,
-                r.Tag is HttpParamKind kind ? kind : HttpParamKind.Text, r.IsFile)).ToList();
 
         /// <summary>存档行 [key, value, depth, kind, file]；旧档只有两列时按普通字符串行读回。</summary>
         private static List<KeyValueGrid.RowData> RowsFromSaved(string[][]? saved)
@@ -860,6 +1296,16 @@ namespace wxd.files.wpf
             return rows;
         }
 
+        private static string[][] SerializeRows(IEnumerable<KeyValueGrid.RowData> rows)
+            => rows.Select(r => new[]
+            {
+                r.Key,
+                r.Value,
+                r.Depth.ToString(),
+                r.Tag is HttpParamKind kind ? kind.ToString() : nameof(HttpParamKind.Text),
+                r.IsFile ? "file" : "text"
+            }).ToArray();
+
         private void SaveCurrent()
         {
             string name = _saveName.Text.Trim();
@@ -869,33 +1315,34 @@ namespace wxd.files.wpf
                 return;
             }
 
+            SyncRawToRows(quiet: true);   // 原文能收回表格就先收回，存档里两份内容才对得上
             var headerPairs = _headers.GetPairs();
             string manualCt = headerPairs.FirstOrDefault(kv =>
                 kv.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)).Value?.Trim() ?? "";
-            string contentType = manualCt.Length > 0 ? manualCt : BodyTypeValues[BodyTypeIndex()];
+            string contentType = manualCt.Length > 0 ? manualCt : BodyTypeValues[(int)_bodyKind];
             string method = ToolUi.ComboText(_method);
             if (method.Length == 0) method = "GET";
-            bool bodyMethod = method is "POST" or "PUT";
-            bool multipart = BodyTypeIndex() == 3;
-            // 只有多段式提交存键值行（含文件段标记），JSON / 表单存整段原文
-            var rows = multipart ? _params.GetRows().Select(r => new[]
+            // 多段式的报文每次重新组，不存整段；none 的正文没地方显示，寄存在 stash 里
+            string raw = _bodyKind switch
             {
-                r.Key,
-                r.Value,
-                r.Depth.ToString(),
-                r.Tag is HttpParamKind kind ? kind.ToString() : nameof(HttpParamKind.Text),
-                r.IsFile ? "file" : "text"
-            }).ToArray() : Array.Empty<string[]>();
+                HttpBodyType.None => _rawStash ?? "",
+                HttpBodyType.Multipart => "",
+                _ => (_bodyText.Text ?? "").TrimEnd('\r', '\n')
+            };
             var entry = new SavedHttpRequest
             {
                 Name = name,
                 Method = method,
                 Url = _url.Edit.Text.Trim(),
                 ContentType = contentType.Length > 0 ? contentType : "",
+                BodyType = HttpToolEngine.BodyTypeKey(_bodyKind),
+                BodyIsRaw = _rawWins,
                 BodyFormat = contentType.Contains("urlencoded", StringComparison.OrdinalIgnoreCase) ? "Form" : "JSON",
+                QueryParams = SerializeRows(_query.GetRows()),
                 Params = Array.Empty<string[]>(),
-                BodyParams = rows,
-                Body = bodyMethod ? (_bodyText.Text ?? "").TrimEnd('\r', '\n') : null,
+                BodyParams = SerializeRows(_params.GetRows()),
+                Body = raw,
+                Encoding = ToolUi.ComboText(_encoding),
                 Headers = headerPairs.Select(kv => new[] { kv.Key, kv.Value }).ToArray(),
                 Count = ParseBounded(_count.Edit.Text, fallback: 1, min: 1, max: 500),
                 Threads = ParseBounded(_threads.Edit.Text, fallback: 1, min: 1, max: 64),

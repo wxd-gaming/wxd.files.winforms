@@ -62,6 +62,7 @@ namespace wxd.files.wpf
             public required TextBox ValueEdit;
             public ComboBox? TypeBox;
             public Button? BrowseBtn;
+            public Border? TypeCell;
         }
 
         private readonly bool _editable;
@@ -74,11 +75,16 @@ namespace wxd.files.wpf
         private readonly StackPanel _rowsPanel = new() { Orientation = Orientation.Vertical };
         private readonly Border _headerBorder;
         private readonly Grid _headerGrid;
+        private Border? _headerTypeCell;
+        private bool _typeColumnVisible;
         private int _selectedRow = -1;
         private bool _hooked;
         private bool _loading;
 
         public Func<string, string[]>? ValueSuggestions { get; set; }
+
+        /// <summary>行内容变化（改键值、增删行、切段类型）后通知宿主，程序回填期间不触发。</summary>
+        public event Action? RowsChanged;
 
         public KeyValueGrid(bool editable, bool suggestHeaders = false, string automationPrefix = "", bool allowFile = false)
         {
@@ -87,6 +93,7 @@ namespace wxd.files.wpf
             _suggestValues = suggestHeaders;
             _automationPrefix = automationPrefix;
             _allowFile = allowFile;
+            _typeColumnVisible = allowFile;
             Focusable = true;
             IsTabStop = false;
             SetResourceReference(BackgroundProperty, "Tk.Surface");
@@ -105,7 +112,7 @@ namespace wxd.files.wpf
             if (_allowFile) _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(TypeColumnWidth) });
             AddHeaderCell("键", 1);
             AddHeaderCell("值", 2);
-            if (_allowFile) AddHeaderCell("段类型", 3);
+            if (_allowFile) _headerTypeCell = AddHeaderCell("段类型", 3);
             _headerBorder.Child = _headerGrid;
             Grid.SetRow(_headerBorder, 0);
             root.Children.Add(_headerBorder);
@@ -135,7 +142,7 @@ namespace wxd.files.wpf
             ApplyThemeMetrics();
         }
 
-        private void AddHeaderCell(string text, int col)
+        private Border AddHeaderCell(string text, int col)
         {
             var border = new Border { BorderThickness = new Thickness(0, 0, 1, 1) };
             border.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
@@ -151,6 +158,7 @@ namespace wxd.files.wpf
             border.Child = tb;
             Grid.SetColumn(border, col);
             _headerGrid.Children.Add(border);
+            return border;
         }
 
         private void HookTheme()
@@ -170,7 +178,7 @@ namespace wxd.files.wpf
         /// 控件会顶出行框、和行间线叠在一起，所以带文件列的网格行要按控件高度让位。
         /// </summary>
         private double RowHeightPx()
-            => _allowFile ? Math.Max(Theme.P.RowHeight, Theme.P.ButtonHeight + 4) : Theme.P.RowHeight;
+            => _typeColumnVisible ? Math.Max(Theme.P.RowHeight, Theme.P.ButtonHeight + 4) : Theme.P.RowHeight;
 
         private void ApplyThemeMetrics()
         {
@@ -257,7 +265,7 @@ namespace wxd.files.wpf
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_allowFile ? 30 : 35, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_allowFile ? 45 : 65, GridUnitType.Star) });
-            if (_allowFile) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(TypeColumnWidth) });
+            if (_allowFile) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(TypeColWidth()) });
             rootBorder.Child = grid;
 
             var headCell = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Cursor = Cursors.Arrow };
@@ -350,6 +358,28 @@ namespace wxd.files.wpf
         /// <summary>段类型列宽：下拉「文本/文件」+ 浏览按钮。</summary>
         private const double TypeColumnWidth = 124;
 
+        private double TypeColWidth() => _typeColumnVisible ? TypeColumnWidth : 0;
+
+        /// <summary>
+        /// 只有 multipart 用得上段类型列，其他形态显示出来是干扰，所以按形态收起整列。
+        /// 列收起时数据不动：文件段标记留着，切回 multipart 还能接着用。
+        /// </summary>
+        internal void SetTypeColumnVisible(bool visible)
+        {
+            if (!_allowFile || _typeColumnVisible == visible) return;
+            _typeColumnVisible = visible;
+            if (_headerTypeCell != null) _headerTypeCell.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (_headerGrid.ColumnDefinitions.Count > 3)
+                _headerGrid.ColumnDefinitions[3].Width = new GridLength(visible ? TypeColumnWidth : 0);
+            foreach (var ui in _rowUis)
+            {
+                if (ui.TypeCell != null) ui.TypeCell.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                if (ui.Root.Child is Grid g && g.ColumnDefinitions.Count > 3)
+                    g.ColumnDefinitions[3].Width = new GridLength(visible ? TypeColumnWidth : 0);
+            }
+            ApplyThemeMetrics();
+        }
+
         /// <summary>多段式提交用的行类型：文本段直接取值，文件段取路径并按文件上传。</summary>
         private void AddTypeCell(Grid rowGrid, PairRow pair, int rowIndex, RowUi ui)
         {
@@ -374,7 +404,7 @@ namespace wxd.files.wpf
                 if (_loading) return;
                 pair.IsFile = type.SelectedIndex == 1;
                 if (pair.IsFile && pair.Value.Length == 0) BrowseFile(pair);
-                else RefreshRowVisuals();
+                else { RefreshRowVisuals(); RowsChanged?.Invoke(); }
             };
 
             var browse = new Button
@@ -401,6 +431,8 @@ namespace wxd.files.wpf
             rowGrid.Children.Add(cell);
             ui.TypeBox = type;
             ui.BrowseBtn = browse;
+            ui.TypeCell = cell;
+            if (!_typeColumnVisible) cell.Visibility = Visibility.Collapsed;
         }
 
         private void BrowseFile(PairRow pair)
@@ -415,6 +447,7 @@ namespace wxd.files.wpf
             {
                 pair.Value = dialog.FileName;
                 var ui = _rowUis.FirstOrDefault(u => ReferenceEquals(u.Row, pair));
+                // 赋值走 TextChanged，OnCellEdited 里已经通知过宿主，这里不再重复触发
                 if (ui != null) ui.ValueEdit.Text = dialog.FileName;
             }
             RefreshRowVisuals();
@@ -483,6 +516,7 @@ namespace wxd.files.wpf
         private void OnCellEdited(PairRow pair)
         {
             if (!_editable || _loading) return;
+            RowsChanged?.Invoke();
             if (_rows.Count == 0) return;
             if (ReferenceEquals(pair, _rows[_rows.Count - 1])
                 && ((pair.Key ?? "").Length > 0 || (pair.Value ?? "").Length > 0))
@@ -602,6 +636,7 @@ namespace wxd.files.wpf
             }
             _selectedRow = -1;
             RefreshRowVisuals();
+            RowsChanged?.Invoke();
         }
 
         /// <summary>可下拉的单元格输入框：聚焦 200ms 后自动展开候选，输入按前缀过滤，可自由输入。</summary>

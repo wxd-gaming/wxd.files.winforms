@@ -43,6 +43,11 @@
     <EmbeddedResource Include="app.ico" />
   </ItemGroup>
 
+  <!-- 表格层测试工程访问 internal 纯逻辑 helper（HttpToolEngine 的参数换算、编码、存档字段） -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="wxd.files.wpf.TableTests" />
+  </ItemGroup>
+
   <!-- MySQL 驱动的离线 nupkg 随包发布：驱动缺失时启动即静默安装，不必每次联网下载 -->
   <ItemGroup>
     <None Update="db-driver-packages\*.nupkg"

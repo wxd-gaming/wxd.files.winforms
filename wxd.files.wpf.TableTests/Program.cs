@@ -62,7 +62,10 @@ internal static class Program
             }
         }
 
-        var tempRoot = @"D:\temp";
+        // D 盘可能是没插媒体的设备，取到就绪盘就用它，否则退回测试程序目录，别让整条套件崩在建目录上
+        string tempRoot = DriveInfo.GetDrives().FirstOrDefault(d =>
+            d.Name.Equals(@"D:\", StringComparison.OrdinalIgnoreCase) && d.IsReady)?.Name
+            ?? Path.Combine(AppContext.BaseDirectory, "table-tests-temp");
         Directory.CreateDirectory(tempRoot);
         var directory = Path.Combine(tempRoot, "wxd-wpf-table-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -129,10 +132,12 @@ internal static class Program
 
         VcsRefreshTests.Run(failures);
         TempFallbackTests.Run(failures);
+        HttpParamTests.Run(failures);
+        HttpBodySwitchTests.Run(failures);
 
         if (failures.Count == 0)
         {
-            Console.WriteLine("PASS: WPF cell editor newline, CSV roundtrip, VCS 就地刷新, 临时目录兜底");
+            Console.WriteLine("PASS: WPF cell editor newline, CSV roundtrip, VCS 就地刷新, 临时目录兜底, HTTP 参数换算, HTTP 形态切换");
             return 0;
         }
 
