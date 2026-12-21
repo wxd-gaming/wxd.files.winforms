@@ -24,6 +24,7 @@ namespace wxd.files.wpf
     internal sealed class DbSqlTabView : UserControl, IDbWorkspaceTab
     {
         private static int _counter;
+        private static readonly DbHistoryStore HistoryStore = new();
 
         private readonly IDbWorkspaceHost _host;
         private readonly int _index;
@@ -166,6 +167,12 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(btnSaveAs, "dbSqlSaveAs");
             btnSaveAs.Click += (_, _) => SaveFile(saveAs: true);
             left.Children.Add(btnSaveAs);
+            var btnHistory = MakeButton("历史");
+            btnHistory.Margin = new Thickness(6, 0, 0, 0);
+            btnHistory.ToolTip = "SQL 执行历史：可搜索、双击回填";
+            AutomationProperties.SetAutomationId(btnHistory, "dbSqlHistory");
+            btnHistory.Click += (_, _) => ShowHistory();
+            left.Children.Add(btnHistory);
             var btnMore = MakeButton("≡");
             btnMore.Margin = new Thickness(6, 0, 0, 0);
             btnMore.ToolTip = "更多";
@@ -515,6 +522,9 @@ namespace wxd.files.wpf
             };
             menu.Items.Add(clear);
             menu.Items.Add(copy);
+            var history = new MenuItem { Header = "执行历史…" };
+            history.Click += (_, _) => ShowHistory();
+            menu.Items.Add(history);
             menu.Items.Add(DbSqlSnippets.BuildMenu(_editor));
             menu.IsOpen = true;
         }
@@ -533,6 +543,9 @@ namespace wxd.files.wpf
             menu.Items.Add(copy);
             menu.Items.Add(paste);
             menu.Items.Add(new Separator());
+            var history = new MenuItem { Header = "执行历史…" };
+            history.Click += (_, _) => ShowHistory();
+            menu.Items.Add(history);
             menu.Items.Add(DbSqlSnippets.BuildMenu(_editor));
             return menu;
         }
@@ -550,6 +563,50 @@ namespace wxd.files.wpf
         internal void FocusEditor() => _editor.Focus();
 
         internal Task RunAsync() => ExecuteAsync();
+
+        /// <summary>打开执行历史，回填（替换）或插入到光标处。</summary>
+        private void ShowHistory()
+        {
+            if (_busy || _disposed) return;
+            var picked = DbHistoryDialog.Show(_host.Owner);
+            if (picked == null) return;
+            var (sql, insertAtCaret) = picked.Value;
+            if (insertAtCaret) _editor.Editor.SelectedText = sql;
+            else _editor.Text = sql;
+            _editor.Focus();
+            _host.SetStatus("已从执行历史回填 SQL", false, true);
+        }
+
+        private void RecordHistory(string sql, bool success, double elapsedMs, int statements, long rows, string error)
+        {
+            try
+            {
+                var entry = new DbHistoryEntry
+                {
+                    Connection = _host.ActiveProfile?.Name ?? "",
+                    Database = _host.CurrentDatabase ?? "",
+                    Sql = sql,
+                    ElapsedMs = elapsedMs,
+                    Success = success,
+                    Error = error ?? "",
+                    StatementCount = statements,
+                    Rows = rows
+                };
+                HistoryStore.Append(entry, out _);
+            }
+            catch
+            {
+                // 历史只是辅助功能，写失败不影响查询本身
+            }
+        }
+
+        private static long TotalRows(List<DbStatementResult> statements)
+        {
+            long rows = 0;
+            foreach (var s in statements)
+                rows += s.Result.HasResultSet ? s.Result.Rows.Count : Math.Max(0, s.Result.AffectedRows);
+            return rows;
+        }
 
         /// <summary>载入 SQL 文件并绑定到当前页签；启动时恢复上次保存的 SQL 也走这里。</summary>
         public bool LoadFile(string path, out string error)
@@ -820,6 +877,7 @@ namespace wxd.files.wpf
             _cts = new CancellationTokenSource();
             var ct = _cts.Token;
             _host.SetStatus("正在执行 SQL…");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 var exec = await _host.Gate.RunAsync(c => session.ExecuteSqlAsync(sql, 500, c), ct);
@@ -827,6 +885,7 @@ namespace wxd.files.wpf
                 _elapsedMs = exec.Elapsed.TotalMilliseconds;
                 ApplyExecution(exec.Statements, null);
                 _host.SetStatus(BuildShortSummary(), false, true);
+                RecordHistory(sql, true, _elapsedMs, exec.Statements.Count, TotalRows(exec.Statements), "");
             }
             catch (OperationCanceledException)
             {
@@ -838,6 +897,7 @@ namespace wxd.files.wpf
                 ApplyExecution(ex.Partial?.Statements ?? new List<DbStatementResult>(), ex.Message);
                 ShowPanel("exec");
                 _host.SetStatus("执行失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                RecordHistory(sql, false, sw.Elapsed.TotalMilliseconds, ex.Partial?.Statements.Count ?? 0, 0, ex.Message);
             }
             catch (Exception ex)
             {
@@ -847,6 +907,7 @@ namespace wxd.files.wpf
                 RebuildExecList();
                 ShowPanel("data");
                 _host.SetStatus("执行失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                RecordHistory(sql, false, sw.Elapsed.TotalMilliseconds, 0, 0, ex.Message);
             }
             finally
             {
