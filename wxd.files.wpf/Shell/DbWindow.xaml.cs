@@ -1197,6 +1197,9 @@ namespace wxd.files.wpf
                         () => _ = ExportTableAsync(tag.Database, tag.Table, tag.IsView, DbDumpContent.Structure)));
                     menu.Items.Add(ActionItem("导出表结构和数据…",
                         () => _ = ExportTableAsync(tag.Database, tag.Table, tag.IsView, DbDumpContent.StructureAndData)));
+                    if (!tag.IsView)
+                        menu.Items.Add(ActionItem("导入数据（CSV / Excel）…",
+                            () => _ = ImportTableDataAsync(tag.Database, tag.Table)));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("复制表名", () => CopyText(tag.Table)));
                     menu.Items.Add(ActionItem("复制全限定名", () => CopyText(
@@ -1930,6 +1933,22 @@ namespace wxd.files.wpf
             if (dialog.ShowDialog(this) != true) return;
             DbSqlFileRunDialog.Show(this, session, _gate, dialog.FileName, database);
             SetStatus("SQL 文件执行结束：" + dialog.FileName, false, true);
+        }
+
+        /// <summary>把 CSV / Excel 导入到指定表；成功后刷新该表已打开的数据页签。</summary>
+        private async Task ImportTableDataAsync(string database, string table)
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            long inserted = DbImportDialog.Show(this, session, _gate, database, table);
+            if (inserted <= 0) return;
+            if (!ReferenceEquals(_session, session)) return;
+            ReloadDataTabsForTable(database, table);
+            SetStatus($"已导入 {inserted:N0} 行到 {database}.{table}", false, true);
         }
 
         private static string BuildCreateTableTemplate(string database)

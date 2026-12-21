@@ -86,6 +86,27 @@ internal static class DbSqlTests
         {
             try { Directory.Delete(dir, true); } catch { }
         }
+        // 导入 SQL 拼装：库表名与列名反引号转义、空单元格写 NULL、行间逗号分隔
+        string head = DbImportSql.BuildInsertHead("db", "t", new[] { "id", "na`me" });
+        Check(failures, head == "INSERT INTO `db`.`t` (`id`, `na``me`) VALUES\n",
+            "导入语句头不对：" + Escape(head));
+
+        var sb = new System.Text.StringBuilder(head);
+        DbImportSql.AppendRow(sb, new[] { "1", "a'b", "" }, new[] { 0, 1, 2 }, true, false);
+        DbImportSql.AppendRow(sb, new[] { "2", "c" }, new[] { 0, 1, 2 }, true, true);
+        string rows = sb.ToString();
+        Check(failures, rows.Contains("(1, 'a''b', NULL)"), "首行字面量或 NULL 不对：" + Escape(rows));
+        Check(failures, rows.Contains("),\n(2, 'c', NULL)"), "续行缺逗号或越界列没当空处理：" + Escape(rows));
+
+        var keep = new System.Text.StringBuilder();
+        DbImportSql.AppendRow(keep, new[] { "" }, new[] { 0 }, false, false);
+        Check(failures, keep.ToString() == "('')", "关闭空转 NULL 时应写空串：" + Escape(keep.ToString()));
+
+        Check(failures, DbImportSql.ToLiteral("a\\b", false) == "'a\\\\b'",
+            "反斜杠未转义：" + DbImportSql.ToLiteral("a\\b", false));
+        Check(failures, DbImportSql.HasDuplicateTarget(new[] { "a", "A" }),
+            "忽略大小写的重复目标列应被识别");
+        Check(failures, !DbImportSql.HasDuplicateTarget(new[] { "a", "b" }), "不同列不应判重复");
     }
 
     private static void Check(List<string> failures, bool ok, string message)
