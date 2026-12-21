@@ -844,6 +844,17 @@ namespace wxd.files.wpf
             }
         }
 
+        // 按逻辑 Items 遍历，不受 TreeView 虚拟化影响，能找到未进入可视树但已创建的表节点。
+        private static IEnumerable<TreeViewItem> EnumerateLogicalTreeItems(ItemsControl root)
+        {
+            foreach (object obj in root.Items)
+            {
+                if (obj is not TreeViewItem item) continue;
+                yield return item;
+                foreach (var sub in EnumerateLogicalTreeItems(item)) yield return sub;
+            }
+        }
+
         private async void OnTreeItemExpanded(object sender, RoutedEventArgs e)
         {
             if (sender is not TreeViewItem item || item.Tag is not DbNodeTag tag) return;
@@ -1318,15 +1329,35 @@ namespace wxd.files.wpf
                 await RefreshAfterStructureChangeAsync(session, database, table);
         }
 
+        /// <summary>
+        /// 只重建指定表的字段/索引子树。结构对话框只改列和索引，整棵树重建会丢失其他节点的展开状态。
+        /// </summary>
+        private async Task ReloadTableSubtreeAsync(string database, string table)
+        {
+            foreach (var node in EnumerateLogicalTreeItems(treeObjects))
+            {
+                if (node.Tag is not DbNodeTag tag || tag.Kind != DbNodeKind.Table) continue;
+                if (!string.Equals(tag.Database, database, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.Equals(tag.Table, table, StringComparison.OrdinalIgnoreCase)) continue;
+
+                bool wasExpanded = node.IsExpanded;
+                tag.Loaded = false;
+                tag.Loading = false;
+                node.Items.Clear();
+                node.Items.Add(MakePlaceholderNode());
+                if (wasExpanded)
+                    await EnsureTableChildrenAsync(node, tag);
+                return;
+            }
+        }
+
         private async Task RefreshAfterStructureChangeAsync(DbMysqlSession session, string database, string table)
         {
             if (!ReferenceEquals(_session, session)) return;
             InvalidateRightPanel();
             ReloadDataTabsForTable(database, table);
-            BuildTree();
-            ExpandActiveConnection();
+            await ReloadTableSubtreeAsync(database, table);
             SetStatus($"表结构已更新：{database}.{table}", false, true);
-            await Task.CompletedTask;
         }
 
         /// <summary>复制表：结构走 CREATE TABLE … LIKE，数据走 INSERT … SELECT；中途失败会把建了一半的新表删掉。</summary>
