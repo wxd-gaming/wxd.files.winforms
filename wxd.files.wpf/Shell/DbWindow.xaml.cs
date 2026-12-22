@@ -179,6 +179,12 @@ namespace wxd.files.wpf
         IReadOnlyList<DbConnectionProfile> IDbWorkspaceHost.Profiles => _profiles;
         Task IDbWorkspaceHost.ConnectAsync(DbConnectionProfile profile) => ConnectProfileAsync(profile);
         Task IDbWorkspaceHost.SelectDatabaseAsync(string database) => SelectDatabaseAsync(database);
+        void IDbWorkspaceHost.OpenSqlTabWithSql(string sql)
+        {
+            var view = OpenSqlTab();
+            view.SetSql(sql);
+            view.FocusEditor();
+        }
         void IDbWorkspaceHost.RememberSqlFile(string path)
         {
             _lastSqlFile = path ?? "";
@@ -1251,6 +1257,7 @@ namespace wxd.files.wpf
                     menu.Items.Add(ActionItem("新建表…", () => _ = NewObjectTemplateAsync(tag.Database, isView: false)));
                     menu.Items.Add(ActionItem("新建视图…", () => _ = NewObjectTemplateAsync(tag.Database, isView: true)));
                     menu.Items.Add(ActionItem("新建查询", () => _ = NewQueryForDatabaseAsync(tag.Database)));
+                    menu.Items.Add(ActionItem("查询构建器…", () => ShowQueryBuilder(tag.Database)));
                     menu.Items.Add(ActionItem("执行 SQL 文件…", () => _ = ExecuteSqlFileAsync(tag.Database)));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(BuildOpsMenu(tag.Database));
@@ -1276,6 +1283,7 @@ namespace wxd.files.wpf
                         menu.Items.Add(ActionItem("编辑视图源码…",
                             () => _ = EditViewSourceAsync(tag.Database, tag.Table)));
                     menu.Items.Add(BuildStatementMenu(tag.Database, tag.Table, tag.IsView));
+                    menu.Items.Add(ActionItem("用查询构建器打开…", () => ShowQueryBuilder(tag.Database, tag.Table)));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("导出表结构…",
                         () => _ = ExportTableAsync(tag.Database, tag.Table, tag.IsView, DbDumpContent.Structure)));
@@ -1516,6 +1524,32 @@ namespace wxd.files.wpf
             view.SetSql(sql);
             view.FocusEditor();
             SetStatus($"已生成 {database}.{table} 的 {label} 模板（值用 ? 占位）", false, true);
+        }
+
+        /// <summary>查询构建器：选表 / 列生成 SELECT，只填入不执行；initialTable 为从表右键进入时预选的表。</summary>
+        private void ShowQueryBuilder(string? database = null, string? initialTable = null)
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            var result = DbQueryBuilderDialog.Show(this, session, _gate, _databases, database ?? _currentDb, initialTable);
+            if (result == null) return;
+            if (!ReferenceEquals(_session, session)) return;
+            var (sql, newTab) = result.Value;
+            if (newTab || CurrentTab() is not DbSqlTabView current)
+            {
+                var view = OpenSqlTab();
+                view.SetSql(sql);
+                view.FocusEditor();
+            }
+            else
+            {
+                current.InsertSqlAtCaret(sql);
+            }
+            SetStatus("已填入查询构建器生成的 SQL（未执行）", false, true);
         }
 
         private void ReloadNode(TreeViewItem item, DbNodeTag tag)

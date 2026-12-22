@@ -60,6 +60,8 @@ namespace wxd.files.wpf
         IReadOnlyList<DbConnectionProfile> Profiles { get; }
         Task ConnectAsync(DbConnectionProfile profile);
         Task SelectDatabaseAsync(string database);
+        /// <summary>新建 SQL 页签并填入 SQL（查询构建器用），不自动执行。</summary>
+        void OpenSqlTabWithSql(string sql);
         /// <summary>记下最近一次打开/保存的 SQL 文件，下次启动时恢复到 SQL 页签。</summary>
         void RememberSqlFile(string path);
         void SetStatus(string text, bool error = false, bool success = false, string? full = null);

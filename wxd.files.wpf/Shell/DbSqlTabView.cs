@@ -205,6 +205,12 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(btnFormat, "dbSqlFormat");
             btnFormat.Click += (_, _) => FormatSql();
             left.Children.Add(btnFormat);
+            var btnBuilder = MakeButton("构建查询");
+            btnBuilder.Margin = new Thickness(6, 0, 0, 0);
+            btnBuilder.ToolTip = "选择表与列快速生成 SELECT，可插入当前页签或新建页签（只生成不执行）";
+            AutomationProperties.SetAutomationId(btnBuilder, "dbSqlQueryBuilder");
+            btnBuilder.Click += (_, _) => OpenQueryBuilder();
+            left.Children.Add(btnBuilder);
             left.Children.Add(MakeGroupSeparator());
             _btnTxBegin = MakeButton("开始事务");
             _btnTxBegin.Margin = new Thickness(6, 0, 0, 0);
@@ -652,6 +658,31 @@ namespace wxd.files.wpf
         }
 
         internal void FocusEditor() => _editor.Focus();
+
+        /// <summary>查询构建器：选表 / 列生成 SELECT，只填入不执行。</summary>
+        private void OpenQueryBuilder()
+        {
+            var session = _host.Session;
+            if (session == null)
+            {
+                _host.SetStatus("请先连接数据库", true);
+                return;
+            }
+            var result = DbQueryBuilderDialog.Show(_host.Owner, session, _host.Gate, _host.Databases, _host.CurrentDatabase);
+            if (result == null) return;
+            if (!ReferenceEquals(_host.Session, session)) return;
+            var (sql, newTab) = result.Value;
+            if (newTab)
+            {
+                _host.OpenSqlTabWithSql(sql);
+                _host.SetStatus("已在新 SQL 页签填入构建的查询（未执行）", false, true);
+            }
+            else
+            {
+                InsertSqlAtCaret(sql);
+                _host.SetStatus("已把构建的查询插到光标处（未执行）", false, true);
+            }
+        }
 
         /// <summary>编辑器当前全文（页签恢复时落盘用）。</summary>
         internal string EditorFullText => _editor.EditorText;
