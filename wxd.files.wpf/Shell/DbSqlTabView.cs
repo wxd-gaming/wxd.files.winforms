@@ -211,6 +211,12 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(btnBuilder, "dbSqlQueryBuilder");
             btnBuilder.Click += (_, _) => OpenQueryBuilder();
             left.Children.Add(btnBuilder);
+            var btnDialect = MakeButton("方言翻译");
+            btnDialect.Margin = new Thickness(6, 0, 0, 0);
+            btnDialect.ToolTip = "把 MySQL / MariaDB SQL 翻译为 PostgreSQL / SQL Server / Oracle / SQLite 等方言（只翻译不执行）";
+            AutomationProperties.SetAutomationId(btnDialect, "dbSqlDialect");
+            btnDialect.Click += (_, _) => OpenDialectTranslator();
+            left.Children.Add(btnDialect);
             left.Children.Add(MakeGroupSeparator());
             _btnTxBegin = MakeButton("开始事务");
             _btnTxBegin.Margin = new Thickness(6, 0, 0, 0);
@@ -613,6 +619,9 @@ namespace wxd.files.wpf
             var format = new MenuItem { Header = "格式化 SQL" };
             format.Click += (_, _) => FormatSql();
             menu.Items.Add(format);
+            var dialect = new MenuItem { Header = "方言翻译…" };
+            dialect.Click += (_, _) => OpenDialectTranslator();
+            menu.Items.Add(dialect);
             menu.Items.Add(DbSqlSnippets.BuildMenu(_editor));
             menu.IsOpen = true;
         }
@@ -643,6 +652,9 @@ namespace wxd.files.wpf
             var format = new MenuItem { Header = "格式化 SQL" };
             format.Click += (_, _) => FormatSql();
             menu.Items.Add(format);
+            var dialect = new MenuItem { Header = "方言翻译…" };
+            dialect.Click += (_, _) => OpenDialectTranslator();
+            menu.Items.Add(dialect);
             menu.Items.Add(DbSqlSnippets.BuildMenu(_editor));
             return menu;
         }
@@ -681,6 +693,31 @@ namespace wxd.files.wpf
             {
                 InsertSqlAtCaret(sql);
                 _host.SetStatus("已把构建的查询插到光标处（未执行）", false, true);
+            }
+        }
+
+        /// <summary>方言翻译：把 MySQL / MariaDB SQL 翻成其他目标方言，只翻译不执行。</summary>
+        private void OpenDialectTranslator()
+        {
+            if (_busy || _disposed) return;
+            string text = _editor.SelectionLength > 0 ? _editor.SelectedText : (_editor.Text ?? "");
+            if (text.Trim().Length == 0)
+            {
+                _host.SetStatus("没有可翻译的 SQL", true);
+                return;
+            }
+            var result = DbDialectDialog.Show(_host.Owner, text);
+            if (result == null) return;
+            var (sql, newTab) = result.Value;
+            if (newTab)
+            {
+                _host.OpenSqlTabWithSql(sql);
+                _host.SetStatus("已在新 SQL 页签填入方言翻译结果（未执行）", false, true);
+            }
+            else
+            {
+                InsertSqlAtCaret(sql);
+                _host.SetStatus("已把方言翻译结果插到光标处（未执行）", false, true);
             }
         }
 

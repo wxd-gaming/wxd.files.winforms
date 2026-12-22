@@ -488,6 +488,7 @@ namespace wxd.files.wpf
                     bool toolbar = await WaitUntilAsync(() => FindById(win, "dbSqlQueryBuilder") != null, 5000);
                     r.Check(toolbar, "新建查询后 SQL 页签工具栏出现「构建查询」");
                     r.Check(FindById(win, "dbSqlFormat") != null, "SQL 页签工具栏存在「格式化」");
+                    r.Check(FindById(win, "dbSqlDialect") != null, "SQL 页签工具栏存在「方言翻译」");
                     await PumpAsync(250);
                     await CaptureAsync(r, win, "11-db-sql-tab");
                 }
@@ -589,6 +590,29 @@ namespace wxd.files.wpf
             await RunWindowCaseAsync<DbHistoryDialog>(r, "SQL 执行历史对话框", "21-db-history",
                 () => (DbHistoryDialog)Activator.CreateInstance(typeof(DbHistoryDialog), true)!,
                 (w, rep) => rep.Check(w.Title == "SQL 执行历史", "标题为「SQL 执行历史」"));
+
+            await RunWindowCaseAsync<DbDialectDialog>(r, "SQL 方言翻译对话框", "22b-db-dialect",
+                () => DbDialectDialog.CreateForTest(
+                    "SELECT `id`, IFNULL(`name`, 'x') AS `n`, NOW() FROM `users` WHERE `id` > 0 LIMIT 10;",
+                    DbSqlDialect.MySql, DbSqlDialect.PostgreSql),
+                (w, rep) =>
+                {
+                    rep.Check(w.Title == "SQL 方言翻译", "标题为「SQL 方言翻译」");
+                    rep.Check(FindById(w, "dbDialectSource") is ComboBox && FindById(w, "dbDialectTarget") is ComboBox,
+                        "包含源方言与目标方言下拉框");
+                    var output = FindById(w, "dbDialectOutput") as TextBox;
+                    var warnings = FindById(w, "dbDialectWarnings") as TextBox;
+                    rep.Check(output != null && output.Text.Contains("COALESCE(\"name\", 'x') AS \"n\"") &&
+                              output.Text.Contains("CURRENT_TIMESTAMP") && output.Text.Contains("FROM \"users\""),
+                        "MySQL→PostgreSQL 实时翻译结果正确");
+                    rep.Check(warnings != null && warnings.Text.Contains("无"), "无注意项时提示区显示「无」");
+                    rep.Check(FindById(w, "dbDialectInsert") is Button && FindById(w, "dbDialectNewTab") is Button &&
+                              FindById(w, "dbDialectCopy") is Button, "包含插入 / 新建页签 / 复制按钮");
+                    // 切换目标方言后实时重译
+                    if (FindById(w, "dbDialectTarget") is ComboBox target) target.SelectedIndex = 3;
+                    rep.Check(output != null && output.Text.Contains("TOP (10)") && output.Text.Contains("[users]"),
+                        "切换目标方言为 SQL Server 后实时重译");
+                });
 
             // 查询构建器：模态窗口，在对话框消息循环里截图后点取消
             r.Section("数据库 · 查询构建器 DbQueryBuilderDialog");
