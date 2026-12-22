@@ -92,6 +92,8 @@ namespace wxd.files.wpf
                     // 偏移量写法（'+08:00'）不依赖时区表，所以默认给偏移量。
                     Sn("UTC 转本地（固定偏移）", "CONVERT_TZ(«列», '+00:00', «'+08:00'»)"),
                     Sn("UTC 转本地（按会话时区）", "CONVERT_TZ(«列», '+00:00', @@session.time_zone)"),
+                    Sn("设置会话时区（偏移）", "SET time_zone = «'+08:00'»;"),
+                    Sn("设置会话时区（具名，需时区表）", "SET time_zone = «'Asia/Shanghai'»;"),
                     Sn("UTC 转本地日期", "DATE(CONVERT_TZ(«列», '+00:00', «'+08:00'»))"),
                     Sn("UTC 转本地日期时间文本",
                         "DATE_FORMAT(CONVERT_TZ(«列», '+00:00', «'+08:00'»), '%Y-%m-%d %H:%i:%s')"),
