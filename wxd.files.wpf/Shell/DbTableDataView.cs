@@ -253,8 +253,11 @@ namespace wxd.files.wpf
 
             Content = root;
             AutomationProperties.SetAutomationId(_grid, "dbTableGrid");
+            // 「复制为 INSERT」直接带上真实库表名，粘出去就能执行。
+            _grid.InsertTableName = _database + "." + _table;
             _grid.HeaderClicked += OnGridHeaderClicked;
             _grid.SortRequested += OnGridSortRequested;
+            _grid.CopyFinished += (text, error) => _host.SetStatus(text, error, !error);
             _grid.ShowMessage("正在加载…");
             if (_editAllowed)
             {

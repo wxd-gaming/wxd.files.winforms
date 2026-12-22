@@ -138,7 +138,7 @@ internal static class Program
 
         if (failures.Count == 0)
         {
-            Console.WriteLine("PASS: WPF cell editor newline, CSV roundtrip, VCS 就地刷新, 临时目录兜底, HTTP 参数换算, HTTP 形态切换");
+            Console.WriteLine("PASS: WPF cell editor newline, CSV roundtrip, VCS 就地刷新, 临时目录兜底, HTTP 参数换算, HTTP 形态切换, 数据库 SQL 逻辑（格式化/脱敏/拆批/导入/导出）");
             return 0;
         }
 

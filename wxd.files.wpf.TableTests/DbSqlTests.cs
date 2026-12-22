@@ -1,3 +1,4 @@
+using System.Data;
 using System.IO;
 using wxd.files.winforms;
 
@@ -95,8 +96,8 @@ internal static class DbSqlTests
         DbImportSql.AppendRow(sb, new[] { "1", "a'b", "" }, new[] { 0, 1, 2 }, true, false);
         DbImportSql.AppendRow(sb, new[] { "2", "c" }, new[] { 0, 1, 2 }, true, true);
         string rows = sb.ToString();
-        Check(failures, rows.Contains("(1, 'a''b', NULL)"), "首行字面量或 NULL 不对：" + Escape(rows));
-        Check(failures, rows.Contains("),\n(2, 'c', NULL)"), "续行缺逗号或越界列没当空处理：" + Escape(rows));
+        Check(failures, rows.Contains("('1', 'a''b', NULL)"), "首行字面量或 NULL 不对：" + Escape(rows));
+        Check(failures, rows.Contains("),\n('2', 'c', NULL)"), "续行缺逗号或越界列没当空处理：" + Escape(rows));
 
         var keep = new System.Text.StringBuilder();
         DbImportSql.AppendRow(keep, new[] { "" }, new[] { 0 }, false, false);
@@ -107,6 +108,38 @@ internal static class DbSqlTests
         Check(failures, DbImportSql.HasDuplicateTarget(new[] { "a", "A" }),
             "忽略大小写的重复目标列应被识别");
         Check(failures, !DbImportSql.HasDuplicateTarget(new[] { "a", "b" }), "不同列不应判重复");
+
+        // 结果集复制为 INSERT / JSON：表名缺省用占位名，库表名反引号转义，NULL 与数值按类型输出
+        var sample = new DbQueryResult
+        {
+            Columns = new List<DbResultColumn>
+            {
+                new() { Name = "id" },
+                new() { Name = "na`me" }
+            },
+            Rows = new List<object?[]>
+            {
+                new object?[] { 1, "a'b" },
+                new object?[] { 2, DBNull.Value }
+            }
+        };
+
+        string insertPlaceholder = DbExport.ToInsert(sample, "");
+        Check(failures, insertPlaceholder.Contains("INSERT INTO `table` (`id`, `na``me`) VALUES"),
+            "未指定表名时应写占位表名：" + Escape(insertPlaceholder));
+        Check(failures, insertPlaceholder.Contains("(1, 'a''b')") && insertPlaceholder.Contains("(2, NULL)"),
+            "INSERT 行字面量不对：" + Escape(insertPlaceholder));
+        Check(failures, insertPlaceholder.StartsWith("-- 2 行"),
+            "INSERT 应带行数注释：" + Escape(insertPlaceholder));
+
+        string insertQualified = DbExport.ToInsert(sample, "db.t");
+        Check(failures, insertQualified.Contains("INSERT INTO `db`.`t`"),
+            "库表名应分别加反引号：" + Escape(insertQualified));
+
+        string json = DbExport.ToJson(sample);
+        Check(failures, json.Contains("\"id\": 1") && json.Contains("\"na`me\": \"a'b\"") &&
+                       json.Contains("\"na`me\": null"),
+            "JSON 输出不对：" + Escape(json));
     }
 
     private static void Check(List<string> failures, bool ok, string message)

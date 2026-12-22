@@ -477,6 +477,7 @@ namespace wxd.files.wpf
         private DbResultGrid CreateResultGrid(int index)
         {
             var grid = new DbResultGrid { ClientSort = true };
+            grid.CopyFinished += (text, error) => _host.SetStatus(text, error, !error);
             AutomationProperties.SetAutomationId(grid, index == 0 ? "dbSqlResultGrid" : "dbSqlResultGrid" + index);
             Grid.SetRow(grid, 1);
             _dataHost.Children.Add(grid);

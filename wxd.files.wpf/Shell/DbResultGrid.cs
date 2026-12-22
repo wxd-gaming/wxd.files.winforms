@@ -184,6 +184,9 @@ namespace wxd.files.wpf
         /// <summary># 行号列的起始值（表数据分页时传当前页首行序号）。</summary>
         internal int RowNumberBase { get; set; } = 1;
 
+        /// <summary>「复制为 INSERT」用的目标表名（库.表）；留空时 INSERT 里用占位表名。</summary>
+        internal string? InsertTableName { get; set; }
+
         /// <summary>true：列头点击在本地排序；false：列头点击只抛 HeaderClicked，由宿主走服务端排序。</summary>
         internal bool ClientSort { get; set; }
 
@@ -207,6 +210,9 @@ namespace wxd.files.wpf
 
         /// <summary>行被双击；参数是结果集行号（与 Result.Rows 下标一致，不受排序与过滤影响）。</summary>
         internal event Action<int>? RowDoubleClicked;
+
+        /// <summary>复制类操作的结果回执（文案、是否失败），宿主可转发到状态栏。</summary>
+        internal event Action<string, bool>? CopyFinished;
 
         /// <summary>行提示文本；参数是结果集行号，返回 null 表示这一行不显示提示。</summary>
         internal Func<int, string?>? RowToolTip { get; set; }
@@ -706,6 +712,9 @@ namespace wxd.files.wpf
             menu.Items.Add(MakeMenuItem("查看单元格内容", ShowContextCell));
             menu.Items.Add(MakeMenuItem("复制选中行", CopySelectedRow));
             menu.Items.Add(MakeMenuItem("复制当前全部", CopyAllRows));
+            menu.Items.Add(new Separator());
+            menu.Items.Add(MakeMenuItem("复制为 INSERT", CopyAsInsert));
+            menu.Items.Add(MakeMenuItem("复制为 JSON", CopyAsJson));
             return menu;
         }
 
@@ -732,6 +741,9 @@ namespace wxd.files.wpf
                 ContextMenu.Items.Add(MakeMenuItem("查看单元格内容", ShowContextCell));
                 ContextMenu.Items.Add(MakeMenuItem("复制选中行", CopySelectedRow));
                 ContextMenu.Items.Add(MakeMenuItem("复制当前全部", CopyAllRows));
+                ContextMenu.Items.Add(new Separator());
+                ContextMenu.Items.Add(MakeMenuItem("复制为 INSERT", CopyAsInsert));
+                ContextMenu.Items.Add(MakeMenuItem("复制为 JSON", CopyAsJson));
                 if (editRow) AddEditMenuItems(contextRow);
                 if (RowMenuItems != null && contextRow >= 0)
                 {
@@ -1591,7 +1603,7 @@ namespace wxd.files.wpf
         private void CopySelectedRow()
         {
             if (_result == null || _selectedRow < 0 || _selectedRow >= _view.Count) return;
-            CopyText(RowToTsv(_result.Rows[_view[_selectedRow]]));
+            CopyText(RowToTsv(_result.Rows[_view[_selectedRow]]), "选中行");
         }
 
         private void CopyContextCell()
@@ -1600,7 +1612,7 @@ namespace wxd.files.wpf
             if (_contextRowIndex < 0 || _contextRowIndex >= _result.Rows.Count) return;
             if (_contextColumn < 0 || _contextColumn >= _result.Columns.Count) return;
             object? value = ValueAt(_result.Rows[_contextRowIndex], _contextColumn);
-            CopyText(DbValueFormatter.IsNull(value) ? "" : DbValueFormatter.Format(value));
+            CopyText(DbValueFormatter.IsNull(value) ? "" : DbValueFormatter.Format(value), "单元格内容");
         }
 
         /// <summary>弹只读窗口看单元格完整内容：长文本在网格里被截断，只读网格又没有编辑框可展开。</summary>
@@ -1627,7 +1639,39 @@ namespace wxd.files.wpf
             sb.AppendLine(string.Join("\t", _result.Columns.ConvertAll(c => SanitizeTsv(c.Name))));
             foreach (int index in _view)
                 sb.AppendLine(RowToTsv(_result.Rows[index]));
-            CopyText(sb.ToString().TrimEnd());
+            CopyText(sb.ToString().TrimEnd(),
+                _view.Count.ToString("N0", CultureInfo.InvariantCulture) + " 行（TSV，含表头）");
+        }
+
+        /// <summary>当前可见行（搜索过滤 + 排序后的视图）组成的结果集，供「复制为 INSERT / JSON」用。</summary>
+        private DbQueryResult BuildVisibleResult()
+        {
+            var visible = new DbQueryResult { Columns = _result?.Columns ?? new List<DbResultColumn>() };
+            if (_result == null) return visible;
+            foreach (int index in _view)
+                if (index >= 0 && index < _result.Rows.Count)
+                    visible.Rows.Add(_result.Rows[index]);
+            return visible;
+        }
+
+        private void CopyAsInsert()
+        {
+            if (_result == null || !_result.HasResultSet) return;
+            DbQueryResult visible = BuildVisibleResult();
+            bool placeholder = string.IsNullOrWhiteSpace(InsertTableName);
+            string rows = visible.Rows.Count.ToString("N0", CultureInfo.InvariantCulture);
+            CopyText(DbExport.ToInsert(visible, InsertTableName ?? ""),
+                placeholder
+                    ? rows + " 行 INSERT（未指定表名，语句里用占位表名 `table`，请自行替换）"
+                    : rows + " 行 INSERT（" + InsertTableName!.Trim() + "）");
+        }
+
+        private void CopyAsJson()
+        {
+            if (_result == null || !_result.HasResultSet) return;
+            DbQueryResult visible = BuildVisibleResult();
+            CopyText(DbExport.ToJson(visible),
+                visible.Rows.Count.ToString("N0", CultureInfo.InvariantCulture) + " 行 JSON");
         }
 
         private string RowToTsv(object?[] row)
@@ -1644,14 +1688,24 @@ namespace wxd.files.wpf
         private static string SanitizeTsv(string? s)
             => (s ?? "").Replace("\t", " ").Replace("\r", " ").Replace("\n", " ");
 
-        private void CopyText(string text)
+        private void CopyText(string text, string what)
         {
             try
             {
-                if (string.IsNullOrEmpty(text)) Clipboard.Clear();
-                else Clipboard.SetText(text);
+                if (string.IsNullOrEmpty(text))
+                {
+                    Clipboard.Clear();
+                    CopyFinished?.Invoke("已复制" + what + "（内容为空，剪贴板已清空）", false);
+                    return;
+                }
+                Clipboard.SetText(text);
+                CopyFinished?.Invoke("已复制" + what + "到剪贴板", false);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // 剪贴板被其他进程占用或被策略禁用时 SetText 会抛，这里只回报不中断。
+                CopyFinished?.Invoke("复制失败：" + ex.Message, true);
+            }
         }
     }
 }
