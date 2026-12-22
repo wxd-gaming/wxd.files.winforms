@@ -182,21 +182,21 @@ namespace wxd.files.wpf
                     // 宽表按字节数提前收口，避免单条 INSERT 超过 max_allowed_packet
                     if (buffer.Count >= InsertBatch || buffered >= MaxInsertBytes)
                     {
-                        WriteInsertStatement(writer, database, table, columns, buffer);
+                        WriteInsertStatement(writer, table, columns, buffer);
                         buffer.Clear();
                         buffered = 0;
                     }
                 },
                 ct).ConfigureAwait(false);
-            if (buffer.Count > 0) WriteInsertStatement(writer, database, table, columns, buffer);
+            if (buffer.Count > 0) WriteInsertStatement(writer, table, columns, buffer);
             return rows;
         }
 
-        private static void WriteInsertStatement(StreamWriter writer, string database, string table,
+        private static void WriteInsertStatement(StreamWriter writer, string table,
             IReadOnlyList<string> columns, List<string> rows)
         {
+            // 表名不带库名限定：由脚本头部的 USE 决定落到哪个库，恢复到目标库时才能随 USE 改写到目标库
             var head = new StringBuilder("INSERT INTO ")
-                .Append(DbValueFormatter.QuoteIdentifier(database)).Append('.')
                 .Append(DbValueFormatter.QuoteIdentifier(table)).Append(" (");
             for (int c = 0; c < columns.Count; c++)
             {

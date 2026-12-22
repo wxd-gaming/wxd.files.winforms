@@ -135,7 +135,7 @@ namespace wxd.files.wpf
             options.Children.Add(_chkStopOnError);
             var hint = ToolUi.MakeHint(
                 restoreTarget != null
-                    ? $"恢复目标库：{restoreTarget}（脚本中的 USE 会改写到目标库）；按分号拆批，支持 DELIMITER 与 GO。脚本里的 DROP … IF EXISTS 会覆盖同名对象，MySQL 的 DDL 会隐式提交。"
+                    ? $"恢复目标库：{restoreTarget}（脚本中的 USE 会改写到目标库，带库名限定的写入也落到目标库）；按分号拆批，支持 DELIMITER 与 GO。脚本里的 DROP … IF EXISTS 会覆盖同名对象，MySQL 的 DDL 会隐式提交。"
                     : $"当前库：{database}。按分号拆批，支持 DELIMITER 与 GO；MySQL 的 DDL 会隐式提交，不提供整体事务。",
                 new Thickness(12, 0, 0, 0));
             options.Children.Add(hint);
@@ -214,9 +214,13 @@ namespace wxd.files.wpf
                     try
                     {
                         string sql = batch.Sql;
-                        if (_restoreTarget != null &&
-                            DbBackupCatalog.TryRewriteUse(sql, _restoreTarget, out string rewritten))
-                            sql = rewritten;
+                        if (_restoreTarget != null)
+                        {
+                            if (DbBackupCatalog.TryRewriteUse(sql, _restoreTarget, out string rewritten))
+                                sql = rewritten;
+                            else if (DbBackupCatalog.TryRewriteQualifiedInsert(sql, out string unqualified))
+                                sql = unqualified;
+                        }
                         var exec = await _gate.RunAsync(c => _session.ExecuteRawAsync(sql, 1, c), ct);
                         long affected = exec.Statements
                             .Sum(s => s.Result.HasResultSet ? 0 : Math.Max(0, s.Result.AffectedRows));

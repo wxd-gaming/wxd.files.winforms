@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace wxd.files.winforms
 {
@@ -85,6 +86,24 @@ namespace wxd.files.winforms
             if (!text.StartsWith("USE", StringComparison.OrdinalIgnoreCase)) return false;
             if (!char.IsWhiteSpace(text[3])) return false;
             rewritten = UseSql(targetDatabase.Trim());
+            return true;
+        }
+
+        private static readonly Regex QualifiedInsert = new(
+            @"^(?<lead>\s*INSERT\s+INTO\s+)`(?:[^`]|``)+`\s*\.\s*(?<rest>`.*)$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// 旧版导出脚本里的写入语句带库名限定（INSERT INTO `库`.`表` ...）；恢复时去掉库名前缀，
+        /// 交给当前的 USE（已改写到目标库）决定落库，避免数据仍写回原库。不是这种语句时返回 false。
+        /// </summary>
+        public static bool TryRewriteQualifiedInsert(string? sql, out string rewritten)
+        {
+            rewritten = "";
+            if (string.IsNullOrEmpty(sql)) return false;
+            Match match = QualifiedInsert.Match(sql);
+            if (!match.Success) return false;
+            rewritten = match.Groups["lead"].Value + match.Groups["rest"].Value;
             return true;
         }
     }

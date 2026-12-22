@@ -479,7 +479,7 @@ namespace wxd.files.wpf
                 _originalDdl = ddl ?? "";
                 _preview.Text = _originalDdl.Length > 0
                     ? _originalDdl
-                    : "（结果里没有 Create 列，可能权限不足或对象类型不支持；可直接在此输入定义后保存）";
+                    : "（结果里没有定义列（Create … 或 SQL Original Statement），可能权限不足或对象类型不支持；可直接在此输入定义后保存）";
                 if (_originalDdl.Length == 0)
                     SetMuted("未读取到定义文本，可直接编辑后保存");
                 else

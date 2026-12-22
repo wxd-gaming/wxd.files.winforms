@@ -70,6 +70,24 @@ namespace wxd.files.wpf
                 return;
             }
 
+            // 数据库实时验收：连真实 MariaDB / MySQL 走会话层与数据库窗口/对话框，跑完直接退出
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--db-acceptance", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                string host = i + 2 < argv.Length ? argv[i + 2] : "127.0.0.1";
+                int port = i + 3 < argv.Length && int.TryParse(argv[i + 3], out int parsedPort) ? parsedPort : 3306;
+                string user = i + 4 < argv.Length ? argv[i + 4] : "root";
+                string password = i + 5 < argv.Length ? argv[i + 5] : "";
+                string database = i + 6 < argv.Length ? argv[i + 6] : "wxd_accept";
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                await DbLiveAcceptanceSelfTest.RunAsync(dir, host, port, user, password, database);
+                Shutdown();
+                return;
+            }
+
             // 所有 Window（含之后新建的对话框）在 Loaded 后统一下发深色标题栏，避免漏调 Theme.ApplyCaption
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                 new RoutedEventHandler((s, _) =>

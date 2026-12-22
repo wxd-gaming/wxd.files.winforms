@@ -267,8 +267,14 @@ namespace wxd.files.wpf
                 Filter = "表格文件 (*.csv;*.xlsx;*.xls)|*.csv;*.xlsx;*.xls|所有文件 (*.*)|*.*"
             };
             if (dialog.ShowDialog(this) != true) return;
+            await LoadFileAsync(dialog.FileName);
+        }
 
-            _path = dialog.FileName;
+        /// <summary>读取指定文件并重建列映射与预览（选文件与自动化验收共用同一入口）。</summary>
+        internal async Task LoadFileAsync(string path)
+        {
+            if (_running) return;
+            _path = path ?? "";
             _lblFile.Text = "文件：" + _path;
             _lblFile.ToolTip = _path;
             SetStatus("正在读取文件…");

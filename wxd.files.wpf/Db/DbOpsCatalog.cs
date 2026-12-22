@@ -72,20 +72,30 @@ namespace wxd.files.winforms
             return "SHOW CREATE " + keyword + " " + qualified + ";";
         }
 
-        /// <summary>从 SHOW CREATE 的结果里取出定义文本；取不到时返回 null。</summary>
+        /// <summary>
+        /// 从 SHOW CREATE 的结果里取出定义文本；取不到时返回 null。
+        /// MySQL / MariaDB 的过程、函数、事件返回以 Create 开头的列；MariaDB 的触发器返回
+        /// SQL Original Statement 列，这里两种都兼容。
+        /// </summary>
         public static string? ExtractDdl(DbQueryResult? result)
         {
             if (result == null || result.Rows.Count == 0) return null;
             int column = -1;
+            int fallback = -1;
             for (int c = 0; c < result.Columns.Count; c++)
             {
                 string name = result.Columns[c].Name ?? "";
-                if (name.StartsWith("Create", StringComparison.OrdinalIgnoreCase))
+                // 只认 Create / Create Xxx 这类定义列；MariaDB 触发器结果里的 Created（创建时间）不能误当定义
+                if (name.Equals("Create", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("Create ", StringComparison.OrdinalIgnoreCase))
                 {
                     column = c;
                     break;
                 }
+                if (name.Equals("SQL Original Statement", StringComparison.OrdinalIgnoreCase))
+                    fallback = c;
             }
+            if (column < 0) column = fallback;
             if (column < 0) return null;
             object?[] row = result.Rows[0];
             if (column >= row.Length) return null;
