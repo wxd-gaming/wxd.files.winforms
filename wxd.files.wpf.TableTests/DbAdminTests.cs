@@ -1,3 +1,4 @@
+using System.IO;
 using wxd.files.winforms;
 
 namespace wxd.files.wpf.TableTests;
@@ -13,6 +14,7 @@ internal static class DbAdminTests
         ScriptBatchTests(failures);
         BackupCatalogTests(failures);
         BackupStoreTests(failures);
+        ReadOnlyGuardTests(failures);
     }
 
     private static void ProcessCatalogTests(List<string> failures)
@@ -75,6 +77,39 @@ internal static class DbAdminTests
                         DbProcessCatalog.Detail(info).Contains("select * from orders"), "副行缺少状态或 SQL");
         Check(failures, DbProcessCatalog.FormatElapsed(3725).Contains("1 小时") &&
                         DbProcessCatalog.FormatElapsed(90).Contains("1 分"), "耗时格式不对");
+
+        // 列名对不上时按固定列序兜底；非法 Time 记 0；短行缺列记空串
+        var positional = new DbQueryResult
+        {
+            Columns = new List<DbResultColumn>
+            {
+                new() { Name = "c1" }, new() { Name = "c2" }, new() { Name = "c3" }, new() { Name = "c4" },
+                new() { Name = "c5" }, new() { Name = "c6" }, new() { Name = "c7" }, new() { Name = "c8" }
+            },
+            Rows = new List<object?[]>
+            {
+                new object?[] { 7L, "u", "h", "db", "Query", "abc", "st", "sql" },
+                new object?[] { 8L, "u" }
+            }
+        };
+        var fallback = DbProcessCatalog.Parse(positional);
+        Check(failures, fallback.Count == 2 && fallback[0].Id == 7 && fallback[0].Db == "db" &&
+                        fallback[0].TimeSeconds == 0 && fallback[0].State == "st" && fallback[0].Info == "sql",
+            "缺列名时未按固定列序兜底");
+        Check(failures, fallback.Count == 2 && fallback[1].Info == "" && fallback[1].Command == "" &&
+                        fallback[1].TimeSeconds == 0, "短行缺少的列应记空串或 0");
+
+        // 标题/副行/耗时的边界
+        var noDb = new DbProcessInfo { Id = 5, User = "root", Host = "localhost", Command = "Sleep", TimeSeconds = 0 };
+        Check(failures, DbProcessCatalog.Title(noDb).Contains("（未选库）"), "未选库时标题应提示（未选库）");
+        var multiLine = new DbProcessInfo
+        {
+            Id = 6, Command = "Query", State = " Sending data ", Info = "select 1\r\n  from  t"
+        };
+        Check(failures, DbProcessCatalog.Detail(multiLine) == "Sending data  ·  select 1 from t",
+            "副行应折叠换行与多余空格：" + DbProcessCatalog.Detail(multiLine));
+        Check(failures, DbProcessCatalog.FormatElapsed(-5) == "0 秒" && DbProcessCatalog.FormatElapsed(60) == "1 分 0 秒" &&
+                        DbProcessCatalog.FormatElapsed(3600) == "1 小时 0 分", "耗时边界不对");
     }
 
     private static void UserCatalogTests(List<string> failures)
@@ -161,6 +196,49 @@ internal static class DbAdminTests
         try { DbUserCatalog.GrantSql("app", "%", new[] { "SELECT" }, DbPrivilegeScope.Table, "shop", "", false); }
         catch (ArgumentException) { threw = true; }
         Check(failures, threw, "缺表名时 GrantSql 应抛 ArgumentException");
+
+        // 权限规范化：忽略大小写去重并还原标准写法；null 拒绝
+        var deduped = DbUserCatalog.NormalizePrivileges(new[] { "select", "SELECT", " create view ", "" },
+            out List<string> normalizedList, out _);
+        Check(failures, deduped && normalizedList.Count == 2 && normalizedList[0] == "SELECT" &&
+                        normalizedList[1] == "CREATE VIEW",
+            "权限去重/规范化不对：" + string.Join(",", normalizedList));
+        Check(failures, !DbUserCatalog.NormalizePrivileges(null, out _, out _), "null 权限应被拒绝");
+
+        // 范围与标签
+        Check(failures, DbUserCatalog.ValidateScope(DbPrivilegeScope.Global, "", null, out _), "全局范围不应要求库名");
+        Check(failures, DbUserCatalog.ScopeSql(DbPrivilegeScope.Global, null, null) == "*.*" &&
+                        DbUserCatalog.ScopeSql(DbPrivilegeScope.Database, "sh`op", null) == "`sh``op`.*" &&
+                        DbUserCatalog.ScopeSql(DbPrivilegeScope.Table, "shop", "or`ders") == "`shop`.`or``ders`",
+            "范围 SQL 不对");
+        Check(failures, DbUserCatalog.ScopeLabel(DbPrivilegeScope.Global, null, null) == "全局" &&
+                        DbUserCatalog.ScopeLabel(DbPrivilegeScope.Database, "shop", null) == "库 shop" &&
+                        DbUserCatalog.ScopeLabel(DbPrivilegeScope.Table, "shop", "orders") == "表 shop.orders",
+            "范围标签不对");
+        Check(failures, !DbUserCatalog.ValidateScope(DbPrivilegeScope.Table, "shop", "or`ders", out _),
+            "表名带反引号应被拒绝");
+        Check(failures, !DbUserCatalog.ValidateScope(DbPrivilegeScope.Table, "shop", "", out _),
+            "表范围缺表名应被拒绝");
+
+        // 账号与密码边界：NUL 字符、主机与密码长度上限
+        Check(failures, !DbUserCatalog.ValidateAccount("a\0b", "%", out _), "用户名含 NUL 应被拒绝");
+        Check(failures, !DbUserCatalog.ValidateAccount("app", "h\0", out _), "主机含 NUL 应被拒绝");
+        Check(failures, DbUserCatalog.ValidateAccount("app", new string('h', 255), out _), "255 字符主机应通过");
+        Check(failures, !DbUserCatalog.ValidateAccount("app", new string('h', 256), out _), "256 字符主机应被拒绝");
+        Check(failures, DbUserCatalog.ValidatePassword(new string('p', 256), out _), "256 字符密码应通过");
+        Check(failures, !DbUserCatalog.ValidatePassword(new string('p', 257), out _), "257 字符密码应被拒绝");
+        Check(failures, !DbUserCatalog.ValidatePassword("a\0b", out _), "密码含 NUL 应被拒绝");
+
+        // 账号与语句：首尾空白裁剪、反斜杠转义、空授权结果、非法权限生成 REVOKE 抛异常
+        Check(failures, DbUserCatalog.CreateUserSql(" app ", " % ", "x") == "CREATE USER 'app'@'%' IDENTIFIED BY 'x'",
+            "账号首尾空白应被裁掉：" + DbUserCatalog.CreateUserSql(" app ", " % ", "x"));
+        Check(failures, DbUserCatalog.ShowGrantsSql("a\\b", "h") == "SHOW GRANTS FOR 'a\\\\b'@'h';",
+            "反斜杠账号转义不对：" + DbUserCatalog.ShowGrantsSql("a\\b", "h"));
+        Check(failures, DbUserCatalog.GrantsText(null) == "", "空授权结果应返回空串");
+        bool revokeThrew = false;
+        try { DbUserCatalog.RevokeSql("app", "%", new[] { "SUPER; DROP" }, DbPrivilegeScope.Global, null, null); }
+        catch (ArgumentException) { revokeThrew = true; }
+        Check(failures, revokeThrew, "非法权限生成 REVOKE 时应抛 ArgumentException");
     }
 
     private static void OpsCatalogTests(List<string> failures)
@@ -215,6 +293,22 @@ internal static class DbAdminTests
         Check(failures, DbOpsCatalog.ToCreateOrReplaceView(null) == null, "空视图定义应返回 null");
         Check(failures, DbOpsCatalog.ToCreateOrReplaceView("  create view `v` as select 1") ==
                         "CREATE OR REPLACE view `v` as select 1", "小写 create 视图转换不对");
+
+        // 带 DEFINER / SQL SECURITY 的视图定义
+        Check(failures, DbOpsCatalog.ToCreateOrReplaceView(
+                        "CREATE DEFINER=`root`@`%` SQL SECURITY INVOKER VIEW `v` AS select 1") ==
+                        "CREATE OR REPLACE DEFINER=`root`@`%` SQL SECURITY INVOKER VIEW `v` AS select 1",
+            "带 DEFINER 的视图定义转换不对");
+        Check(failures, !DbOpsCatalog.ValidateDefinition("/* 未闭合", out _), "未闭合注释应被判空并拒绝");
+
+        // 模板经 WrapForEditor 包装后交给脚本拆批器：过程体只有 1 批且不含 DELIMITER 指令
+        string wrappedProc = DbOpsCatalog.WrapForEditor(DbOpsCatalog.NewTemplate(DbOpsKind.Procedure, "shop", "p"));
+        var wrappedBatches = DbSqlScriptReader.ReadBatchesFromText(wrappedProc).ToList();
+        Check(failures, wrappedBatches.Count == 1, "包装后的过程定义应拆成 1 批，实际 " + wrappedBatches.Count);
+        if (wrappedBatches.Count == 1)
+            Check(failures, wrappedBatches[0].Sql.StartsWith("CREATE PROCEDURE `shop`.`p`()") &&
+                            wrappedBatches[0].Sql.EndsWith("END") && !wrappedBatches[0].Sql.Contains("DELIMITER"),
+                "包装后的过程批次内容不对：" + wrappedBatches[0].Sql.Replace("\n", "\\n"));
     }
 
     private static void ScriptBatchTests(List<string> failures)
@@ -255,6 +349,29 @@ internal static class DbAdminTests
         // GO 行分隔（SQL Server 风格）
         var goBatches = DbSqlScriptReader.ReadBatchesFromText("SELECT 1\nGO\nSELECT 2\n").ToList();
         Check(failures, goBatches.Count == 2 && goBatches[1].Sql == "SELECT 2", "GO 拆分不对");
+
+        // 块注释、反引号、双引号、转义单引号里的分号都不拆
+        Check(failures, DbSqlScriptReader.ReadBatchesFromText("SELECT 1 /* ; */; SELECT 2;").ToList().Count == 2,
+            "块注释里的分号不应拆批");
+        Check(failures, DbSqlScriptReader.ReadBatchesFromText("SELECT `a;b` FROM t; SELECT 2;").ToList().Count == 2,
+            "反引号标识符里的分号不应拆批");
+        Check(failures, DbSqlScriptReader.ReadBatchesFromText("SELECT \"a;b\"; SELECT 2;").ToList().Count == 2,
+            "双引号字符串里的分号不应拆批");
+        Check(failures, DbSqlScriptReader.ReadBatchesFromText("SELECT 'it''s;ok'; SELECT 2;").ToList().Count == 2,
+            "转义单引号后的分号不应拆批");
+
+        // 小写 delimiter 与多字符分隔符 //
+        string slashScript = "delimiter //\nCREATE PROCEDURE `p`()\nBEGIN\n  SELECT 1;\nEND//\ndelimiter ;\nSELECT 2;";
+        var slashBatches = DbSqlScriptReader.ReadBatchesFromText(slashScript).ToList();
+        Check(failures, slashBatches.Count == 2 && slashBatches[0].Sql.StartsWith("CREATE PROCEDURE") &&
+                        slashBatches[0].Sql.EndsWith("END") && slashBatches[1].Sql == "SELECT 2",
+            "小写 delimiter 与 // 分隔符拆分不对：" + slashBatches.Count);
+        Check(failures, slashBatches.Count == 2 && slashBatches[1].Line == 7,
+            "// 脚本末批行号应为 7，实际 " + (slashBatches.Count == 2 ? slashBatches[1].Line : -1));
+
+        // TextReader 入口与内存文本入口结果一致
+        var viaReader = DbSqlScriptReader.ReadBatches(new StringReader("SELECT 1; SELECT 2;")).ToList();
+        Check(failures, viaReader.Count == 2 && viaReader[1].Sql == "SELECT 2", "TextReader 拆批结果不对");
     }
 
     private static void BackupCatalogTests(List<string> failures)
@@ -301,6 +418,38 @@ internal static class DbAdminTests
         try { DbBackupCatalog.TryRewriteUse("USE x;", "bad.name", out _); }
         catch (ArgumentException) { threw = true; }
         Check(failures, threw, "非法目标库时 TryRewriteUse 应抛 ArgumentException");
+
+        // 恢复流程模拟：脚本拆批后只改写 USE，其余批次保持原样
+        string restoreScript =
+            "-- 数据库：src\nSET NAMES utf8mb4;\nUSE `src`;\nDROP TABLE IF EXISTS `t`;\nCREATE TABLE `t` (id INT);\n";
+        var restoreBatches = DbSqlScriptReader.ReadBatchesFromText(restoreScript).ToList();
+        Check(failures, restoreBatches.Count == 4, "恢复脚本应拆出 4 批，实际 " + restoreBatches.Count);
+        int rewrittenCount = 0;
+        string? rewrittenUse = null;
+        foreach (DbSqlBatch batch in restoreBatches)
+        {
+            if (DbBackupCatalog.TryRewriteUse(batch.Sql, "dst", out string changed))
+            {
+                rewrittenCount++;
+                rewrittenUse = changed;
+            }
+        }
+        Check(failures, rewrittenCount == 1 && rewrittenUse == "USE `dst`;",
+            "恢复时应且只应改写 USE 批次：" + rewrittenCount + " " + rewrittenUse);
+        Check(failures, DbBackupCatalog.TryRewriteUse("USE\tx;", "dst", out string tabUse) && tabUse == "USE `dst`;",
+            "USE 后接制表符也应识别");
+
+        // 体积与摘要边界、目标库名校验边界
+        Check(failures, DbBackupCatalog.FormatSize(1023) == "1,023 B" && DbBackupCatalog.FormatSize(1024) == "1 KB" &&
+                        DbBackupCatalog.FormatSize(1073741824) == "1 GB", "体积边界格式不对");
+        var minimal = new DbBackupEntry
+        {
+            Database = "a", FilePath = @"C:\x\a.sql", Content = "", Tables = 1, Rows = 0, SizeBytes = 10
+        };
+        Check(failures, DbBackupCatalog.Summary(minimal) == "a · SQL · 1 个对象 · 0 行 · 10 B",
+            "空内容摘要应回退为 SQL：" + DbBackupCatalog.Summary(minimal));
+        Check(failures, !DbBackupCatalog.ValidateTargetDatabase("a\nb", out _), "含换行的目标库应被拒绝");
+        Check(failures, DbBackupCatalog.ValidateTargetDatabase(new string('a', 64), out _), "64 字符目标库应通过");
     }
 
     private static void BackupStoreTests(List<string> failures)
@@ -332,9 +481,33 @@ internal static class DbAdminTests
             Check(failures, store.Load().Entries.Count == 1 && store.Load().Entries[0].Database == "a",
                 "删除记录后应只剩 a");
 
+            // 字段完整往返
+            var fields = store.Load().Entries;
+            if (fields.Count == 1)
+            {
+                Check(failures, fields[0].Database == "a" && fields[0].FilePath == @"C:\x\a.sql" &&
+                                fields[0].Content == "仅结构" && fields[0].Tables == 1 && fields[0].Rows == 0 &&
+                                fields[0].SizeBytes == 10 && fields[0].Connection == "" &&
+                                fields[0].CreatedAt > DateTime.Now.AddMinutes(-5),
+                    "备份记录字段往返丢失");
+            }
+
             System.IO.File.WriteAllText(file, "{ not json");
             Check(failures, store.Load().Entries.Count == 0, "损坏的存储文件应回退为空记录");
             Check(failures, store.Clear(out _), "清空记录失败");
+
+            // 超过上限淘汰最旧记录：预置满额后追加一条，最旧一条应被淘汰
+            var seed = new DbBackupFile();
+            for (int i = 0; i < DbBackupStore.MaxEntries; i++)
+                seed.Entries.Add(new DbBackupEntry { Database = "seed-" + i, FilePath = "p" + i });
+            Check(failures, store.Save(seed, out _), "预置上限记录失败");
+            Check(failures, store.Append(new DbBackupEntry { Database = "newest", FilePath = "p-new" }, out _),
+                "追加超上限记录失败");
+            var capped = store.Load().Entries;
+            Check(failures, capped.Count == DbBackupStore.MaxEntries && capped[0].Database == "newest" &&
+                            capped[capped.Count - 1].Database == "seed-" + (DbBackupStore.MaxEntries - 2),
+                "超过上限应淘汰最旧记录：count=" + capped.Count + " 末条=" +
+                (capped.Count > 0 ? capped[capped.Count - 1].Database : ""));
         }
         catch (Exception ex)
         {
@@ -344,6 +517,22 @@ internal static class DbAdminTests
         {
             try { if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true); } catch { }
         }
+    }
+
+    private static void ReadOnlyGuardTests(List<string> failures)
+    {
+        // 只读连接白名单：读语句与 USE 放行，写语句与管理语句拦截
+        Check(failures, !DbMysqlSession.IsWriteStatement("SHOW CREATE VIEW `v`"), "SHOW CREATE 应放行");
+        Check(failures, !DbMysqlSession.IsWriteStatement("SELECT 1"), "SELECT 应放行");
+        Check(failures, !DbMysqlSession.IsWriteStatement("  -- 注释\nUSE `db`"), "带注释的 USE 应放行");
+        Check(failures, DbMysqlSession.IsWriteStatement("CREATE TABLE t (id INT)"), "CREATE 应被拦截");
+        Check(failures, DbMysqlSession.IsWriteStatement("DROP PROCEDURE IF EXISTS `db`.`p`"), "DROP 应被拦截");
+        Check(failures, DbMysqlSession.IsWriteStatement("ALTER USER 'a'@'%' IDENTIFIED BY 'x'"), "ALTER USER 应被拦截");
+        Check(failures, DbMysqlSession.IsWriteStatement("GRANT SELECT ON *.* TO 'a'@'%'"), "GRANT 应被拦截");
+        Check(failures, DbMysqlSession.IsWriteStatement("REVOKE SELECT ON *.* FROM 'a'@'%'"), "REVOKE 应被拦截");
+        Check(failures, DbMysqlSession.IsWriteStatement("CREATE USER 'a'@'%' IDENTIFIED BY 'x'"), "CREATE USER 应被拦截");
+        Check(failures, DbMysqlSession.IsWriteStatement(""), "空语句应按写语句拦截");
+        Check(failures, DbMysqlSession.IsWriteStatement("   -- 只有注释"), "无关键字应按写语句拦截");
     }
 
     private static void Check(List<string> failures, bool ok, string message)
