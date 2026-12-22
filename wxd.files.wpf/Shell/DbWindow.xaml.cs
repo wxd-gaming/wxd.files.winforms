@@ -26,6 +26,9 @@ namespace wxd.files.wpf
     {
         private enum DbNodeKind { Connection, Database, Group, Table, Column, Index, Message, QueryGroup, QueryFile }
 
+        /// <summary>树节点左侧的类型标识：库 / 表 / 视图 / 字段 / 主键 / 索引 / 查询文件。</summary>
+        private enum TreeGlyph { Database, Table, View, Column, PrimaryKey, Index, Query }
+
         private sealed class DbNodeTag
         {
             public DbNodeKind Kind;
@@ -542,6 +545,68 @@ namespace wxd.files.wpf
             return tb;
         }
 
+        /// <summary>带类型标识的节点头：左侧一个小几何标记，右侧文字；只用 Shapes 与主题资源，不依赖图标文件。</summary>
+        private UIElement MakeNodeHeader(TreeGlyph glyph, string text, bool muted = false, string? tooltip = null)
+        {
+            var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            panel.Children.Add(MakeTreeGlyph(glyph));
+            panel.Children.Add(MakeTreeText(text, muted, tooltip));
+            return panel;
+        }
+
+        private static Shape MakeTreeGlyph(TreeGlyph glyph)
+        {
+            string tone;
+            bool hollow = false;
+            Shape shape;
+            switch (glyph)
+            {
+                case TreeGlyph.Database:
+                    shape = new Rectangle { Width = 9, Height = 10, RadiusX = 2, RadiusY = 2 };
+                    tone = "Tk.Accent";
+                    break;
+                case TreeGlyph.Table:
+                    shape = new Rectangle { Width = 10, Height = 8 };
+                    tone = "Tk.Link";
+                    break;
+                case TreeGlyph.View:
+                    shape = new Ellipse { Width = 10, Height = 10 };
+                    tone = "Tk.Link";
+                    hollow = true;
+                    break;
+                case TreeGlyph.PrimaryKey:
+                    shape = new Ellipse { Width = 7, Height = 7 };
+                    tone = "Tk.Mark";
+                    break;
+                case TreeGlyph.Index:
+                    shape = new Rectangle { Width = 7, Height = 7, LayoutTransform = new RotateTransform(45) };
+                    tone = "Tk.Muted";
+                    break;
+                case TreeGlyph.Query:
+                    shape = new Rectangle { Width = 7, Height = 10 };
+                    tone = "Tk.Muted";
+                    hollow = true;
+                    break;
+                default:
+                    shape = new Ellipse { Width = 6, Height = 6 };
+                    tone = "Tk.Muted";
+                    break;
+            }
+            shape.Margin = new Thickness(0, 0, 6, 0);
+            shape.VerticalAlignment = VerticalAlignment.Center;
+            if (hollow)
+            {
+                shape.SetResourceReference(Shape.FillProperty, "Tk.Surface");
+                shape.SetResourceReference(Shape.StrokeProperty, tone);
+                shape.StrokeThickness = 1.5;
+            }
+            else
+            {
+                shape.SetResourceReference(Shape.FillProperty, tone);
+            }
+            return shape;
+        }
+
         private TreeViewItem MakePlaceholderNode()
             => new()
             {
@@ -660,7 +725,8 @@ namespace wxd.files.wpf
             var tag = new DbNodeTag { Kind = DbNodeKind.Database, Database = database, Label = database };
             var item = new TreeViewItem
             {
-                Header = MakeTreeText(database, false, "双击或回车切换当前数据库，并在中间打开表/视图清单；展开查看表/视图与已保存查询"),
+                Header = MakeNodeHeader(TreeGlyph.Database, database, false,
+                    "双击或回车切换当前数据库，并在中间打开表/视图清单；展开查看表/视图与已保存查询"),
                 Tag = tag
             };
             AutomationProperties.SetAutomationId(item, "dbNodeDatabase_" + database);
@@ -704,7 +770,11 @@ namespace wxd.files.wpf
             if (!string.IsNullOrEmpty(table.Engine)) tip += "\n引擎：" + table.Engine;
             if (!table.IsView) tip += $"\n估算行数：{table.RowsEstimate:N0}";
             if (!string.IsNullOrEmpty(table.Comment)) tip += "\n注释：" + table.Comment;
-            var item = new TreeViewItem { Header = MakeTreeText(table.Name, false, tip), Tag = tag };
+            var item = new TreeViewItem
+            {
+                Header = MakeNodeHeader(table.IsView ? TreeGlyph.View : TreeGlyph.Table, table.Name, false, tip),
+                Tag = tag
+            };
             tag.Action = () => OpenTableTabAsync(database, table.Name, table.IsView);
             tag.ExpanderTriggers = true;
             AutomationProperties.SetAutomationId(item, "dbNodeTable_" + table.Name);
@@ -738,7 +808,12 @@ namespace wxd.files.wpf
             if (!string.IsNullOrEmpty(column.Comment)) tip = "注释：" + column.Comment;
             if (!string.IsNullOrEmpty(column.DefaultValue))
                 tip = (tip == null ? "" : tip + "\n") + "默认值：" + column.DefaultValue;
-            return new TreeViewItem { Header = MakeTreeText(headerText, false, tip), Tag = tag };
+            return new TreeViewItem
+            {
+                Header = MakeNodeHeader(column.IsPrimaryKey ? TreeGlyph.PrimaryKey : TreeGlyph.Column,
+                    headerText, false, tip),
+                Tag = tag
+            };
         }
 
         private TreeViewItem CreateIndexNode(string database, string table, DbIndexInfo index)
@@ -753,7 +828,7 @@ namespace wxd.files.wpf
             string flags = index.Primary ? "  [PRIMARY]" : (index.Unique ? "  [UNIQUE]" : "");
             string text = $"{index.Name}  ({index.ColumnsText}){flags}";
             string tip = string.IsNullOrEmpty(index.IndexType) ? null : "类型：" + index.IndexType;
-            return new TreeViewItem { Header = MakeTreeText(text, false, tip), Tag = tag };
+            return new TreeViewItem { Header = MakeNodeHeader(TreeGlyph.Index, text, false, tip), Tag = tag };
         }
 
         /// <summary>「查询 N」分组：列出 .wxd-work\db-sql\连接名\库名\ 下保存过的 SQL 文件。</summary>
@@ -794,7 +869,7 @@ namespace wxd.files.wpf
             string tip = path + (modified > DateTime.MinValue
                 ? "\n修改时间：" + modified.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
                 : "") + "\n双击在查询页签打开";
-            var item = new TreeViewItem { Header = MakeTreeText(name, false, tip), Tag = tag };
+            var item = new TreeViewItem { Header = MakeNodeHeader(TreeGlyph.Query, name, false, tip), Tag = tag };
             tag.Action = () => OpenQueryFileTabAsync(path);
             tag.ExpanderTriggers = true;
             AutomationProperties.SetAutomationId(item, "dbNodeQuery_" + name);
