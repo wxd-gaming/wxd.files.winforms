@@ -15,6 +15,7 @@ internal static class DbAdminTests
         BackupCatalogTests(failures);
         BackupStoreTests(failures);
         ReadOnlyGuardTests(failures);
+        QueryBuilderTests(failures);
     }
 
     private static void ProcessCatalogTests(List<string> failures)
@@ -533,6 +534,144 @@ internal static class DbAdminTests
         Check(failures, DbMysqlSession.IsWriteStatement("CREATE USER 'a'@'%' IDENTIFIED BY 'x'"), "CREATE USER 应被拦截");
         Check(failures, DbMysqlSession.IsWriteStatement(""), "空语句应按写语句拦截");
         Check(failures, DbMysqlSession.IsWriteStatement("   -- 只有注释"), "无关键字应按写语句拦截");
+    }
+
+    private static void QueryBuilderTests(List<string> failures)
+    {
+        // 未勾选列：输出 *
+        var star = new DbQuerySpec();
+        star.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        string? starSql = DbQueryBuilderCatalog.BuildSql(star, out _);
+        Check(failures, starSql == "SELECT\n  *\nFROM `shop`.`orders`;", "单表无列 SQL 不对：" + starSql);
+
+        // 列、别名转义、聚合、排序、DISTINCT、LIMIT
+        var full = new DbQuerySpec { Distinct = true, Limit = 100 };
+        full.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        full.Columns.Add(new DbQueryColumn { Table = "orders", Name = "id", Sort = "desc" });
+        full.Columns.Add(new DbQueryColumn { Table = "orders", Name = "nick", Alias = "客户`名" });
+        full.Columns.Add(new DbQueryColumn { Table = "orders", Name = "amount", Aggregate = "sum", Alias = "total" });
+        string expectedFull =
+            "SELECT DISTINCT\n" +
+            "  `orders`.`id`,\n" +
+            "  `orders`.`nick` AS `客户``名`,\n" +
+            "  SUM(`orders`.`amount`) AS `total`\n" +
+            "FROM `shop`.`orders`\n" +
+            "ORDER BY `orders`.`id` DESC\n" +
+            "LIMIT 100;";
+        string? fullSql = DbQueryBuilderCatalog.BuildSql(full, out string fullError);
+        Check(failures, fullSql == expectedFull, "完整 SELECT 不对：" + (fullSql ?? fullError));
+
+        // 表别名：自定义别名加 AS、按别名限定列；别名与表名相同不加 AS；聚合列按别名排序
+        var aliased = new DbQuerySpec();
+        aliased.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders", Alias = " o " });
+        aliased.Columns.Add(new DbQueryColumn { Table = "orders", Name = "id", Sort = "ASC" });
+        string expectedAliased = "SELECT\n  `o`.`id`\nFROM `shop`.`orders` AS `o`\nORDER BY `o`.`id` ASC;";
+        string? aliasedSql = DbQueryBuilderCatalog.BuildSql(aliased, out _);
+        Check(failures, aliasedSql == expectedAliased, "表别名 SQL 不对：" + aliasedSql);
+
+        var sameAlias = new DbQuerySpec();
+        sameAlias.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders", Alias = "orders" });
+        sameAlias.Columns.Add(new DbQueryColumn { Table = "orders", Name = "id" });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(sameAlias, out _) ==
+                        "SELECT\n  `orders`.`id`\nFROM `shop`.`orders`;",
+            "别名与表名相同时不应输出 AS");
+        sameAlias.Tables.Clear();
+        sameAlias.Tables.Add(new DbQueryTable { Database = "", Name = "orders" });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(sameAlias, out _) ==
+                        "SELECT\n  `orders`.`id`\nFROM `orders`;",
+            "库名为空时不应限定库");
+
+        // 多表：FROM 逗号分隔；聚合列带别名时 ORDER BY 引用别名
+        var multi = new DbQuerySpec();
+        multi.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        multi.Tables.Add(new DbQueryTable { Database = "shop", Name = "users", Alias = "u" });
+        multi.Columns.Add(new DbQueryColumn { Table = "orders", Name = "id" });
+        multi.Columns.Add(new DbQueryColumn { Table = "users", Name = "name", Alias = "uname", Sort = "DESC" });
+        string expectedMulti =
+            "SELECT\n" +
+            "  `orders`.`id`,\n" +
+            "  `u`.`name` AS `uname`\n" +
+            "FROM `shop`.`orders`, `shop`.`users` AS `u`\n" +
+            "ORDER BY `uname` DESC;";
+        string? multiSql = DbQueryBuilderCatalog.BuildSql(multi, out string multiError);
+        Check(failures, multiSql == expectedMulti, "多表 SQL 不对：" + (multiSql ?? multiError));
+
+        // 聚合列无别名排序时用表达式
+        var orderExpr = new DbQuerySpec();
+        orderExpr.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        orderExpr.Columns.Add(new DbQueryColumn { Table = "orders", Name = "amount", Aggregate = "COUNT", Sort = "DESC" });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(orderExpr, out _) ==
+                        "SELECT\n  COUNT(`orders`.`amount`)\nFROM `shop`.`orders`\nORDER BY COUNT(`orders`.`amount`) DESC;",
+            "无别名聚合列排序应使用表达式");
+
+        // 校验失败分支
+        Check(failures, DbQueryBuilderCatalog.BuildSql(null, out string nullError) == null &&
+                        nullError.Contains("为空"), "null 定义应被拒绝");
+        Check(failures, DbQueryBuilderCatalog.BuildSql(new DbQuerySpec(), out string emptyError) == null &&
+                        emptyError.Contains("至少选择一张表"), "未选表应被拒绝");
+
+        var dupTable = new DbQuerySpec();
+        dupTable.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        dupTable.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(dupTable, out string dupError) == null &&
+                        dupError.Contains("表重复"), "重复表应被拒绝");
+
+        var dupAlias = new DbQuerySpec();
+        dupAlias.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders", Alias = "x" });
+        dupAlias.Tables.Add(new DbQueryTable { Database = "shop", Name = "users", Alias = "X" });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(dupAlias, out string dupAliasError) == null &&
+                        dupAliasError.Contains("表别名重复"), "重复表别名（忽略大小写）应被拒绝");
+
+        var badColumn = new DbQuerySpec();
+        badColumn.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        badColumn.Columns.Add(new DbQueryColumn { Table = "users", Name = "id" });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(badColumn, out string badColumnError) == null &&
+                        badColumnError.Contains("未选择的表"), "引用未选表的列应被拒绝");
+
+        var badAgg = new DbQuerySpec();
+        badAgg.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        badAgg.Columns.Add(new DbQueryColumn { Table = "orders", Name = "id", Aggregate = "SUM; DROP TABLE x" });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(badAgg, out string badAggError) == null &&
+                        badAggError.Contains("不支持的聚合函数"), "非法聚合应被拒绝");
+
+        var badSort = new DbQuerySpec();
+        badSort.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        badSort.Columns.Add(new DbQueryColumn { Table = "orders", Name = "id", Sort = "DOWN" });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(badSort, out string badSortError) == null &&
+                        badSortError.Contains("排序方向"), "非法排序方向应被拒绝");
+
+        var badLimit = new DbQuerySpec { Limit = 0 };
+        badLimit.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(badLimit, out string badLimitError) == null &&
+                        badLimitError.Contains("正整数"), "LIMIT 0 应被拒绝");
+
+        var longAlias = new DbQuerySpec();
+        longAlias.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders", Alias = new string('a', 65) });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(longAlias, out string longAliasError) == null &&
+                        longAliasError.Contains("表别名不能超过"), "超长表别名应被拒绝");
+
+        var nulAlias = new DbQuerySpec();
+        nulAlias.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        nulAlias.Columns.Add(new DbQueryColumn { Table = "orders", Name = "id", Alias = "a\0b" });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(nulAlias, out string nulAliasError) == null &&
+                        nulAliasError.Contains("列别名包含非法字符"), "含 NUL 的列别名应被拒绝");
+
+        var emptyCol = new DbQuerySpec();
+        emptyCol.Tables.Add(new DbQueryTable { Database = "shop", Name = "orders" });
+        emptyCol.Columns.Add(new DbQueryColumn { Table = "orders", Name = "  " });
+        Check(failures, DbQueryBuilderCatalog.BuildSql(emptyCol, out string emptyColError) == null &&
+                        emptyColError.Contains("列名不能为空"), "空列名应被拒绝");
+
+        // 辅助判断
+        Check(failures, DbQueryBuilderCatalog.IsValidAggregate("") && DbQueryBuilderCatalog.IsValidAggregate(" sum") &&
+                        !DbQueryBuilderCatalog.IsValidAggregate("MEDIAN"), "聚合白名单判断不对");
+        Check(failures, DbQueryBuilderCatalog.ValidateAlias(" ok ", "别名", out _) &&
+                        DbQueryBuilderCatalog.ValidateAlias(new string('a', 64), "别名", out _) &&
+                        !DbQueryBuilderCatalog.ValidateAlias(new string('a', 65), "别名", out _),
+            "别名长度边界判断不对");
+        Check(failures, DbQueryBuilderCatalog.EffectiveAlias(new DbQueryTable { Name = "orders", Alias = " o " }) == "o" &&
+                        DbQueryBuilderCatalog.EffectiveAlias(new DbQueryTable { Name = "orders" }) == "orders",
+            "EffectiveAlias 判断不对");
     }
 
     private static void Check(List<string> failures, bool ok, string message)
