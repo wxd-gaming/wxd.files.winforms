@@ -29,10 +29,12 @@ namespace wxd.files.wpf
         private readonly string _database;
         private readonly string _table;
 
+        private readonly TextBlock _lblTarget;
         private readonly TextBlock _lblFile;
         private readonly Button _btnBrowse;
         private readonly CheckBox _chkHeader;
         private readonly CheckBox _chkNull;
+        private readonly CheckBox _chkTruncate;
         private readonly StackPanel _mapPanel;
         private readonly TextBox _log;
         private readonly TextBlock _lblStatus;
@@ -126,15 +128,15 @@ namespace wxd.files.wpf
             var top = new Border { Padding = new Thickness(12, 10, 12, 6) };
             var topPanel = new StackPanel { Orientation = Orientation.Vertical };
 
-            var target = new TextBlock
+            _lblTarget = new TextBlock
             {
-                Text = $"目标表：{database}.{table}（仅追加 INSERT，不清空原数据）",
+                Text = TargetText(),
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
-            target.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
-            target.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
-            target.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
-            topPanel.Children.Add(target);
+            _lblTarget.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+            _lblTarget.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            _lblTarget.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+            topPanel.Children.Add(_lblTarget);
 
             var fileRow = new StackPanel
             {
@@ -180,6 +182,15 @@ namespace wxd.files.wpf
             _chkNull.Margin = new Thickness(12, 0, 0, 0);
             AutomationProperties.SetAutomationId(_chkNull, "dbImportNull");
             options.Children.Add(_chkNull);
+
+            _chkTruncate = ToolUi.MakeCheckBox("导入前清空目标表（TRUNCATE）");
+            _chkTruncate.IsChecked = false;
+            _chkTruncate.Margin = new Thickness(12, 0, 0, 0);
+            _chkTruncate.ToolTip = "勾选后开始导入前会二次确认；TRUNCATE 是 DDL，MySQL 会隐式提交，执行后无法回滚";
+            AutomationProperties.SetAutomationId(_chkTruncate, "dbImportTruncate");
+            _chkTruncate.Checked += (_, _) => _lblTarget.Text = TargetText();
+            _chkTruncate.Unchecked += (_, _) => _lblTarget.Text = TargetText();
+            options.Children.Add(_chkTruncate);
             topPanel.Children.Add(options);
 
             top.Child = topPanel;
@@ -411,6 +422,7 @@ namespace wxd.files.wpf
             _btnBrowse.IsEnabled = !_running;
             _chkHeader.IsEnabled = !_running;
             _chkNull.IsEnabled = !_running;
+            _chkTruncate.IsEnabled = !_running;
             _mapPanel.IsEnabled = !_running;
             _btnCancel.IsEnabled = _running;
             _btnClose.IsEnabled = !_running;
@@ -473,6 +485,18 @@ namespace wxd.files.wpf
                 return;
             }
 
+            // 清空目标表必须先确认：TRUNCATE 是 DDL，MySQL 会隐式提交，进了事务也回滚不了
+            bool truncateFirst = _chkTruncate.IsChecked == true;
+            string truncateSql = "TRUNCATE TABLE " + DbValueFormatter.QuoteIdentifier(_database) + "." +
+                                 DbValueFormatter.QuoteIdentifier(_table);
+            if (truncateFirst &&
+                !DbDdlDialog.Confirm(this, "清空目标表", truncateSql + ";", "清空并导入",
+                    "TRUNCATE 是 DDL，MySQL 会隐式提交，执行后无法回滚。确认后先清空目标表，再导入本次数据。"))
+            {
+                SetStatus("已取消：未清空目标表，也未导入", false);
+                return;
+            }
+
             _running = true;
             UpdateButtons();
             try { _cts?.Dispose(); } catch { }
@@ -483,15 +507,27 @@ namespace wxd.files.wpf
             _log.Text = "";
             AppendLog($"开始导入：{_path}");
             AppendLog($"目标：{_database}.{_table}，映射 {maps.Count} 列，数据 {total.ToString("N0", CultureInfo.InvariantCulture)} 行");
+            if (truncateFirst) AppendLog("已确认清空目标表（TRUNCATE，不可回滚）");
 
             string insertHead = DbImportSql.BuildInsertHead(_database, _table, targetColumns);
             var sourceIndexes = maps.Select(m => m.Source).ToList();
             bool emptyAsNull = _chkNull.IsChecked == true;
             long inserted = 0;
+            bool truncatedDone = false;
+            bool txBegun = false;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
+                if (truncateFirst)
+                {
+                    AppendLog("执行：" + truncateSql);
+                    await _gate.RunAsync(c => _session.ExecuteSqlAsync(truncateSql, 1, c), ct);
+                    truncatedDone = true;
+                    AppendLog("目标表已清空");
+                }
+
                 await _gate.RunAsync(c => _session.BeginManualTransactionAsync(c), ct);
+                txBegun = true;
                 try
                 {
                     var sb = new StringBuilder();
@@ -543,13 +579,18 @@ namespace wxd.files.wpf
             catch (OperationCanceledException)
             {
                 sw.Stop();
-                SetStatus($"已取消并回滚，未写入任何数据（此前已执行 {inserted.ToString("N0", CultureInfo.InvariantCulture)} 行）", true);
+                SetStatus("已取消：" + TruncateNote(truncatedDone) +
+                          (txBegun
+                              ? $"事务已回滚，此前执行的 {inserted.ToString("N0", CultureInfo.InvariantCulture)} 行未生效。"
+                              : "尚未开始写入。"), true);
                 AppendLog(_lblStatus.Text);
             }
             catch (Exception ex)
             {
                 sw.Stop();
-                SetStatus("导入失败并已回滚：" + FirstLine(ex.Message), true);
+                SetStatus("导入失败：" + TruncateNote(truncatedDone) +
+                          (txBegun ? "事务已回滚，未写入任何数据。" : "尚未开始写入。") +
+                          FirstLine(ex.Message), true);
                 AppendLog(_lblStatus.Text);
             }
             finally
@@ -558,6 +599,16 @@ namespace wxd.files.wpf
                 UpdateButtons();
             }
         }
+
+        /// <summary>顶部目标说明：随「导入前清空」勾选变化。</summary>
+        private string TargetText()
+            => _chkTruncate?.IsChecked == true
+                ? $"目标表：{_database}.{_table}（先 TRUNCATE 清空，再追加 INSERT）"
+                : $"目标表：{_database}.{_table}（仅追加 INSERT，不清空原数据）";
+
+        /// <summary>失败或取消时对「是否已清空」的说明：TRUNCATE 不可回滚，必须讲清楚。</summary>
+        private static string TruncateNote(bool truncated)
+            => truncated ? "目标表已清空且无法恢复。" : "";
 
         private static string FirstLine(string? text)
         {
