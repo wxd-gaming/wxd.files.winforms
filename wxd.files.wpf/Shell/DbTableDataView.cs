@@ -24,6 +24,9 @@ namespace wxd.files.wpf
         private static readonly string[] RowRangeLabels = { "全部行", "前 100 行", "前 500 行", "前 1000 行" };
         private static readonly int[] RowRangeCaps = { 0, 100, 500, 1000 };
 
+        /// <summary>每页行数超过这个值就在状态栏提示渲染成本（结果网格按页全量渲染）。</summary>
+        private const int LargePageThreshold = 1000;
+
         /// <summary>这些类型按文本编辑没有可靠往返（十六进制被截断、几何/向量非文本），直接锁定。</summary>
         private static readonly string[] NonEditableTypes =
         {
@@ -1021,7 +1024,7 @@ namespace wxd.files.wpf
                 _grid.RowNumberBase = (int)Math.Min(int.MaxValue, offset + 1);
                 _grid.SetResult(result, _columnMetas);
                 ApplySortToGrid();
-                _host.SetStatus($"已加载 {_database}.{_table} 第 {page} 页 · {_rowCount} 行", false);
+                _host.SetStatus($"已加载 {_database}.{_table} 第 {page} 页 · {_rowCount} 行{PageSizeHint()}", false);
                 _ = LoadCountAsync(version, ct);
             }
             catch (OperationCanceledException)
@@ -1155,6 +1158,12 @@ namespace wxd.files.wpf
             _pageSizeValue = pageSize;
             _ = LoadPageAsync(1);
         }
+
+        /// <summary>每页行数很大时追加的提示；不设限（0）或未超阈值时返回空串。</summary>
+        private string PageSizeHint()
+            => _pageSizeValue > LargePageThreshold
+                ? $"（每页 {_pageSizeValue:N0} 行，渲染偏慢，可在状态栏调小每页行数）"
+                : "";
 
         public void ShowExportMenu(UIElement anchor)
         {
