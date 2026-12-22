@@ -185,7 +185,8 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(_database.Edit, "dbConnDatabase");
             _urlParameters = ToolUi.MakeField("charset=utf8mb4", double.NaN, new Thickness(0));
             AutomationProperties.SetAutomationId(_urlParameters.Edit, "dbConnUrlParams");
-            _timeout = ToolUi.MakeField("15", 120, new Thickness(0));
+            _timeout = ToolUi.MakeField("1～300", 120, new Thickness(0));
+            _timeout.Edit.Text = "15";
             AutomationProperties.SetAutomationId(_timeout.Edit, "dbConnTimeout");
             _chkReadOnly = ToolUi.MakeCheckBox("只读连接（拦截所有写语句）");
             AutomationProperties.SetAutomationId(_chkReadOnly, "dbConnReadOnly");
@@ -821,6 +822,8 @@ namespace wxd.files.wpf
                 _passwordBox.Password = "";
                 _passwordText.Text = "";
                 _urlParameters.Edit.Text = "";
+                // 超时输入框在「高级」页签，但默认值必须真正写进 Text，否则新连接保存时会被校验拦下。
+                _timeout.Edit.Text = "15";
                 int sslIndex = Array.FindIndex(SslValues,
                     v => string.Equals(v, provider.DefaultSslMode, StringComparison.OrdinalIgnoreCase));
                 _ssl.SelectedIndex = sslIndex >= 0 ? sslIndex : 0;

@@ -69,7 +69,8 @@ internal static class DbProviderLiveTests
             return;
         }
 
-        string dbPath = Path.Combine(temp, "live.sqlite");
+        // 数据库文件放在尚不存在的子目录里：连接时应自动创建目录与数据库文件
+        string dbPath = Path.Combine(temp, "nested", "live.sqlite");
         var profile = new DbConnectionProfile
         {
             Name = "联调 SQLite",
@@ -79,7 +80,9 @@ internal static class DbProviderLiveTests
 
         try
         {
+            Check(failures, !File.Exists(dbPath), "SQLite 测试前数据库文件不应已存在");
             await using var session = await DbSession.OpenAsync(profile, "").ConfigureAwait(false);
+            Check(failures, File.Exists(dbPath), "SQLite 连接不存在的数据库文件时应自动创建文件");
             Check(failures, session.Kind == DbProviderKind.Sqlite, "SQLite 会话类型不对");
             Check(failures, session.ServerVersion.Length > 0, "SQLite 版本号为空");
             Check(failures, string.Equals(session.CurrentDatabase, "main", StringComparison.OrdinalIgnoreCase),

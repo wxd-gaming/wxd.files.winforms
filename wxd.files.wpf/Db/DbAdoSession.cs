@@ -77,6 +77,8 @@ namespace wxd.files.winforms
                     throw new InvalidOperationException($"{provider.ShortName} 驱动入口类型不正确：" + driver.EntryTypeName);
 
                 string connectionString = BuildConnectionString(profile, password);
+                if (provider.Kind == DbProviderKind.Sqlite && !profile.ReadOnly)
+                    EnsureSqliteParentDirectory(profile.Database);
                 object? instance = Activator.CreateInstance(type, new object?[] { connectionString });
                 var conn = instance as DbConnection
                     ?? throw new InvalidOperationException($"无法创建 {provider.ShortName} 连接实例");
@@ -247,6 +249,31 @@ namespace wxd.files.winforms
             if (database.Length > 0) b["Database"] = database;
             AppendUrlParameters(b, profile.UrlParameters, MySqlBlockedKeys);
             return b.ConnectionString;
+        }
+
+        /// <summary>
+        /// SQLite 打开不存在的文件时会自动建库文件（Mode=ReadWriteCreate），但不会创建上级目录；
+        /// 用户填写的路径目录不存在时先建目录，避免报 "unable to open database file"。
+        /// </summary>
+        private static void EnsureSqliteParentDirectory(string? database)
+        {
+            string source = (database ?? "").Trim();
+            if (source.Length == 0 || string.Equals(source, ":memory:", StringComparison.OrdinalIgnoreCase) ||
+                source.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                return;
+            string fullPath;
+            try { fullPath = Path.GetFullPath(source); }
+            catch { return; } // 非法路径交给 SQLite 报错，保留驱动原始错误
+            string? dir = Path.GetDirectoryName(fullPath);
+            if (string.IsNullOrEmpty(dir) || Directory.Exists(dir)) return;
+            try
+            {
+                Directory.CreateDirectory(dir);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"无法创建 SQLite 数据库目录：{dir}（{ex.Message}）", ex);
+            }
         }
 
         private static string BuildSqliteConnectionString(DbConnectionProfile profile, DbProviderDefinition provider)
