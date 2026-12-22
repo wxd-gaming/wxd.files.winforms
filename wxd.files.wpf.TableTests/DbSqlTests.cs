@@ -272,6 +272,51 @@ internal static class DbSqlTests
         string tplEmpty = DbStatementTemplates.Delete("db", "t", new List<DbColumnInfo>());
         Check(failures, tplEmpty.StartsWith("--") && !tplEmpty.Contains("DELETE FROM"),
             "读不到列时不能生成可执行的 DELETE：" + Escape(tplEmpty));
+
+        // 运维对象：列表 SQL 限定库名并转义，SHOW CREATE 用反引号，定义从 Create 列取
+        string triggerList = DbOpsCatalog.ListSql(DbOpsKind.Trigger, "my'db");
+        Check(failures, triggerList.Contains("information_schema.TRIGGERS") &&
+                       triggerList.Contains("TRIGGER_SCHEMA = 'my''db'"),
+            "触发器列表 SQL 不对：" + triggerList);
+        string procList = DbOpsCatalog.ListSql(DbOpsKind.Procedure, "db");
+        Check(failures, procList.Contains("ROUTINE_TYPE = 'PROCEDURE'"), "存储过程列表未按类型过滤：" + procList);
+        string funcList = DbOpsCatalog.ListSql(DbOpsKind.Function, "db");
+        Check(failures, funcList.Contains("ROUTINE_TYPE = 'FUNCTION'"), "函数列表未按类型过滤：" + funcList);
+        string eventList = DbOpsCatalog.ListSql(DbOpsKind.Event, "db");
+        Check(failures, eventList.Contains("information_schema.EVENTS"), "事件列表 SQL 不对：" + eventList);
+
+        Check(failures, DbOpsCatalog.ShowCreateSql(DbOpsKind.Trigger, "db", "trg") == "SHOW CREATE TRIGGER `db`.`trg`;",
+            "SHOW CREATE 触发器不对：" + DbOpsCatalog.ShowCreateSql(DbOpsKind.Trigger, "db", "trg"));
+        Check(failures, DbOpsCatalog.ShowCreateSql(DbOpsKind.Function, "", "fn") == "SHOW CREATE FUNCTION `fn`;",
+            "不限定库时的 SHOW CREATE 不对");
+
+        var showCreate = new DbQueryResult
+        {
+            Columns = new List<DbResultColumn>
+            {
+                new() { Name = "Trigger" },
+                new() { Name = "sql_mode" },
+                new() { Name = "Create Trigger" }
+            },
+            Rows = new List<object?[]> { new object?[] { "trg", "", "CREATE TRIGGER trg ..." } }
+        };
+        Check(failures, DbOpsCatalog.ExtractDdl(showCreate) == "CREATE TRIGGER trg ...",
+            "定义应从 Create 列取：" + (DbOpsCatalog.ExtractDdl(showCreate) ?? "null"));
+        Check(failures, DbOpsCatalog.ExtractDdl(null) == null, "空结果应返回 null");
+        var listResult = new DbQueryResult
+        {
+            Columns = new List<DbResultColumn>
+            {
+                new() { Name = "name" },
+                new() { Name = "timing" },
+                new() { Name = "event" },
+                new() { Name = "definer" }
+            },
+            Rows = new List<object?[]> { new object?[] { "trg", "BEFORE", "INSERT", DBNull.Value } }
+        };
+        Check(failures, DbOpsCatalog.FirstName(listResult) == "trg", "对象名应取第一行第一列");
+        Check(failures, DbOpsCatalog.Describe(listResult, listResult.Rows[0]) == "timing=BEFORE  ·  event=INSERT",
+            "说明行应跳过对象名与空值：" + DbOpsCatalog.Describe(listResult, listResult.Rows[0]));
     }
 
     private static void Check(List<string> failures, bool ok, string message)

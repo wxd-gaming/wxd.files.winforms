@@ -1233,6 +1233,7 @@ namespace wxd.files.wpf
                     menu.Items.Add(ActionItem(active ? "断开" : "连接", () => _ = ToggleConnectionAsync(profile)));
                     menu.Items.Add(ActionItem("新建查询", NewSqlTab));
                     if (active) menu.Items.Add(ActionItem("新建数据库…", () => _ = CreateDatabaseAsync()));
+                    if (active) menu.Items.Add(ActionItem("会话与进程列表", ShowProcessList));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("编辑连接…", () => EditConnection(profile)));
                     menu.Items.Add(ActionItem("删除连接…", () => DeleteConnection(profile)));
@@ -1248,6 +1249,8 @@ namespace wxd.files.wpf
                     menu.Items.Add(ActionItem("新建视图…", () => _ = NewObjectTemplateAsync(tag.Database, isView: true)));
                     menu.Items.Add(ActionItem("新建查询", () => _ = NewQueryForDatabaseAsync(tag.Database)));
                     menu.Items.Add(ActionItem("执行 SQL 文件…", () => _ = ExecuteSqlFileAsync(tag.Database)));
+                    menu.Items.Add(new Separator());
+                    menu.Items.Add(BuildOpsMenu(tag.Database));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("导出数据库…", () => _ = ExportDatabaseAsync(tag.Database)));
                     menu.Items.Add(new Separator());
@@ -1314,6 +1317,50 @@ namespace wxd.files.wpf
             var mi = new MenuItem { Header = text };
             mi.Click += (_, _) => run();
             return mi;
+        }
+
+        /// <summary>库右键的「运维对象」子菜单：触发器 / 存储过程 / 函数 / 事件，全部只读浏览。</summary>
+        private MenuItem BuildOpsMenu(string database)
+        {
+            var root = new MenuItem { Header = "运维对象" };
+            foreach (DbOpsKind kind in new[] { DbOpsKind.Trigger, DbOpsKind.Procedure, DbOpsKind.Function, DbOpsKind.Event })
+            {
+                DbOpsKind captured = kind;
+                root.Items.Add(ActionItem(DbOpsCatalog.Label(kind) + "（只读）",
+                    () => ShowOpsDialog(database, captured)));
+            }
+            return root;
+        }
+
+        private void ShowOpsDialog(string database, DbOpsKind kind)
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            DbOpsDialog.Show(this, session, _gate, database, sql =>
+            {
+                var view = OpenSqlTab();
+                view.SetSql(sql);
+                view.FocusEditor();
+                SetStatus("已把对象定义送进新的 SQL 页签，改完自行执行", false, true);
+            });
+            SetStatus($"已打开 {database} 的{DbOpsCatalog.Label(kind)}浏览", false, true);
+        }
+
+        /// <summary>服务器级会话/进程列表：新开 SQL 页签直接执行 SHOW FULL PROCESSLIST（需要 PROCESS 权限）。</summary>
+        private void ShowProcessList()
+        {
+            if (_session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            var view = OpenSqlTab();
+            view.SetSql(DbOpsCatalog.ProcessListSql);
+            _ = view.RunAsync();
         }
 
         /// <summary>表/视图右键的「生成语句」子菜单：SELECT 走列清单，写操作走占位符，不拼任何真实值。</summary>
