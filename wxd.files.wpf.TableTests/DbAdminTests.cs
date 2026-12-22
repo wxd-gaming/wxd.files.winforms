@@ -16,6 +16,7 @@ internal static class DbAdminTests
         BackupStoreTests(failures);
         ReadOnlyGuardTests(failures);
         QueryBuilderTests(failures);
+        DialectTranslatorTests(failures);
     }
 
     private static void ProcessCatalogTests(List<string> failures)
@@ -686,6 +687,181 @@ internal static class DbAdminTests
         Check(failures, DbQueryBuilderCatalog.EffectiveAlias(new DbQueryTable { Name = "orders", Alias = " o " }) == "o" &&
                         DbQueryBuilderCatalog.EffectiveAlias(new DbQueryTable { Name = "orders" }) == "orders",
             "EffectiveAlias 判断不对");
+    }
+
+    private static void DialectTranslatorTests(List<string> failures)
+    {
+        var pg = DbSqlDialect.PostgreSql;
+        var tsql = DbSqlDialect.SqlServer;
+        var oracle = DbSqlDialect.Oracle;
+        var sqlite = DbSqlDialect.Sqlite;
+        var mysql = DbSqlDialect.MySql;
+
+        DbSqlTranslationResult T(string sql, DbSqlDialect from, DbSqlDialect to)
+            => DbSqlDialectTranslator.Translate(sql, from, to);
+
+        // 方言标签与默认目标
+        Check(failures, DbSqlDialectTranslator.Label(pg) == "PostgreSQL" &&
+                        DbSqlDialectTranslator.Label(tsql) == "SQL Server" &&
+                        DbSqlDialectTranslator.Label(DbSqlDialect.MariaDb) == "MariaDB",
+            "方言标签输出不对");
+        Check(failures, DbSqlDialectTranslator.DefaultTargetFor(mysql) == pg &&
+                        DbSqlDialectTranslator.DefaultTargetFor(DbSqlDialect.MariaDb) == pg &&
+                        DbSqlDialectTranslator.DefaultTargetFor(pg) == mysql &&
+                        DbSqlDialectTranslator.All.Count == 6,
+            "默认目标方言或方言清单不对");
+
+        // MySQL → PostgreSQL：标识符、IFNULL、NOW、LIMIT、字符串
+        var r = T("SELECT `id`, IFNULL(`name`, 'x') AS `n`, NOW(), \"双引号字符串\" FROM `users` WHERE `id` > 0 LIMIT 10;", mysql, pg);
+        Check(failures, r.Sql.Contains("SELECT \"id\", COALESCE(\"name\", 'x') AS \"n\", CURRENT_TIMESTAMP, '双引号字符串' FROM \"users\"") &&
+                        r.Sql.Contains("\"id\" > 0") && r.Sql.EndsWith("LIMIT 10", System.StringComparison.Ordinal) &&
+                        !r.Sql.Contains("`") && !r.Sql.Contains("IFNULL"),
+            "MySQL→PostgreSQL 基础翻译不对：" + r.Sql);
+
+        var rLimit = T("SELECT id FROM t LIMIT 5, 10", mysql, pg);
+        Check(failures, rLimit.Sql == "SELECT id FROM t LIMIT 10 OFFSET 5",
+            "LIMIT m, n 应改写为 LIMIT n OFFSET m：" + rLimit.Sql);
+        var rLimit2 = T("SELECT id FROM t LIMIT 20 OFFSET 30", mysql, pg);
+        Check(failures, rLimit2.Sql == "SELECT id FROM t LIMIT 20 OFFSET 30",
+            "LIMIT n OFFSET m 应保留：" + rLimit2.Sql);
+
+        // IF → CASE、CONCAT 拼接、CAST 类型
+        var rIf = T("SELECT IF(amount > 0, 'pos', 'neg') FROM orders", mysql, pg);
+        Check(failures, rIf.Sql == "SELECT CASE WHEN amount > 0 THEN 'pos' ELSE 'neg' END FROM orders",
+            "IF() 应转为 CASE WHEN：" + rIf.Sql);
+        var rIfNull = T("SELECT IFNULL(a, 0) FROM t", mysql, mysql);
+        Check(failures, rIfNull.Sql == "SELECT IFNULL(a, 0) FROM t" && rIfNull.Warnings.Count == 0,
+            "同方言应保持原文：" + rIfNull.Sql);
+
+        // MySQL → SQL Server：TOP / OFFSET FETCH、身份列、列注释、表选项、KEY 改独立索引
+        var rTop = T("SELECT `id` FROM `users` LIMIT 10", mysql, tsql);
+        Check(failures, rTop.Sql == "SELECT TOP (10) [id] FROM [users]", "SQL Server LIMIT→TOP 不对：" + rTop.Sql);
+        var rOffset = T("SELECT id FROM users ORDER BY id LIMIT 10 OFFSET 20", mysql, tsql);
+        Check(failures, rOffset.Sql == "SELECT id FROM users ORDER BY id OFFSET 20 ROWS FETCH NEXT 10 ROWS ONLY",
+            "SQL Server LIMIT/OFFSET→OFFSET FETCH 不对：" + rOffset.Sql);
+        var rOffsetNoOrder = T("SELECT id FROM users LIMIT 10 OFFSET 20", mysql, tsql);
+        Check(failures, rOffsetNoOrder.Sql.Contains("ORDER BY (SELECT NULL) OFFSET 20 ROWS FETCH NEXT 10 ROWS ONLY") &&
+                        rOffsetNoOrder.Warnings.Exists(w => w.Contains("ORDER BY (SELECT NULL)")),
+            "SQL Server 无 ORDER BY 的 OFFSET 应补 ORDER BY 并提示：" + rOffsetNoOrder.Sql);
+
+        string mysqlCreate = "CREATE TABLE `orders` (\n  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',\n  `name` VARCHAR(50) NOT NULL DEFAULT '',\n  PRIMARY KEY (`id`),\n  KEY `idx_name` (`name`),\n  UNIQUE KEY `uq_name_name` (`name`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单';";
+        var rCreate = T(mysqlCreate, mysql, tsql);
+        Check(failures, rCreate.Sql.Contains("CREATE TABLE [orders] ([id] INT IDENTITY(1, 1) NOT NULL, [name] VARCHAR(50) NOT NULL DEFAULT '', PRIMARY KEY ([id]))") &&
+                        rCreate.Sql.Contains("CREATE INDEX [idx_name] ON [orders] ([name])") &&
+                        rCreate.Sql.Contains("CREATE UNIQUE INDEX [uq_name_name] ON [orders] ([name])") &&
+                        !rCreate.Sql.Contains("ENGINE") && !rCreate.Sql.Contains("CHARSET") &&
+                        !rCreate.Sql.Contains("COMMENT '主键'") && !rCreate.Sql.Contains("UNSIGNED"),
+            "MySQL→SQL Server 建表翻译不对：" + rCreate.Sql);
+        Check(failures, rCreate.Warnings.Exists(w => w.Contains("UNSIGNED / ZEROFILL")) &&
+                        rCreate.Warnings.Exists(w => w.Contains("列注释 COMMENT")) &&
+                        rCreate.Warnings.Exists(w => w.Contains("MySQL 表选项")),
+            "建表翻译应给出 UNSIGNED / 列注释 / 表选项提示");
+
+        // MySQL → Oracle：VARCHAR2 / CLOB / 身份列 / FETCH / SYSDATE / CONCAT / GROUP_CONCAT / ENUM
+        var rOra = T("SELECT CONCAT(first_name, last_name), NOW() FROM t WHERE id = 1 LIMIT 10 OFFSET 5", mysql, oracle);
+        Check(failures, rOra.Sql == "SELECT first_name || last_name, SYSDATE FROM t WHERE id = 1 OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY",
+            "MySQL→Oracle 查询翻译不对：" + rOra.Sql);
+        var rOraFetch = T("SELECT id FROM t LIMIT 10", mysql, oracle);
+        Check(failures, rOraFetch.Sql == "SELECT id FROM t FETCH FIRST 10 ROWS ONLY", "Oracle 无偏移分页不对：" + rOraFetch.Sql);
+
+        var rOraCreate = T("CREATE TABLE t (id INT AUTO_INCREMENT, name VARCHAR(20), body TEXT, status ENUM('a','b'), created DATETIME) ENGINE=InnoDB;", mysql, oracle);
+        Check(failures, rOraCreate.Sql.Contains("CREATE TABLE t(id NUMBER(10) GENERATED BY DEFAULT AS IDENTITY, name VARCHAR2(20), body CLOB, status VARCHAR2(255), created TIMESTAMP)") &&
+                        rOraCreate.Warnings.Exists(w => w.Contains("ENUM / SET")),
+            "MySQL→Oracle 建表翻译不对：" + rOraCreate.Sql);
+
+        var rGroupPg = T("SELECT GROUP_CONCAT(name ORDER BY id SEPARATOR '|') FROM t", mysql, pg);
+        Check(failures, rGroupPg.Sql == "SELECT STRING_AGG(name, '|' ORDER BY id) FROM t",
+            "PostgreSQL GROUP_CONCAT 翻译不对：" + rGroupPg.Sql);
+        var rGroupOra = T("SELECT GROUP_CONCAT(name SEPARATOR '|') FROM t", mysql, oracle);
+        Check(failures, rGroupOra.Sql == "SELECT LISTAGG(name, '|') FROM t",
+            "Oracle GROUP_CONCAT 翻译不对：" + rGroupOra.Sql);
+
+        // 日期函数与格式
+        var rDate = T("SELECT DATE_FORMAT(created, '%Y-%m-%d %H:%i:%s') FROM t", mysql, pg);
+        Check(failures, rDate.Sql == "SELECT TO_CHAR(created, 'YYYY-MM-DD HH24:MI:SS') FROM t",
+            "PostgreSQL DATE_FORMAT 翻译不对：" + rDate.Sql);
+        var rDateSqlite = T("SELECT DATE_FORMAT(created, '%Y-%m-%d') FROM t", mysql, sqlite);
+        Check(failures, rDateSqlite.Sql == "SELECT STRFTIME('%Y-%m-%d', created) FROM t",
+            "SQLite DATE_FORMAT 翻译不对：" + rDateSqlite.Sql);
+        var rDateTsql = T("SELECT DATE_FORMAT(created, '%Y-%m-%d %H:%i') FROM t", mysql, tsql);
+        Check(failures, rDateTsql.Sql == "SELECT FORMAT(created, 'yyyy-MM-dd HH:mm') FROM t",
+            "SQL Server DATE_FORMAT 翻译不对：" + rDateTsql.Sql);
+
+        // MySQL → SQLite
+        var rSqlite = T("CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(20), raw BLOB) ENGINE=InnoDB;", mysql, sqlite);
+        Check(failures, rSqlite.Sql.Contains("CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT, name VARCHAR(20), raw BLOB)") &&
+                        !rSqlite.Sql.Contains("ENGINE") &&
+                        rSqlite.Warnings.Exists(w => w.Contains("INTEGER")),
+            "MySQL→SQLite 建表翻译不对：" + rSqlite.Sql);
+        var rSqliteShow = T("SHOW TABLES;", mysql, sqlite);
+        Check(failures, rSqliteShow.Sql == "SELECT name FROM sqlite_master WHERE type = 'table'",
+            "SQLite SHOW TABLES 翻译不对：" + rSqliteShow.Sql);
+        var rSqliteTrunc = T("TRUNCATE TABLE `import_target`", mysql, sqlite);
+        Check(failures, rSqliteTrunc.Sql == "DELETE FROM \"import_target\"" &&
+                        rSqliteTrunc.Warnings.Exists(w => w.Contains("TRUNCATE")),
+            "SQLite TRUNCATE 翻译不对：" + rSqliteTrunc.Sql);
+        var rSqliteInsert = T("INSERT IGNORE INTO t (a) VALUES (1)", mysql, sqlite);
+        Check(failures, rSqliteInsert.Sql == "INSERT OR IGNORE INTO t(a) VALUES (1)",
+            "SQLite INSERT IGNORE 翻译不对：" + rSqliteInsert.Sql);
+
+        // PostgreSQL → MySQL：标识符反引号、类型与 CAST
+        var rPgToMy = T("SELECT \"id\", CAST(x AS TEXT) FROM \"users\" LIMIT 10", pg, mysql);
+        Check(failures, rPgToMy.Sql == "SELECT `id`, CAST(x AS TEXT) FROM `users` LIMIT 10",
+            "PostgreSQL→MySQL 翻译不对：" + rPgToMy.Sql);
+        var rPgTable = T("CREATE TABLE \"t\" (\"b\" BYTEA, \"c\" CLOB, \"n\" NUMBER(10, 2))", pg, mysql);
+        Check(failures, rPgTable.Sql == "CREATE TABLE `t` (`b` LONGBLOB, `c` LONGTEXT, `n` DECIMAL(10, 2))",
+            "PostgreSQL→MySQL 类型翻译不对：" + rPgTable.Sql);
+
+        // SQL Server → MySQL：TOP / OFFSET FETCH / ISNULL / GETDATE
+        var rTsqlTop = T("SELECT TOP (5) [id] FROM [users]", tsql, mysql);
+        Check(failures, rTsqlTop.Sql == "SELECT `id` FROM `users` LIMIT 5", "SQL Server→MySQL TOP 翻译不对：" + rTsqlTop.Sql);
+        var rTsqlPage = T("SELECT [id] FROM [users] ORDER BY [id] OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY", tsql, mysql);
+        Check(failures, rTsqlPage.Sql == "SELECT `id` FROM `users` ORDER BY `id` LIMIT 5 OFFSET 10",
+            "SQL Server→MySQL OFFSET FETCH 翻译不对：" + rTsqlPage.Sql);
+        var rTsqlFn = T("SELECT ISNULL(a, 0), GETDATE(), LEN(name) FROM t", tsql, mysql);
+        Check(failures, rTsqlFn.Sql == "SELECT COALESCE(a, 0), NOW(), LEN(name) FROM t",
+            "SQL Server→MySQL 函数翻译不对：" + rTsqlFn.Sql);
+
+        // Oracle → MySQL：NVL / SYSDATE / FETCH FIRST
+        var rOraToMy = T("SELECT NVL(a, 0), SYSDATE FROM t FETCH FIRST 5 ROWS ONLY", oracle, mysql);
+        Check(failures, rOraToMy.Sql == "SELECT COALESCE(a, 0), NOW() FROM t LIMIT 5",
+            "Oracle→MySQL 翻译不对：" + rOraToMy.Sql);
+
+        // 字符串转义、注释与多语句
+        var rStr = T("SELECT 'it\\'s', 'a\\\\b', \"x\" FROM t # 行尾注释\nWHERE 1 = 0; SELECT 'a;b'", mysql, pg);
+        Check(failures, rStr.Sql.Contains("'it''s'") && rStr.Sql.Contains("'a\\b'") &&
+                        rStr.Sql.Contains("'x'") && rStr.Sql.Contains("-- 行尾注释") &&
+                        rStr.Sql.Contains(";") && rStr.Sql.Contains("'a;b'"),
+            "字符串转义 / 注释 / 多语句翻译不对：" + rStr.Sql);
+        var rIdent = T("SELECT `we``ird`, /* 保留 */ `select` FROM `t`", mysql, pg);
+        Check(failures, rIdent.Sql.Contains("\"we`ird\"") && rIdent.Sql.Contains("\"select\"") &&
+                        rIdent.Sql.Contains("/* 保留 */"),
+            "标识符转义 / 块注释翻译不对：" + rIdent.Sql);
+
+        // 未能翻译时给出提示
+        var rDup = T("INSERT INTO t (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = 'b'", mysql, pg);
+        Check(failures, rDup.Sql.Contains("ON DUPLICATE KEY UPDATE") &&
+                        rDup.Warnings.Exists(w => w.Contains("ON DUPLICATE KEY UPDATE")),
+            "MySQL UPSERT 到 PostgreSQL 应保留原文并提示：" + rDup.Sql);
+        var rDupSqlite = T("INSERT INTO t (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = 'b'", mysql, sqlite);
+        Check(failures, rDupSqlite.Sql.Contains("ON CONFLICT DO UPDATE SET name = 'b'"),
+            "MySQL UPSERT 到 SQLite 应转为 ON CONFLICT DO UPDATE：" + rDupSqlite.Sql);
+        var rShowOra = T("SHOW DATABASES", mysql, oracle);
+        Check(failures, rShowOra.Sql.StartsWith("-- 未翻译", System.StringComparison.Ordinal) &&
+                        rShowOra.Warnings.Exists(w => w.Contains("SHOW DATABASES")),
+            "Oracle SHOW DATABASES 应注释并提示：" + rShowOra.Sql);
+        var rUsePg = T("USE `shop`", mysql, pg);
+        Check(failures, rUsePg.Sql.Contains("SET search_path TO \"shop\"") &&
+                        rUsePg.Warnings.Exists(w => w.Contains("search_path")),
+            "PostgreSQL USE 应转为 SET search_path 并提示：" + rUsePg.Sql);
+        var rUseOra = T("USE `shop`", mysql, oracle);
+        Check(failures, rUseOra.Sql.StartsWith("-- 未翻译", System.StringComparison.Ordinal),
+            "Oracle USE 应注释并提示：" + rUseOra.Sql);
+
+        // 空输入与下划线/分号不拆语句
+        Check(failures, DbSqlDialectTranslator.Translate("  ", mysql, pg).Sql == "  ", "空输入应原样返回");
+        var rTwo = T("SELECT 1; SELECT 2", mysql, pg);
+        Check(failures, rTwo.Sql == "SELECT 1;\nSELECT 2", "多条语句应保留分号并分行：" + rTwo.Sql.Replace("\n", "\\n"));
     }
 
     private static void Check(List<string> failures, bool ok, string message)
