@@ -30,7 +30,7 @@ namespace wxd.files.wpf
         private Border? _hdrPad;
 
         /// <summary>一行。只持有源行引用，行号口径与 WinForms 一致（优先物理行号）。</summary>
-        private sealed class RowVm : INotifyPropertyChanged
+        internal sealed class RowVm : INotifyPropertyChanged
         {
             public TableRow Data { get; set; } = null!;
             /// <summary>在 _all 里的下标，冻结行带用它区分「字段/类型行」和真正的数据行</summary>
@@ -274,6 +274,10 @@ namespace wxd.files.wpf
         {
             InitializeComponent();
             InitInlineEditor();
+            TableCellText.SetWindow(gridLeft, _columnWindow);
+            TableCellText.SetWindow(gridRight, _columnWindow);
+            TableCellText.SetWindow(bandLeft, _columnWindow);
+            TableCellText.SetWindow(bandRight, _columnWindow);
             _cache = cache;
             _filePath = filePath;
             _rootDir = rootDir;
@@ -366,6 +370,7 @@ namespace wxd.files.wpf
         {
             _mainScroller ??= FindScroll(gridRight);
             _frozenScroller ??= FindScroll(gridLeft);
+            UpdateColumnWindow(force: true);
             Theme.Changed -= OnThemeChanged;
             Theme.Changed += OnThemeChanged;
             if (_themeRevision != Theme.Revision)
@@ -854,10 +859,10 @@ namespace wxd.files.wpf
         }
 
         /// <summary>
-        /// 每列一个模板。普通浏览态只绑文本并继承行前景/底色；编辑、过滤、关联或宿主差异着色
-        /// 才切回逐格 converter，避免大表滚动时为每个回收格重复计算颜色和字重。
+        /// 每列一个模板。普通浏览态用 TableCellText 直接读 Cells[列]，且只给横向视口内的列填文本、
+        /// 按列宽裁剪不跑 CharacterEllipsis；编辑、过滤、关联或宿主差异着色才切回逐格 converter。
         /// </summary>
-        private DataTemplate CellTemplate(int col)
+        private DataTemplate CellTemplate(int col, int slot)
         {
             // 每格只剩 1 个 Border（底色 + 网格线）+ 1 个 TextBlock，编辑框用整表唯一浮层；
             // 120k 行大表首屏不再为每个可见格实例化隐藏 TextBox（原先 900ms 卡顿的主因）
@@ -872,19 +877,26 @@ namespace wxd.files.wpf
             root.SetValue(Border.BorderThicknessProperty, new Thickness(0, 0, 1, 1));
             root.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
 
-            var text = new FrameworkElementFactory(typeof(TextBlock));
+            var text = new FrameworkElementFactory(_decoratedCellTemplates ? typeof(TextBlock) : typeof(TableCellText));
             if (_decoratedCellTemplates)
             {
                 text.SetBinding(TextBlock.TextProperty, new Binding(nameof(RowVm.CellStyleSource))
                 { Converter = new CellTextConverter(), ConverterParameter = col });
             }
+            text.SetValue(TextBlock.TagProperty, col);
+            if (_decoratedCellTemplates)
+                text.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
             else
             {
-                text.SetBinding(TextBlock.TextProperty, new Binding($"Cells[{col}]")
-                { Mode = BindingMode.OneWay });
+                // 列窗口：slot 是右栏可见列序号（左栏冻结列固定 -1 常显）。TableCellText 只给
+                // 落在横向可视窗口内的列填文本，视口外的列留空不参与文本排版；47 列滚动时
+                // 每帧真正排版的格子从 47 列降到约 10 列
+                text.SetValue(TableCellText.SlotProperty, slot);
+                // 浏览态不做 CharacterEllipsis：长文本走裁剪格式化的测量成本是普通排版的好几倍；
+                // 改为按列宽直接裁剪
+                text.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.None);
+                text.SetValue(UIElement.ClipToBoundsProperty, true);
             }
-            text.SetValue(TextBlock.TagProperty, col);
-            text.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
             text.SetValue(TextOptions.TextFormattingModeProperty, TextFormattingMode.Display);
             text.SetValue(TextBlock.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
             // WinForms DataGridView 默认 MiddleLeft：数据文字垂直居中（行号列 likewise）
@@ -919,10 +931,10 @@ namespace wxd.files.wpf
             _decoratedCellTemplates = decorated;
             foreach (var column in viewLeft.Columns)
                 if (column.Header is GridViewColumnHeader header && header.Tag is int leftCol)
-                    column.CellTemplate = CellTemplate(leftCol);
-            foreach (var column in viewRight.Columns)
-                if (column.Header is GridViewColumnHeader rightHeader && rightHeader.Tag is int rightCol)
-                    column.CellTemplate = CellTemplate(rightCol);
+                    column.CellTemplate = CellTemplate(leftCol, -1);
+            for (int slot = 0; slot < viewRight.Columns.Count; slot++)
+                if (viewRight.Columns[slot].Header is GridViewColumnHeader rightHeader && rightHeader.Tag is int rightCol)
+                    viewRight.Columns[slot].CellTemplate = CellTemplate(rightCol, slot);
         }
 
         /// <summary>未保存/编辑态的格底色。改过的格红、未改格黄，无编辑态才回落关联缺色（C5.6 优先级链）。</summary>
@@ -1960,10 +1972,18 @@ namespace wxd.files.wpf
         private void BuildColumns(int columnCount)
         {
             _decoratedCellTemplates = CellDecorationsNeeded();
-            var dataCols = new List<GridViewColumn>();
+            var visible = new List<int>(columnCount);
             for (int i = 0; i < columnCount; i++)
+                if (i < _visibleCols.Length && _visibleCols[i]) visible.Add(i);
+
+            // 行号列常驻左栏（和 WinForms 一样），冻结的是其后最左侧 N 个可见数据列，至少留一列可滚动
+            int frozen = Math.Clamp(_frozenCols, 0, Math.Max(0, visible.Count - 1));
+            _frozenCols = frozen;
+
+            var dataCols = new List<GridViewColumn>(visible.Count);
+            for (int k = 0; k < visible.Count; k++)
             {
-                if (!_visibleCols[i]) continue;
+                int i = visible[k];
                 var header = new GridViewColumnHeader { Content = HeaderName(i), Tag = i, ToolTip = HeaderTooltip(i) };
                 var colMenu = new ContextMenu();
                 header.ContextMenuOpening += (_, _) => PopulateColumnMenu(colMenu, header);
@@ -1972,13 +1992,10 @@ namespace wxd.files.wpf
                 {
                     Header = header,
                     Width = DataColWidth,
-                    CellTemplate = CellTemplate(i)
+                    // 左栏冻结列常显（slot=-1），右栏按滚动列序号给横向可视窗口判断用
+                    CellTemplate = CellTemplate(i, k < frozen ? -1 : k - frozen)
                 });
             }
-
-            // 行号列常驻左栏（和 WinForms 一样），冻结的是其后最左侧 N 个可见数据列，至少留一列可滚动
-            int frozen = Math.Clamp(_frozenCols, 0, Math.Max(0, dataCols.Count - 1));
-            _frozenCols = frozen;
 
             viewLeft.Columns.Clear();
             viewRight.Columns.Clear();
@@ -1992,6 +2009,30 @@ namespace wxd.files.wpf
             frozenPane.Visibility = Visibility.Visible;
             bandLeftHost.Visibility = _frozenRows > 0 ? Visibility.Visible : Visibility.Collapsed;
             UpdateColumnManagerLabel();
+            UpdateColumnWindow(force: true);
+        }
+
+        // ===== 横向列窗口：浏览态只给当前横向视口内的格子填文本，视口外的列保持空串不参与文本排版 =====
+        private readonly ColumnWindow _columnWindow = new();
+
+        private void UpdateColumnWindow(bool force)
+        {
+            var sv = _mainScroller ?? FindScroll(gridRight);
+            int first = 0, last = int.MaxValue;
+            if (sv != null)
+            {
+                double vp = sv.ViewportWidth;
+                if (vp <= 0) vp = gridRight.ActualWidth;
+                if (vp > 0)
+                {
+                    double off = Math.Max(0, sv.HorizontalOffset);
+                    // 横滚动在同一轮事件里同步更新窗口（SyncHorizontalStrips），本轮布局前文本已就位，
+                    // 不需要额外缓冲列；与视口相交的列才排版
+                    first = Math.Max(0, (int)Math.Floor((off + 0.01) / DataColWidth));
+                    last = Math.Max(first, (int)Math.Floor((off + vp - 0.01) / DataColWidth));
+                }
+            }
+            _columnWindow.SetRange(first, last, force);
         }
 
         private static GridViewColumn LineColumn()
@@ -2162,6 +2203,8 @@ namespace wxd.files.wpf
                 FailStatus($"高级过滤 \"{advText}\" 未匹配到任何行");
                 return;
             }
+
+            UpdateColumnWindow(force: false);
 
             int visCols = 0;
             for (int i = 0; i < _visibleCols.Length; i++) if (_visibleCols[i]) visCols++;
@@ -2385,6 +2428,7 @@ namespace wxd.files.wpf
                 hdrRightScroll.ScrollToHorizontalOffset(sv.HorizontalOffset);
             if (Math.Abs(bandRightScroll.HorizontalOffset - sv.HorizontalOffset) > 0.05)
                 bandRightScroll.ScrollToHorizontalOffset(sv.HorizontalOffset);
+            UpdateColumnWindow(force: false);
         }
 
         /// <summary>

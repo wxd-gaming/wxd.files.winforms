@@ -137,6 +137,7 @@ internal static class Program
         DbSqlTests.Run(failures);
         DbAdminTests.Run(failures);
         DbGridVirtualTests.Run(failures);
+        TablePaneScrollTests.Run(failures);
         if (DbProviderLiveTests.Requested)
         {
             // WXD_LIVE_DB=1 时额外跑 SQLite 真实联调（线程池线程执行，避免与 UI 同步上下文互锁）
@@ -145,7 +146,7 @@ internal static class Program
 
         if (failures.Count == 0)
         {
-            Console.WriteLine("PASS: WPF cell editor newline, CSV roundtrip, VCS 就地刷新, 临时目录兜底, HTTP 参数换算, HTTP 形态切换, 数据库 SQL 逻辑（格式化/脱敏/拆批/导入/导出）, 数据库管理逻辑（进程/KILL、用户权限、运维对象、脚本拆批、备份恢复、查询构建器）, 结果网格窗口化渲染");
+            Console.WriteLine("PASS: WPF cell editor newline, CSV roundtrip, VCS 就地刷新, 临时目录兜底, HTTP 参数换算, HTTP 形态切换, 数据库 SQL 逻辑（格式化/脱敏/拆批/导入/导出）, 数据库管理逻辑（进程/KILL、用户权限、运维对象、脚本拆批、备份恢复、查询构建器）, 结果网格窗口化渲染, 表格阅读器列窗口");
             return 0;
         }
 
