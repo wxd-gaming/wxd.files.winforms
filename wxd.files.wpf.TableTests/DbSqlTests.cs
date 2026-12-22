@@ -237,6 +237,41 @@ internal static class DbSqlTests
         {
             try { Directory.Delete(stateDir, true); } catch { }
         }
+
+        // 语句模板：列清单转义、值用 ? 占位、自增列不出现、有主键按主键定位、无主键给警告
+        var cols = new List<DbColumnInfo>
+        {
+            new() { Name = "id", Key = "PRI", Extra = "auto_increment" },
+            new() { Name = "na`me" },
+            new() { Name = "age" }
+        };
+
+        string tplSelect = DbStatementTemplates.Select("db", "t", cols);
+        Check(failures, tplSelect.Contains("SELECT\n  `id`,\n  `na``me`,\n  `age`\nFROM `db`.`t`\nLIMIT 100;"),
+            "SELECT 模板不对：" + Escape(tplSelect));
+
+        string tplInsert = DbStatementTemplates.Insert("db", "t", cols);
+        Check(failures, tplInsert == "INSERT INTO `db`.`t` (`na``me`, `age`)\nVALUES (?, ?);\n",
+            "INSERT 模板不对（自增列应被排除）：" + Escape(tplInsert));
+
+        string tplUpdate = DbStatementTemplates.Update("db", "t", cols);
+        Check(failures, tplUpdate.Contains("UPDATE `db`.`t`\nSET\n  `na``me` = ?,\n  `age` = ?\nWHERE\n  `id` = ?;"),
+            "UPDATE 模板不对（主键应只在 WHERE 出现）：" + Escape(tplUpdate));
+        Check(failures, !tplUpdate.Contains("没有主键"), "有主键时不应带警告：" + Escape(tplUpdate));
+
+        string tplDelete = DbStatementTemplates.Delete("db", "t", cols);
+        Check(failures, tplDelete == "DELETE FROM `db`.`t`\nWHERE\n  `id` = ?;\n",
+            "DELETE 模板不对：" + Escape(tplDelete));
+
+        var noKey = new List<DbColumnInfo> { new() { Name = "a" }, new() { Name = "b" } };
+        string tplNoKey = DbStatementTemplates.Delete("db", "t", noKey);
+        Check(failures, tplNoKey.StartsWith("-- 该表没有主键") &&
+                       tplNoKey.Contains("WHERE\n  `a` <=> ?\n  AND `b` <=> ?;"),
+            "无主键时应给警告并用 <=> 定位：" + Escape(tplNoKey));
+
+        string tplEmpty = DbStatementTemplates.Delete("db", "t", new List<DbColumnInfo>());
+        Check(failures, tplEmpty.StartsWith("--") && !tplEmpty.Contains("DELETE FROM"),
+            "读不到列时不能生成可执行的 DELETE：" + Escape(tplEmpty));
     }
 
     private static void Check(List<string> failures, bool ok, string message)

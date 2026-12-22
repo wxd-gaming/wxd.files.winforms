@@ -1266,6 +1266,7 @@ namespace wxd.files.wpf
                         menu.Items.Add(ActionItem("设计表…", () => _ = OpenTableStructureAsync(tag.Database, tag.Table)));
                     menu.Items.Add(ActionItem(tag.IsView ? "查看视图 DDL" : "查看建表 DDL",
                         () => _ = ShowTableDdlAsync(tag.Database, tag.Table, tag.IsView)));
+                    menu.Items.Add(BuildStatementMenu(tag.Database, tag.Table, tag.IsView));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("导出表结构…",
                         () => _ = ExportTableAsync(tag.Database, tag.Table, tag.IsView, DbDumpContent.Structure)));
@@ -1313,6 +1314,64 @@ namespace wxd.files.wpf
             var mi = new MenuItem { Header = text };
             mi.Click += (_, _) => run();
             return mi;
+        }
+
+        /// <summary>表/视图右键的「生成语句」子菜单：SELECT 走列清单，写操作走占位符，不拼任何真实值。</summary>
+        private MenuItem BuildStatementMenu(string database, string table, bool isView)
+        {
+            var root = new MenuItem { Header = "生成语句" };
+            root.Items.Add(ActionItem("SELECT（列清单 + LIMIT）",
+                () => _ = GenerateStatementAsync(database, table, DbStatementKind.Select)));
+            if (isView) return root;
+            root.Items.Add(ActionItem("INSERT（? 占位）",
+                () => _ = GenerateStatementAsync(database, table, DbStatementKind.Insert)));
+            root.Items.Add(ActionItem("UPDATE（按主键定位）",
+                () => _ = GenerateStatementAsync(database, table, DbStatementKind.Update)));
+            root.Items.Add(ActionItem("DELETE（按主键定位）",
+                () => _ = GenerateStatementAsync(database, table, DbStatementKind.Delete)));
+            return root;
+        }
+
+        /// <summary>读列元数据 → 生成模板 → 插到当前 SQL 页签光标处；当前不是 SQL 页签就开一个新页签。</summary>
+        private async Task GenerateStatementAsync(string database, string table, DbStatementKind kind)
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            List<DbColumnInfo> columns;
+            try
+            {
+                columns = await _gate.RunAsync(c => session.GetColumnsAsync(database, table, c),
+                    CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("读取列信息失败：" + FirstLine(ex.Message), true, full: ex.Message);
+                return;
+            }
+            if (!ReferenceEquals(_session, session)) return;
+
+            string sql = DbStatementTemplates.Build(kind, database, table, columns);
+            string label = kind switch
+            {
+                DbStatementKind.Insert => "INSERT",
+                DbStatementKind.Update => "UPDATE",
+                DbStatementKind.Delete => "DELETE",
+                _ => "SELECT"
+            };
+            if (CurrentTab() is DbSqlTabView current)
+            {
+                current.InsertSqlAtCaret(sql);
+                SetStatus($"已把 {database}.{table} 的 {label} 模板插到光标处（值用 ? 占位）", false, true);
+                return;
+            }
+            var view = OpenSqlTab();
+            view.SetSql(sql);
+            view.FocusEditor();
+            SetStatus($"已生成 {database}.{table} 的 {label} 模板（值用 ? 占位）", false, true);
         }
 
         private void ReloadNode(TreeViewItem item, DbNodeTag tag)

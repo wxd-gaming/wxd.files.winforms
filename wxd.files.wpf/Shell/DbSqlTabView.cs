@@ -656,6 +656,13 @@ namespace wxd.files.wpf
         /// <summary>编辑器当前全文（页签恢复时落盘用）。</summary>
         internal string EditorFullText => _editor.EditorText;
 
+        /// <summary>把 SQL 插到光标处（替换选区），用于「从对象树生成语句」。</summary>
+        internal void InsertSqlAtCaret(string sql)
+        {
+            _editor.Editor.SelectedText = sql;
+            _editor.Focus();
+        }
+
         internal Task RunAsync() => ExecuteAsync();
 
         /// <summary>打开执行历史，回填（替换）或插入到光标处。</summary>
