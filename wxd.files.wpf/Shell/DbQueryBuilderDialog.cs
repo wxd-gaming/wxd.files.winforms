@@ -12,6 +12,13 @@ using wxd.files.winforms;
 
 namespace wxd.files.wpf
 {
+    /// <summary>查询构建器读取库表与列的数据来源；生产走 DbMysqlSession，UI 自检可注入演示数据。</summary>
+    internal interface IDbQuerySchemaSource
+    {
+        Task<List<DbTableInfo>> GetTablesAsync(string database, CancellationToken ct);
+        Task<List<DbColumnInfo>> GetColumnsAsync(string database, string table, CancellationToken ct);
+    }
+
     /// <summary>
     /// 查询构建器：选择数据库 → 勾选表 / 视图 → 勾选列（可设别名、聚合、排序）→ 实时预览 SELECT，
     /// 可插入当前 SQL 页签或新建页签。只生成 SQL，不自动执行；只读连接同样可用。
@@ -35,8 +42,25 @@ namespace wxd.files.wpf
             public List<ColumnRow> Columns = new();
         }
 
-        private readonly DbMysqlSession _session;
-        private readonly DbSessionGate _gate;
+        private sealed class SessionSchemaSource : IDbQuerySchemaSource
+        {
+            private readonly DbMysqlSession _session;
+            private readonly DbSessionGate _gate;
+
+            public SessionSchemaSource(DbMysqlSession session, DbSessionGate gate)
+            {
+                _session = session;
+                _gate = gate;
+            }
+
+            public Task<List<DbTableInfo>> GetTablesAsync(string database, CancellationToken ct)
+                => _gate.RunAsync(c => _session.GetTablesAsync(database, c), ct);
+
+            public Task<List<DbColumnInfo>> GetColumnsAsync(string database, string table, CancellationToken ct)
+                => _gate.RunAsync(c => _session.GetColumnsAsync(database, table, c), ct);
+        }
+
+        private readonly IDbQuerySchemaSource _source;
         private readonly ComboBox _dbCombo;
         private readonly ToolField _search;
         private readonly ListBox _tableList;
@@ -58,11 +82,10 @@ namespace wxd.files.wpf
         public string ResultSql => _sql;
         public bool ResultNewTab { get; private set; }
 
-        private DbQueryBuilderDialog(DbMysqlSession session, DbSessionGate gate, IReadOnlyList<string> databases,
+        private DbQueryBuilderDialog(IDbQuerySchemaSource source, IReadOnlyList<string> databases,
             string? currentDatabase, string? initialTable)
         {
-            _session = session;
-            _gate = gate;
+            _source = source;
             _pendingPreselect = string.IsNullOrWhiteSpace(initialTable) ? null : initialTable!.Trim();
 
             Title = "构建查询";
@@ -96,6 +119,7 @@ namespace wxd.files.wpf
                 Margin = new Thickness(0, 0, 12, 0)
             };
             ApplyText(_lblStatus, "Tk.Muted");
+            AutomationProperties.SetAutomationId(_lblStatus, "dbQueryStatus");
             Grid.SetColumn(_lblStatus, 0);
             barGrid.Children.Add(_lblStatus);
 
@@ -104,6 +128,7 @@ namespace wxd.files.wpf
             btnCancel.MinWidth = 64;
             btnCancel.Margin = new Thickness(0, 0, 8, 0);
             btnCancel.IsCancel = true;
+            AutomationProperties.SetAutomationId(btnCancel, "dbQueryCancel");
             btnCancel.Click += (_, _) => Close();
             buttons.Children.Add(btnCancel);
 
@@ -301,7 +326,6 @@ namespace wxd.files.wpf
 
         private async Task LoadTablesAsync()
         {
-            var session = _session;
             string? database = SelectedDatabase();
             int version = ++_loadVersion;
             _selected.Clear();
@@ -317,8 +341,7 @@ namespace wxd.files.wpf
             SetMuted("正在读取表列表…");
             try
             {
-                List<DbTableInfo> tables = await _gate.RunAsync(
-                    c => session.GetTablesAsync(database!, c), CancellationToken.None);
+                List<DbTableInfo> tables = await _source.GetTablesAsync(database!, CancellationToken.None);
                 if (version != _loadVersion) return;
                 _tables = tables;
                 RebuildTableList();
@@ -353,8 +376,7 @@ namespace wxd.files.wpf
             SetMuted("正在读取 " + info.Name + " 的列…");
             try
             {
-                List<DbColumnInfo> columns = await _gate.RunAsync(
-                    c => _session.GetColumnsAsync(database!, info.Name, c), CancellationToken.None);
+                List<DbColumnInfo> columns = await _source.GetColumnsAsync(database!, info.Name, CancellationToken.None);
                 if (version != _loadVersion || !_selected.Contains(selected)) return;
                 selected.Columns = columns.Select(c => new ColumnRow { Info = c }).ToList();
                 RebuildColumns();
@@ -391,6 +413,7 @@ namespace wxd.files.wpf
                     s => string.Equals(s.Info.Name, info.Name, StringComparison.OrdinalIgnoreCase));
                 var check = ToolUi.MakeCheckBox(info.IsView ? info.Name + "（视图）" : info.Name);
                 check.IsChecked = isSelected;
+                AutomationProperties.SetAutomationId(check, "dbQueryTable_" + info.Name);
                 check.Click += (_, _) =>
                 {
                     if (check.IsChecked == true) _ = AddTableAsync(captured, _loadVersion);
@@ -430,6 +453,7 @@ namespace wxd.files.wpf
                 header.Children.Add(aliasLabel);
                 var tableAlias = ToolUi.MakeField("可选", 100, new Thickness(0));
                 tableAlias.Edit.Text = selected.Alias;
+                AutomationProperties.SetAutomationId(tableAlias.Edit, "dbQueryTableAlias_" + selected.Info.Name);
                 tableAlias.Edit.TextChanged += (_, _) =>
                 {
                     selected.Alias = (tableAlias.Edit.Text ?? "").Trim();
@@ -459,6 +483,8 @@ namespace wxd.files.wpf
                             ? row.Info.Name
                             : row.Info.ColumnType + (row.Info.AllowNull ? " NULL" : " NOT NULL");
                         check.IsChecked = row.Selected;
+                        AutomationProperties.SetAutomationId(check,
+                            "dbQueryCol_" + selected.Info.Name + "_" + row.Info.Name);
                         check.Click += (_, _) =>
                         {
                             captured.Selected = check.IsChecked == true;
@@ -469,6 +495,8 @@ namespace wxd.files.wpf
 
                         var aliasField = ToolUi.MakeField("别名", 100, new Thickness(0, 0, 6, 0));
                         aliasField.Edit.Text = row.Alias;
+                        AutomationProperties.SetAutomationId(aliasField.Edit,
+                            "dbQueryColAlias_" + selected.Info.Name + "_" + row.Info.Name);
                         aliasField.Edit.TextChanged += (_, _) =>
                         {
                             captured.Alias = (aliasField.Edit.Text ?? "").Trim();
@@ -480,6 +508,8 @@ namespace wxd.files.wpf
                         var aggregate = ToolUi.MakeCombo(96, new Thickness(0, 0, 6, 0),
                             new[] { "（无）", "COUNT", "SUM", "AVG", "MIN", "MAX" });
                         aggregate.SelectedIndex = AggregateIndex(row.Aggregate);
+                        AutomationProperties.SetAutomationId(aggregate,
+                            "dbQueryColAgg_" + selected.Info.Name + "_" + row.Info.Name);
                         aggregate.SelectionChanged += (_, _) =>
                         {
                             captured.Aggregate = aggregate.SelectedIndex <= 0
@@ -492,6 +522,8 @@ namespace wxd.files.wpf
 
                         var sort = ToolUi.MakeCombo(88, new Thickness(0), new[] { "不排序", "ASC", "DESC" });
                         sort.SelectedIndex = SortIndex(row.Sort);
+                        AutomationProperties.SetAutomationId(sort,
+                            "dbQueryColSort_" + selected.Info.Name + "_" + row.Info.Name);
                         sort.SelectionChanged += (_, _) =>
                         {
                             captured.Sort = sort.SelectedIndex == 1 ? "ASC" : (sort.SelectedIndex == 2 ? "DESC" : "");
@@ -647,8 +679,13 @@ namespace wxd.files.wpf
         /// <summary>打开查询构建器；取消时返回 null，确认后返回要填入的 SQL 以及是否新建页签。</summary>
         public static (string Sql, bool NewTab)? Show(Window? owner, DbMysqlSession session, DbSessionGate gate,
             IReadOnlyList<string> databases, string? currentDatabase, string? initialTable = null)
+            => ShowWithSource(owner, new SessionSchemaSource(session, gate), databases, currentDatabase, initialTable);
+
+        /// <summary>从任意数据来源打开查询构建器（UI 自检注入演示数据用）。</summary>
+        internal static (string Sql, bool NewTab)? ShowWithSource(Window? owner, IDbQuerySchemaSource source,
+            IReadOnlyList<string> databases, string? currentDatabase, string? initialTable = null)
         {
-            var dlg = new DbQueryBuilderDialog(session, gate, databases, currentDatabase, initialTable);
+            var dlg = new DbQueryBuilderDialog(source, databases, currentDatabase, initialTable);
             if (owner != null)
             {
                 dlg.Owner = owner;

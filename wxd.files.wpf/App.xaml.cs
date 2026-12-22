@@ -44,6 +44,19 @@ namespace wxd.files.wpf
                 return;
             }
 
+            // UI 黑盒自检：在真实窗口上按控件驱动查询构建器并断言预览/按钮/返回值，跑完直接退出
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--ui-selftest", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                UiBlackBoxSelfTest.Run(dir);
+                Shutdown();
+                return;
+            }
+
             // 所有 Window（含之后新建的对话框）在 Loaded 后统一下发深色标题栏，避免漏调 Theme.ApplyCaption
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                 new RoutedEventHandler((s, _) =>
