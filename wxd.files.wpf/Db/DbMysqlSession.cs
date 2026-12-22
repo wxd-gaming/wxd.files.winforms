@@ -24,6 +24,8 @@ namespace wxd.files.winforms
 
         public string ServerVersion { get; }
         public string? CurrentDatabase { get; private set; }
+        /// <summary>本会话在服务端的连接 ID（SELECT CONNECTION_ID()）；读取失败时保持 0。</summary>
+        public long ConnectionId { get; }
         /// <summary>只读连接：执行写语句会被会话层拦截。</summary>
         public bool ReadOnly { get; }
         public bool IsOpen => !_disposed && _connection != null && _connection.State == ConnectionState.Open;
@@ -35,13 +37,14 @@ namespace wxd.files.winforms
         public bool HasManualTransaction => _manualTx != null;
 
         private DbMysqlSession(AssemblyLoadContext loadContext, DbConnection connection, string serverVersion,
-            string? currentDatabase, bool readOnly)
+            string? currentDatabase, bool readOnly, long connectionId)
         {
             _loadContext = loadContext;
             _connection = connection;
             ServerVersion = serverVersion;
             CurrentDatabase = currentDatabase;
             ReadOnly = readOnly;
+            ConnectionId = connectionId;
         }
 
         public static async Task<DbMysqlSession> OpenAsync(DbConnectionProfile profile, string password,
@@ -75,8 +78,21 @@ namespace wxd.files.winforms
                     await conn.OpenAsync(ct).ConfigureAwait(false);
                     string version = "";
                     try { version = conn.ServerVersion ?? ""; } catch { }
+                    long connectionId = 0;
+                    try
+                    {
+                        using DbCommand idCmd = conn.CreateCommand();
+                        idCmd.CommandText = "SELECT CONNECTION_ID()";
+                        object? idValue = await idCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                        if (idValue != null && idValue is not DBNull)
+                            connectionId = Convert.ToInt64(idValue, CultureInfo.InvariantCulture);
+                    }
+                    catch
+                    {
+                        // 取不到连接 ID 不影响使用，进程列表里只是不能标记当前会话
+                    }
                     string db = (profile.Database ?? "").Trim();
-                    return new DbMysqlSession(alc, conn, version, db.Length == 0 ? null : db, profile.ReadOnly);
+                    return new DbMysqlSession(alc, conn, version, db.Length == 0 ? null : db, profile.ReadOnly, connectionId);
                 }
                 catch
                 {

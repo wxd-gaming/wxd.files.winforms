@@ -1350,17 +1350,17 @@ namespace wxd.files.wpf
             SetStatus($"已打开 {database} 的{DbOpsCatalog.Label(kind)}浏览", false, true);
         }
 
-        /// <summary>服务器级会话/进程列表：新开 SQL 页签直接执行 SHOW FULL PROCESSLIST（需要 PROCESS 权限）。</summary>
+        /// <summary>服务器级会话/进程列表：打开独立窗口，可筛选并 KILL 查询或连接（需要 PROCESS / 相应权限）。</summary>
         private void ShowProcessList()
         {
-            if (_session == null)
+            var session = _session;
+            if (session == null)
             {
                 SetStatus("请先连接数据库", true);
                 return;
             }
-            var view = OpenSqlTab();
-            view.SetSql(DbOpsCatalog.ProcessListSql);
-            _ = view.RunAsync();
+            DbProcessDialog.Show(this, session, _gate);
+            SetStatus("已关闭会话与进程列表", false, true);
         }
 
         /// <summary>表/视图右键的「生成语句」子菜单：SELECT 走列清单，写操作走占位符，不拼任何真实值。</summary>

@@ -135,6 +135,7 @@ internal static class Program
         HttpParamTests.Run(failures);
         HttpBodySwitchTests.Run(failures);
         DbSqlTests.Run(failures);
+        DbAdminTests.Run(failures);
         DbGridVirtualTests.Run(failures);
 
         if (failures.Count == 0)
