@@ -87,6 +87,21 @@ internal static class DbGridVirtualTests
         Check(failures, grid.HasChanges, "窗口重建后未提交修改应保留");
         Check(failures, string.Equals(Convert.ToString(result.Rows[editRow][editCol]), "123456", StringComparison.Ordinal),
             "窗口重建后已提交到内存的值不应被还原");
+
+        // 行数很少（宿主高度小于视口）时，行必须紧贴表头下方，不能被默认 Stretch 垂直居中到视口中间
+        var small = new DbQueryResult();
+        for (int c = 0; c < colCount; c++)
+            small.Columns.Add(new DbResultColumn { Name = "c" + c, DataType = "int" });
+        for (int r = 0; r < 3; r++)
+            small.Rows.Add(new object?[] { r, r + 1, r + 2, r + 3 });
+        var smallGrid = new DbResultGrid();
+        Layout(smallGrid, 900, 600);
+        smallGrid.SetResult(small);
+        Layout(smallGrid, 900, 600);
+        Check(failures, smallGrid.RenderedRowCount == 3, $"3 行结果应全部渲染，实际 {smallGrid.RenderedRowCount}");
+        double top = smallGrid.FirstRenderedRowTop;
+        Check(failures, !double.IsNaN(top) && top < 60,
+            $"少量数据的首行应紧贴表头下方（y<60），实际 y={top:F1}");
     }
 
     private static void Layout(FrameworkElement element, double width, double height)

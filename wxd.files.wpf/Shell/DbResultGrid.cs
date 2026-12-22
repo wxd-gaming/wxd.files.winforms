@@ -148,7 +148,13 @@ namespace wxd.files.wpf
                 Focusable = false
             };
             _bodyScroll.SetResourceReference(BackgroundProperty, "Tk.Surface");
-            _rowsHost = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
+            // 宿主高度 = 视图行数 × 行高（可能小于视口）：必须顶对齐，否则默认 Stretch 在显式高度下会把内容垂直居中，
+            // 行数少时表格行就会悬在空白中间，和表头之间出现大片空白。
+            _rowsHost = new Grid
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top
+            };
             _rowsPanel = new StackPanel
             {
                 Orientation = Orientation.Vertical,
@@ -220,6 +226,11 @@ namespace wxd.files.wpf
 
         /// <summary>渲染窗口的起始视图行号。</summary>
         internal int FirstRenderedViewRow => _firstView;
+
+        /// <summary>首行相对于本控件的纵向位置，供回归测试校验行紧贴表头下方（不被垂直居中）。</summary>
+        internal double FirstRenderedRowTop => _rowBorders.Count > 0
+            ? _rowBorders[0].TranslatePoint(new Point(0, 0), this).Y
+            : double.NaN;
 
         /// <summary>把某个视图行滚进可视区并补齐窗口。</summary>
         internal void ScrollToViewRow(int viewIndex) => EnsureViewRowVisible(viewIndex);
