@@ -1067,7 +1067,8 @@ namespace wxd.files.wpf
                 {
                     Name = c.Name,
                     Type = c.ColumnType,
-                    IsPrimaryKey = c.IsPrimaryKey
+                    IsPrimaryKey = c.IsPrimaryKey,
+                    Comment = c.Comment ?? ""
                 });
                 _lblFieldCount.Text = $"{columns.Count} 字段";
                 _columnsLoaded = true;

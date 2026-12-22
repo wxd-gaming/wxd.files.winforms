@@ -8,12 +8,14 @@ using wxd.files.winforms;
 
 namespace wxd.files.wpf
 {
-    /// <summary>结果网格列头要展示的列元数据（名称 / 类型 / 是否主键）。</summary>
+    /// <summary>结果网格列头要展示的列元数据（名称 / 类型 / 是否主键 / 列备注）。</summary>
     internal sealed class DbGridColumn
     {
         public string Name { get; init; } = "";
         public string Type { get; init; } = "";
         public bool IsPrimaryKey { get; init; }
+        /// <summary>字段备注/列注释；无备注时为空串。</summary>
+        public string Comment { get; init; } = "";
     }
 
     /// <summary>底部状态栏要显示的上下文信息（当前页签提供）。</summary>

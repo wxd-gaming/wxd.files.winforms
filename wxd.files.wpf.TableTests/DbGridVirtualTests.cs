@@ -102,6 +102,30 @@ internal static class DbGridVirtualTests
         double top = smallGrid.FirstRenderedRowTop;
         Check(failures, !double.IsNaN(top) && top < 60,
             $"少量数据的首行应紧贴表头下方（y<60），实际 y={top:F1}");
+
+        // 字段备注：表头第三行显示列备注（换行压成单行），无备注列不显示；表头 ToolTip 带完整注释；表头相应增高
+        var annotated = new DbQueryResult();
+        annotated.Columns.Add(new DbResultColumn { Name = "id", DataType = "bigint" });
+        annotated.Columns.Add(new DbResultColumn { Name = "name", DataType = "varchar(32)" });
+        annotated.Rows.Add(new object?[] { 1, "a" });
+        var metas = new List<DbGridColumn>
+        {
+            new() { Name = "id", Type = "bigint", IsPrimaryKey = true, Comment = "用户编号\n主键" },
+            new() { Name = "name", Type = "varchar(32)", Comment = "" }
+        };
+        var annotatedGrid = new DbResultGrid();
+        Layout(annotatedGrid, 900, 600);
+        annotatedGrid.SetResult(annotated, metas);
+        Layout(annotatedGrid, 900, 600);
+        Check(failures, annotatedGrid.HeaderCommentText(0) == "用户编号 主键",
+            $"有备注的列头应显示备注且换行压成空格，实际「{annotatedGrid.HeaderCommentText(0)}」");
+        Check(failures, annotatedGrid.HeaderCommentText(1) == "",
+            $"无备注的列不应显示备注文本，实际「{annotatedGrid.HeaderCommentText(1)}」");
+        string headerTip = annotatedGrid.HeaderToolTipText(0);
+        Check(failures, headerTip.Contains("注释：用户编号") && headerTip.Contains("id"),
+            "列头 ToolTip 应包含列名与完整注释：" + headerTip);
+        Check(failures, annotatedGrid.HeaderHostHeight > 40,
+            $"存在列备注时表头应增高以容纳第三行，实际高度 {annotatedGrid.HeaderHostHeight:F1}");
     }
 
     private static void Layout(FrameworkElement element, double width, double height)

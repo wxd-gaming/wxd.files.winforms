@@ -71,6 +71,7 @@ namespace wxd.files.wpf
         private readonly List<List<Border>> _rowCellBorders = new();
         private readonly List<Border> _headerCells = new();
         private readonly List<TextBlock> _headerIndicators = new();
+        private readonly List<TextBlock?> _headerComments = new();
         private readonly List<int> _view = new();
         private readonly Dictionary<int, Dictionary<int, object?>> _originalValues = new();
         private readonly HashSet<int> _newRows = new();
@@ -231,6 +232,19 @@ namespace wxd.files.wpf
         internal double FirstRenderedRowTop => _rowBorders.Count > 0
             ? _rowBorders[0].TranslatePoint(new Point(0, 0), this).Y
             : double.NaN;
+
+        /// <summary>第 column 列（从 0 起，不含行号列）表头显示的备注文本，供回归测试观察。</summary>
+        internal string HeaderCommentText(int column) => column >= 0 && column < _headerComments.Count
+            ? _headerComments[column]?.Text ?? ""
+            : "";
+
+        /// <summary>第 column 列表头 ToolTip，供回归测试观察。</summary>
+        internal string HeaderToolTipText(int column) => column >= 0 && column < _headerCells.Count
+            ? _headerCells[column].ToolTip as string ?? ""
+            : "";
+
+        /// <summary>当前表头区高度，供回归测试观察备注是否撑高了表头。</summary>
+        internal double HeaderHostHeight => _headerHost.Height;
 
         /// <summary>把某个视图行滚进可视区并补齐窗口。</summary>
         internal void ScrollToViewRow(int viewIndex) => EnsureViewRowVisible(viewIndex);
@@ -908,6 +922,7 @@ namespace wxd.files.wpf
             _headerPanel.Children.Clear();
             _headerCells.Clear();
             _headerIndicators.Clear();
+            _headerComments.Clear();
             _rowBorders.Clear();
             _rowCells.Clear();
             _rowCellBorders.Clear();
@@ -952,6 +967,7 @@ namespace wxd.files.wpf
                 string name = result.Columns[c].Name;
                 string type = result.Columns[c].DataType ?? "";
                 bool pk = false;
+                string comment = "";
                 if (columns != null)
                 {
                     foreach (var meta in columns)
@@ -959,10 +975,11 @@ namespace wxd.files.wpf
                         if (!string.Equals(meta.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
                         if (!string.IsNullOrEmpty(meta.Type)) type = meta.Type;
                         pk = meta.IsPrimaryKey;
+                        comment = meta.Comment ?? "";
                         break;
                     }
                 }
-                list.Add(new DbGridColumn { Name = name, Type = type, IsPrimaryKey = pk });
+                list.Add(new DbGridColumn { Name = name, Type = type, IsPrimaryKey = pk, Comment = comment });
             }
             return list;
         }
@@ -1079,6 +1096,7 @@ namespace wxd.files.wpf
             _rowsPanel.Children.Clear();
             _headerCells.Clear();
             _headerIndicators.Clear();
+            _headerComments.Clear();
             _rowBorders.Clear();
             _rowCells.Clear();
             _rowCellBorders.Clear();
@@ -1090,9 +1108,13 @@ namespace wxd.files.wpf
 
             _rowHeight = Theme.P.RowHeight + 4;
             bool hasTypes = false;
+            bool hasComments = false;
             foreach (var col in _columns)
-                if (!string.IsNullOrEmpty(col.Type)) { hasTypes = true; break; }
-            double headerHeight = hasTypes ? Theme.P.RowHeight + 16 : Theme.P.RowHeight + 6;
+            {
+                if (!hasTypes && !string.IsNullOrEmpty(col.Type)) hasTypes = true;
+                if (!hasComments && !string.IsNullOrWhiteSpace(col.Comment)) hasComments = true;
+            }
+            double headerHeight = Theme.P.RowHeight + 6 + (hasTypes ? 10 : 0) + (hasComments ? 16 : 0);
             _headerHost.Height = headerHeight;
             _columnWidths = ComputeColumnWidths(_result);
 
@@ -1104,12 +1126,13 @@ namespace wxd.files.wpf
             // 滚动范围只由视图行数决定，与当前渲染了哪些行无关，滚动时偏移才不会跳。
             _rowsHost.Height = _view.Count * _rowHeight;
 
-            _headerPanel.Children.Add(MakeHeaderCell("#", null, false, RowNumberColWidth, headerHeight, -1));
+            _headerPanel.Children.Add(MakeHeaderCell("#", null, null, false, RowNumberColWidth, headerHeight, -1));
             for (int c = 0; c < _columns.Count; c++)
                 _headerPanel.Children.Add(MakeHeaderCell(_columns[c].Name,
                     _columns[c].IsPrimaryKey && !string.IsNullOrEmpty(_columns[c].Type)
                         ? _columns[c].Type + " · PK"
                         : _columns[c].Type,
+                    _columns[c].Comment,
                     _columns[c].IsPrimaryKey, _columnWidths[c], headerHeight, c));
             UpdateHeaderIndicators();
 
@@ -1340,7 +1363,8 @@ namespace wxd.files.wpf
             }
         }
 
-        private Border MakeHeaderCell(string name, string? type, bool isPrimaryKey, double width, double height, int column)
+        private Border MakeHeaderCell(string name, string? type, string? comment, bool isPrimaryKey,
+            double width, double height, int column)
         {
             var cell = new Border
             {
@@ -1406,8 +1430,24 @@ namespace wxd.files.wpf
                 stack.Children.Add(typeText);
             }
             host.Children.Add(stack);
+            TextBlock? commentText = null;
+            string shownComment = SingleLineComment(comment);
+            if (shownComment.Length > 0)
+            {
+                commentText = new TextBlock
+                {
+                    Text = shownComment,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                commentText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+                commentText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+                commentText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+                stack.Children.Add(commentText);
+            }
             if (column >= 0)
             {
+                _headerComments.Add(commentText);
                 // 列宽拖拽手柄：贴右边缘，拖动时只改这一列并同步表头与所有行
                 var grip = new Thumb
                 {
@@ -1438,9 +1478,10 @@ namespace wxd.files.wpf
                     };
                 }
                 cell.MouseRightButtonDown += (_, _) => { _contextColumn = column; _contextRowIndex = -1; };
-                cell.ToolTip = string.IsNullOrEmpty(type)
-                    ? name
-                    : $"{name} ({type})" + (isPrimaryKey ? " · 主键" : "");
+                string tip = string.IsNullOrEmpty(type) ? name : $"{name} ({type})";
+                if (isPrimaryKey) tip += " · 主键";
+                if (!string.IsNullOrWhiteSpace(comment)) tip += "\n注释：" + comment.Trim();
+                cell.ToolTip = tip;
             }
             else
             {
@@ -1497,6 +1538,9 @@ namespace wxd.files.wpf
                     MeasureUi(_columns[c].Name, bold: true) + 26 + IndicatorReserve());
                 if (!string.IsNullOrEmpty(_columns[c].Type))
                     max = Math.Max(max, MeasureUi(_columns[c].Type, bold: false) + 26);
+                string comment = SingleLineComment(_columns[c].Comment);
+                if (comment.Length > 0)
+                    max = Math.Max(max, Math.Min(MaxColWidth, MeasureUi(comment, bold: false) + 26));
                 for (int r = 0; r < sampleRows; r++)
                 {
                     object? value = ValueAt(result.Rows[r], c);
@@ -1515,6 +1559,29 @@ namespace wxd.files.wpf
         }
 
         private double IndicatorReserve() => ClientSort || HeaderClicked != null ? 16 : 0;
+
+        /// <summary>列备注在表头只占一行：把换行/连续空白压成单个空格，过长由 CharacterEllipsis 截断。</summary>
+        private static string SingleLineComment(string? comment)
+        {
+            if (string.IsNullOrWhiteSpace(comment)) return "";
+            var sb = new StringBuilder(comment.Length);
+            bool pendingSpace = false;
+            foreach (char ch in comment.Trim())
+            {
+                if (char.IsWhiteSpace(ch))
+                {
+                    pendingSpace = sb.Length > 0;
+                    continue;
+                }
+                if (pendingSpace)
+                {
+                    sb.Append(' ');
+                    pendingSpace = false;
+                }
+                sb.Append(ch);
+            }
+            return sb.ToString();
+        }
 
         private static double MeasureMono(string? text)
         {
