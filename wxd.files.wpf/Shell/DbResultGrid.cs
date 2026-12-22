@@ -51,10 +51,18 @@ namespace wxd.files.wpf
         private const double MaxColWidth = 380;
         private const double RowNumberColWidth = 46;
 
+        /// <summary>可视区上下各多渲染的行数：滚动时不必每移动一行就重建窗口。</summary>
+        private const int OverscanRows = 12;
+
+        /// <summary>视口高度未知（首次布局前）时先渲染的行数。</summary>
+        private const int FallbackWindowRows = 40;
+
         private readonly Border _headerHost;
         private readonly ScrollViewer _headerScroll;
         private readonly StackPanel _headerPanel;
         private readonly ScrollViewer _bodyScroll;
+        /// <summary>撑开滚动范围的空壳：高度 = 视图行数 × 行高，与实际渲染了多少行无关。</summary>
+        private readonly Grid _rowsHost;
         private readonly StackPanel _rowsPanel;
         private readonly Border _messageHost;
         private readonly TextBlock _messageText;
@@ -86,6 +94,12 @@ namespace wxd.files.wpf
         private int _focusRow = -1;
         private int _focusCol = -1;
         private Border? _focusCell;
+        /// <summary>当前渲染窗口的起始视图行号；_rowBorders/_rowCells/_rowCellBorders 只装窗口内的行。</summary>
+        private int _firstView;
+        /// <summary>本轮渲染用的行高（视口与滚动偏移都按它换算成行号）。</summary>
+        private double _rowHeight;
+        /// <summary>窗口重建中：期间忽略滚动回调，避免重建触发的滚动事件再进一次。</summary>
+        private bool _renderingWindow;
 
         public DbResultGrid()
         {
@@ -134,13 +148,17 @@ namespace wxd.files.wpf
                 Focusable = false
             };
             _bodyScroll.SetResourceReference(BackgroundProperty, "Tk.Surface");
+            _rowsHost = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
             _rowsPanel = new StackPanel
             {
                 Orientation = Orientation.Vertical,
-                HorizontalAlignment = HorizontalAlignment.Left
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top
             };
-            _bodyScroll.Content = _rowsPanel;
+            _rowsHost.Children.Add(_rowsPanel);
+            _bodyScroll.Content = _rowsHost;
             _bodyScroll.ScrollChanged += OnBodyScrollChanged;
+            _bodyScroll.SizeChanged += (_, _) => UpdateWindow(force: false);
             bodyArea.Children.Add(_bodyScroll);
 
             _messageHost = new Border
@@ -191,6 +209,20 @@ namespace wxd.files.wpf
         internal bool ClientSort { get; set; }
 
         internal int SelectedRowIndex => _selectedRow;
+
+        // ---- 以下几项只给回归测试观察窗口化渲染状态用，界面逻辑不依赖它们 ----
+
+        /// <summary>当前视图行数（过滤与排序之后）。</summary>
+        internal int ViewRowCount => _view.Count;
+
+        /// <summary>当前实际渲染出来的行数（窗口化后远小于视图行数）。</summary>
+        internal int RenderedRowCount => _rowBorders.Count;
+
+        /// <summary>渲染窗口的起始视图行号。</summary>
+        internal int FirstRenderedViewRow => _firstView;
+
+        /// <summary>把某个视图行滚进可视区并补齐窗口。</summary>
+        internal void ScrollToViewRow(int viewIndex) => EnsureViewRowVisible(viewIndex);
 
         internal object?[]? SelectedRow
         {
@@ -439,7 +471,7 @@ namespace wxd.files.wpf
             if (view >= 0)
             {
                 SelectRow(view);
-                if (view < _rowBorders.Count) _rowBorders[view].BringIntoView();
+                EnsureViewRowVisible(view);
             }
         }
 
@@ -512,10 +544,13 @@ namespace wxd.files.wpf
         {
             if (!CanEditCell(row, col)) return false;
             int view = _view.IndexOf(row);
-            if (view < 0 || view >= _rowCellBorders.Count) return false;
-            if (col < 0 || col >= _rowCellBorders[view].Count) return false;
+            if (view < 0) return false;
             if (_editCell != null && _editRow == row && _editCol == col) return true;
             CloseEdit(cancel: true);
+            // 目标行可能还没渲染（滚出窗口），先滚进可视区并补窗口。
+            EnsureViewRowVisible(view);
+            int local = LocalIndex(view);
+            if (local < 0 || col < 0 || col >= _rowCellBorders[local].Count) return false;
 
             object? value = CurrentValue(row, col);
             var box = new TextBox
@@ -535,7 +570,7 @@ namespace wxd.files.wpf
             box.LostFocus += (_, _) => { if (ReferenceEquals(_editBox, box)) CommitEdit(reopenOnError: false); };
 
             _editBox = box;
-            _editCell = _rowCellBorders[view][col];
+            _editCell = _rowCellBorders[local][col];
             _editHost = _editCell.Child as UIElement;
             _editRow = row;
             _editCol = col;
@@ -662,8 +697,9 @@ namespace wxd.files.wpf
                 _editHost = null;
                 return;
             }
-            if (view >= 0 && view < _rowCells.Count && col >= 0 && col < _rowCells[view].Count)
-                cell.Child = _rowCells[view][col];
+            int local = LocalIndex(view);
+            if (local >= 0 && col >= 0 && col < _rowCells[local].Count)
+                cell.Child = _rowCells[local][col];
             else
                 cell.Child = null;
         }
@@ -837,6 +873,9 @@ namespace wxd.files.wpf
         {
             if (Math.Abs(_headerScroll.HorizontalOffset - _bodyScroll.HorizontalOffset) > 0.1)
                 _headerScroll.ScrollToHorizontalOffset(_bodyScroll.HorizontalOffset);
+            // 纵向滚动只换渲染窗口，滚动范围由 _rowsHost.Height 撑住，偏移不会因为重建而跳。
+            if (e.VerticalChange != 0 || e.ViewportHeightChange != 0 || e.ExtentHeightChange != 0)
+                UpdateWindow(force: false);
         }
 
         internal void ShowMessage(string text) => ShowMessageCore(text, keepResult: false);
@@ -861,6 +900,9 @@ namespace wxd.files.wpf
             _rowBorders.Clear();
             _rowCells.Clear();
             _rowCellBorders.Clear();
+            _firstView = 0;
+            _rowHeight = 0;
+            _rowsHost.Height = 0;
             _focusCell = null;
             _view.Clear();
             _columnWidths = Array.Empty<double>();
@@ -888,7 +930,7 @@ namespace wxd.files.wpf
                 ShowMessageCore("查询成功，无数据", keepResult: true);
                 return;
             }
-            RenderResult();
+            RenderResult(resetScroll: true);
         }
 
         private static List<DbGridColumn> BuildColumns(DbQueryResult result, IReadOnlyList<DbGridColumn>? columns)
@@ -1008,7 +1050,8 @@ namespace wxd.files.wpf
             => value is byte or sbyte or short or ushort or int or uint or long or ulong
                 or float or double or decimal;
 
-        private void RenderResult()
+        /// <summary>重建表头、列宽与滚动范围，再按视口渲染窗口行。resetScroll=true 时回到左上角。</summary>
+        private void RenderResult(bool resetScroll = false)
         {
             if (_result == null || !_result.HasResultSet) return;
             CloseEdit(cancel: true);
@@ -1028,12 +1071,13 @@ namespace wxd.files.wpf
             _rowBorders.Clear();
             _rowCells.Clear();
             _rowCellBorders.Clear();
+            _firstView = 0;
             _focusCell = null;
             _selectedRow = -1;
             _contextColumn = -1;
             _contextRowIndex = -1;
 
-            double rowHeight = Theme.P.RowHeight + 4;
+            _rowHeight = Theme.P.RowHeight + 4;
             bool hasTypes = false;
             foreach (var col in _columns)
                 if (!string.IsNullOrEmpty(col.Type)) { hasTypes = true; break; }
@@ -1045,6 +1089,9 @@ namespace wxd.files.wpf
             foreach (double w in _columnWidths) totalWidth += w;
             _headerPanel.Width = totalWidth;
             _rowsPanel.Width = totalWidth;
+            _rowsHost.Width = totalWidth;
+            // 滚动范围只由视图行数决定，与当前渲染了哪些行无关，滚动时偏移才不会跳。
+            _rowsHost.Height = _view.Count * _rowHeight;
 
             _headerPanel.Children.Add(MakeHeaderCell("#", null, false, RowNumberColWidth, headerHeight, -1));
             for (int c = 0; c < _columns.Count; c++)
@@ -1055,10 +1102,93 @@ namespace wxd.files.wpf
                     _columns[c].IsPrimaryKey, _columnWidths[c], headerHeight, c));
             UpdateHeaderIndicators();
 
-            for (int v = 0; v < _view.Count; v++)
+            if (resetScroll)
             {
-                int viewIndex = v;
-                int rowIndex = _view[v];
+                _bodyScroll.ScrollToVerticalOffset(0);
+                _headerScroll.ScrollToHorizontalOffset(0);
+            }
+            UpdateWindow(force: true);
+        }
+
+        /// <summary>视图行是否落在当前渲染窗口内。</summary>
+        private bool IsRendered(int viewIndex)
+            => viewIndex >= _firstView && viewIndex - _firstView < _rowBorders.Count;
+
+        /// <summary>视图行在窗口列表里的下标；未渲染时返回 -1。</summary>
+        private int LocalIndex(int viewIndex) => IsRendered(viewIndex) ? viewIndex - _firstView : -1;
+
+        /// <summary>按滚动位置补齐窗口：可视区上下各留 OverscanRows 行，够用就不动。</summary>
+        private void UpdateWindow(bool force)
+        {
+            if (_renderingWindow) return;
+            if (_result == null || _view.Count == 0 || _rowHeight <= 0) return;
+            double viewport = _bodyScroll.ViewportHeight;
+            double offset = _bodyScroll.VerticalOffset;
+            double span = viewport > 0 ? viewport : FallbackWindowRows * _rowHeight;
+            int needFirst = Math.Max(0, (int)Math.Floor(offset / _rowHeight) - OverscanRows);
+            int needLast = Math.Min(_view.Count - 1,
+                (int)Math.Floor((offset + span) / _rowHeight) + OverscanRows);
+            if (needLast < needFirst) needLast = needFirst;
+            if (!force && needFirst >= _firstView && needLast < _firstView + _rowBorders.Count) return;
+            RenderWindow(needFirst, needLast - needFirst + 1);
+        }
+
+        /// <summary>只渲染 [first, first+count) 这段视图行；选中与焦点视觉在重建后补上。</summary>
+        private void RenderWindow(int first, int count)
+        {
+            if (_result == null || _view.Count == 0 || _renderingWindow) return;
+            // 滚走之前先把编辑框里的值落盘，否则窗口重建会把输入丢掉。
+            if (_editBox != null) CommitEdit(reopenOnError: false);
+            first = Math.Clamp(first, 0, _view.Count - 1);
+            count = Math.Clamp(count, 0, _view.Count - first);
+
+            _renderingWindow = true;
+            try
+            {
+                _rowsPanel.Children.Clear();
+                _rowBorders.Clear();
+                _rowCells.Clear();
+                _rowCellBorders.Clear();
+                _firstView = first;
+                _focusCell = null;
+                _rowsPanel.Margin = new Thickness(0, first * _rowHeight, 0, 0);
+
+                for (int v = first; v < first + count; v++) BuildRow(v);
+            }
+            finally
+            {
+                _renderingWindow = false;
+            }
+
+            if (IsRendered(_selectedRow)) ApplyRowSelected(_selectedRow, true);
+            ApplyFocusVisual();
+        }
+
+        /// <summary>把某一视图行滚进可视区；行还没渲染出来就补窗口。</summary>
+        private void EnsureViewRowVisible(int viewIndex)
+        {
+            if (viewIndex < 0 || viewIndex >= _view.Count) return;
+            double height = _rowHeight > 0 ? _rowHeight : Theme.P.RowHeight + 4;
+            double top = viewIndex * height;
+            double bottom = top + height;
+            double offset = _bodyScroll.VerticalOffset;
+            double viewport = _bodyScroll.ViewportHeight;
+            if (viewport > 0)
+            {
+                if (top < offset) _bodyScroll.ScrollToVerticalOffset(top);
+                else if (bottom > offset + viewport) _bodyScroll.ScrollToVerticalOffset(bottom - viewport);
+            }
+            if (!IsRendered(viewIndex)) UpdateWindow(force: true);
+        }
+
+        /// <summary>构建一行（行号列 + 各列单元格）并挂进窗口列表。</summary>
+        private void BuildRow(int viewIndex)
+        {
+            if (_result == null || viewIndex < 0 || viewIndex >= _view.Count) return;
+            double rowHeight = _rowHeight > 0 ? _rowHeight : Theme.P.RowHeight + 4;
+            // 原来整表渲染时的循环体，现在由窗口按需逐行调用。
+            {
+                int rowIndex = _view[viewIndex];
                 object?[] row = _result.Rows[rowIndex];
                 bool isNew = _newRows.Contains(rowIndex);
                 bool isDeleted = _deletedRows.Contains(rowIndex);
@@ -1197,9 +1327,6 @@ namespace wxd.files.wpf
                 _rowCells.Add(texts);
                 _rowCellBorders.Add(borders);
             }
-
-            _bodyScroll.ScrollToHome();
-            _headerScroll.ScrollToHorizontalOffset(0);
         }
 
         private Border MakeHeaderCell(string name, string? type, bool isPrimaryKey, double width, double height, int column)
@@ -1325,6 +1452,7 @@ namespace wxd.files.wpf
             foreach (double w in _columnWidths) total += w;
             _headerPanel.Width = total;
             _rowsPanel.Width = total;
+            _rowsHost.Width = total;
         }
 
         private void OnHeaderClick(int column)
@@ -1430,13 +1558,14 @@ namespace wxd.files.wpf
             return host;
         }
 
-        /// <summary>只重画一格：文本、NULL 斜体、修改底色与三角标记。</summary>
+        /// <summary>只重画一格：文本、NULL 斜体、修改底色与三角标记。行不在渲染窗口内时跳过（窗口重建会重画）。</summary>
         private void RefreshCellVisual(int viewIndex, int rowIndex, int col)
         {
-            if (viewIndex < 0 || viewIndex >= _rowCells.Count) return;
-            if (col < 0 || col >= _rowCells[viewIndex].Count) return;
-            TextBlock tb = _rowCells[viewIndex][col];
-            Border cell = _rowCellBorders[viewIndex][col];
+            int local = LocalIndex(viewIndex);
+            if (local < 0) return;
+            if (col < 0 || col >= _rowCells[local].Count) return;
+            TextBlock tb = _rowCells[local][col];
+            Border cell = _rowCellBorders[local][col];
             object? value = CurrentValue(rowIndex, col);
             bool isNull = DbValueFormatter.IsNull(value);
             string formatted = isNull ? "NULL" : DbValueFormatter.Format(value);
@@ -1457,12 +1586,12 @@ namespace wxd.files.wpf
 
         private void SelectRow(int index)
         {
-            if (index < 0 || index >= _rowBorders.Count) return;
+            if (index < 0 || index >= _view.Count) return;
             if (_selectedRow == index) return;
-            if (_selectedRow >= 0 && _selectedRow < _rowBorders.Count)
-                ApplyRowSelected(_selectedRow, false);
+            int previous = _selectedRow;
             _selectedRow = index;
-            ApplyRowSelected(index, true);
+            if (IsRendered(previous)) ApplyRowSelected(previous, false);
+            if (IsRendered(index)) ApplyRowSelected(index, true);
         }
 
         /// <summary>行底色资源键：皮肤开了斑马纹就隔行用 Tk.Zebra，否则统一 Tk.Surface。</summary>
@@ -1471,10 +1600,11 @@ namespace wxd.files.wpf
 
         private void ApplyRowSelected(int index, bool selected)
         {
-            if (index < 0 || index >= _rowBorders.Count) return;
-            _rowBorders[index].SetResourceReference(Border.BackgroundProperty,
+            int local = LocalIndex(index);
+            if (local < 0) return;
+            _rowBorders[local].SetResourceReference(Border.BackgroundProperty,
                 selected ? "Tk.Selection" : RowBackgroundKey(index));
-            var texts = _rowCells[index];
+            var texts = _rowCells[local];
             foreach (var tb in texts)
             {
                 if (selected)
@@ -1551,7 +1681,7 @@ namespace wxd.files.wpf
         /// <summary>一屏能放下的行数（至少 1），用于 PageUp / PageDown 的步长。</summary>
         private int PageStep()
         {
-            double rowHeight = Theme.P.RowHeight + 4;
+            double rowHeight = _rowHeight > 0 ? _rowHeight : Theme.P.RowHeight + 4;
             if (rowHeight <= 0 || _bodyScroll.ViewportHeight <= 0) return 10;
             return Math.Max(1, (int)(_bodyScroll.ViewportHeight / rowHeight) - 1);
         }
@@ -1563,7 +1693,7 @@ namespace wxd.files.wpf
             SelectRow(viewIndex);
             _focusRow = _view[viewIndex];
             if (_focusCol < 0 && _columns.Count > 0) _focusCol = 0;
-            if (viewIndex < _rowBorders.Count) _rowBorders[viewIndex].BringIntoView();
+            EnsureViewRowVisible(viewIndex);
             ApplyFocusVisual();
         }
 
@@ -1573,9 +1703,10 @@ namespace wxd.files.wpf
             if (_columns.Count == 0) return;
             int col = _focusCol < 0 ? 0 : Math.Clamp(_focusCol + step, 0, _columns.Count - 1);
             _focusCol = col;
-            if (_selectedRow >= 0 && _selectedRow < _rowCellBorders.Count)
+            int local = LocalIndex(_selectedRow);
+            if (local >= 0)
             {
-                var cells = _rowCellBorders[_selectedRow];
+                var cells = _rowCellBorders[local];
                 if (col < cells.Count) cells[col].BringIntoView();
             }
             ApplyFocusVisual();
@@ -1592,8 +1723,9 @@ namespace wxd.files.wpf
             }
             if (_focusRow < 0 || _focusCol < 0) return;
             int viewIndex = _view.IndexOf(_focusRow);
-            if (viewIndex < 0 || viewIndex >= _rowCellBorders.Count) return;
-            var cells = _rowCellBorders[viewIndex];
+            int local = LocalIndex(viewIndex);
+            if (local < 0) return;
+            var cells = _rowCellBorders[local];
             if (_focusCol >= cells.Count) return;
             _focusCell = cells[_focusCol];
             _focusCell.SetResourceReference(Border.BorderBrushProperty, "Tk.Accent");
