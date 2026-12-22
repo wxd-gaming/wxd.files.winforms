@@ -47,17 +47,24 @@ namespace wxd.files.wpf
                 OutDir = outDir;
                 ScreenDir = Path.Combine(outDir, "screens");
                 Directory.CreateDirectory(ScreenDir);
+                string progress = Path.Combine(outDir, "progress.log");
+                try { File.WriteAllText(progress, $"start {DateTime.Now:HH:mm:ss}\r\n"); } catch { }
                 _log.AppendLine($"数据库实时验收 {DateTime.Now:yyyy-MM-dd HH:mm:ss}  进程 {(Environment.Is64BitProcess ? "x64" : "x86")}");
                 _log.AppendLine("路径 " + AppContext.BaseDirectory);
             }
 
-            public void Section(string title) => _log.AppendLine().AppendLine("## " + title);
+            public void Section(string title)
+            {
+                _log.AppendLine().AppendLine("## " + title);
+                try { File.AppendAllText(Path.Combine(OutDir, "progress.log"), "## " + title + "\r\n"); } catch { }
+            }
             public void Line(string text) => _log.AppendLine("  " + text);
 
             public void Check(bool ok, string what)
             {
                 Checks++;
                 _log.AppendLine((ok ? "  [通过] " : "  [失败] ") + what);
+                try { File.AppendAllText(Path.Combine(OutDir, "progress.log"), (ok ? "[通过] " : "[失败] ") + what + "\r\n"); } catch { }
                 if (!ok) Failures.Add(what);
             }
 
@@ -163,6 +170,7 @@ namespace wxd.files.wpf
                 {
                     await RunDataLayerAsync(r, profile, password, database);
                     await RunUiAsync(r, profile, password, database);
+                    await RunConnectionDialogAsync(r, profile, password, database);
                 }
             }
             catch (Exception ex)
@@ -600,18 +608,23 @@ namespace wxd.files.wpf
                 });
                 DbSqlFileRunDialog.Show(win, session, host.Gate, backupFile, currentDb, "wxd_restore");
                 await restoreDrive;
-                var restoreCount = await session.ExecuteSqlAsync("SELECT COUNT(*) FROM wxd_restore.orders");
+                await PumpAsync(200);
+                var restoreCount = await host.Gate.RunAsync(c => session.ExecuteSqlAsync("SELECT COUNT(*) FROM wxd_restore.orders", 1, c), CancellationToken.None);
                 r.Check(Convert.ToInt64(restoreCount.Statements[0].Result.Rows[0][0]) == 5,
                     "恢复到 wxd_restore 后 orders 行数为 5");
-                var restoreView = await session.ExecuteSqlAsync(
-                    "SELECT COUNT(*) FROM information_schema.views WHERE table_schema='wxd_restore' AND table_name='v_order_summary'");
+                var restoreView = await host.Gate.RunAsync(c => session.ExecuteSqlAsync(
+                    "SELECT COUNT(*) FROM information_schema.views WHERE table_schema='wxd_restore' AND table_name='v_order_summary'", 1, c), CancellationToken.None);
                 r.Check(Convert.ToInt64(restoreView.Statements[0].Result.Rows[0][0]) == 1, "恢复后视图 v_order_summary 存在");
-                var dbAfter = await session.ExecuteSqlAsync("SELECT DATABASE()");
+                var dbAfter = await host.Gate.RunAsync(c => session.ExecuteSqlAsync("SELECT DATABASE()", 1, c), CancellationToken.None);
                 r.Check(string.Equals(Convert.ToString(dbAfter.Statements[0].Result.Rows[0][0]), currentDb, StringComparison.OrdinalIgnoreCase),
                     "恢复结束后会话切回原当前库 " + currentDb);
 
                 // 执行 SQL 文件（普通模式）
                 string scriptFile = Path.Combine(artifactDir, "accept-script.sql");
+                await host.Gate.RunAsync(async c =>
+                {
+                    await session.ExecuteRawAsync("DELETE FROM `wxd_accept2`.`audit_log` WHERE note = '脚本执行验收'", 1, c);
+                }, CancellationToken.None);
                 File.WriteAllText(scriptFile,
                     "-- 验收执行脚本\nUSE `wxd_accept2`;\nINSERT INTO `audit_log` (`note`) VALUES ('脚本执行验收');\n",
                     new UTF8Encoding(false));
@@ -626,15 +639,17 @@ namespace wxd.files.wpf
                     r.Check(done, "SQL 文件执行结束");
                     string text = log?.Text ?? "";
                     r.Check(text.Contains("成功 2") && text.Contains("失败 0"), "SQL 文件成功 2 批、失败 0 批");
+                    await WaitUntilAsync(() => !FieldBool(dlg, "_running"), 3000);
                     await PumpAsync(150);
                     await CaptureAsync(r, dlg, "db-live-09-sqlfile-run");
                 });
                 DbSqlFileRunDialog.Show(win, session, host.Gate, scriptFile, database);
                 await scriptDrive;
-                var scriptRows = await session.ExecuteSqlAsync(
-                    "SELECT COUNT(*) FROM wxd_accept2.audit_log WHERE note='脚本执行验收'");
+                await PumpAsync(200);
+                var scriptRows = await host.Gate.RunAsync(c => session.ExecuteSqlAsync(
+                    "SELECT COUNT(*) FROM wxd_accept2.audit_log WHERE note='脚本执行验收'", 1, c), CancellationToken.None);
                 r.Check(Convert.ToInt64(scriptRows.Statements[0].Result.Rows[0][0]) == 1, "SQL 文件内 INSERT 在 MariaDB 生效");
-                await session.ChangeDatabaseAsync(currentDb);
+                await host.Gate.RunAsync(c => session.ChangeDatabaseAsync(currentDb, c), CancellationToken.None);
 
                 // 运维对象（四类真实对象）
                 r.Section("数据库窗口 · 运维对象（真实四类对象）");
@@ -811,6 +826,636 @@ namespace wxd.files.wpf
                     "主窗状态栏提示已导入 3 行：" + importStatus?.Text);
                 var imported = await session.ExecuteSqlAsync("SELECT COUNT(*) FROM wxd_accept.import_target");
                 r.Check(Convert.ToInt64(imported.Statements[0].Result.Rows[0][0]) == 3, "import_target 实际写入 3 行");
+
+                // ==================== 运维对象写操作：新建 / 保存（DROP 再 CREATE）/ 删除 ====================
+                r.Section("数据库窗口 · 运维对象写操作（新建 / 保存 / 删除）");
+                await session.ExecuteRawAsync("DROP PROCEDURE IF EXISTS `wxd_accept`.`sp_acc_ui`", 1);
+                var opsWriteDrive = DriveModalAsync<DbOpsDialog>(r, "运维对象写操作对话框", async dlg =>
+                {
+                    r.Check(string.Equals(FieldValue<object>(dlg, "_kind")?.ToString(), "Procedure", StringComparison.Ordinal),
+                        "按右键所选类型直接打开存储过程页签（不落到默认触发器）");
+                    var list = FindById(dlg, "dbOpsList") as ListBox;
+                    var preview = FindById(dlg, "dbOpsPreview") as TextBox;
+                    var newBtn = FindById(dlg, "dbOpsNew") as Button;
+                    var saveBtn = FindById(dlg, "dbOpsSave") as Button;
+                    var deleteBtn = FindById(dlg, "dbOpsDelete") as Button;
+                    bool listReady = await WaitUntilAsync(() => list != null &&
+                        list.Items.OfType<ListBoxItem>().Any(i => string.Equals(i.Tag as string, "sp_user_total", StringComparison.OrdinalIgnoreCase)), 8000);
+                    r.Check(listReady, "存储过程列表加载包含 sp_user_total");
+
+                    var nameDrive = DriveModalAsync<InputDialog>(r, "新建对象名称输入框", async inp =>
+                    {
+                        var box = FindVisuals<TextBox>(inp).FirstOrDefault();
+                        r.Check(box != null, "新建对象输入框可见");
+                        if (box != null) box.Text = "sp_acc_ui";
+                        await PumpAsync(100);
+                        var ok = FindButtonByContent(inp, "确定");
+                        if (ok != null) ClickButton(ok);
+                    });
+                    if (newBtn != null) ClickButton(newBtn);
+                    await nameDrive;
+                    bool templateReady = await WaitUntilAsync(() => preview != null &&
+                        preview.Text.Contains("CREATE PROCEDURE") && preview.Text.Contains("sp_acc_ui"), 5000);
+                    r.Check(templateReady, "新建后编辑器填入 CREATE PROCEDURE 模板");
+                    r.Check(saveBtn != null && saveBtn.IsEnabled, "新建模板后「保存」可用");
+                    await PumpAsync(150);
+                    await CaptureAsync(r, dlg, "db-live-20-ops-new-template");
+                    if (saveBtn != null) ClickButton(saveBtn);
+                    bool created = await WaitUntilAsync(() => list != null &&
+                        list.Items.OfType<ListBoxItem>().Any(i => string.Equals(i.Tag as string, "sp_acc_ui", StringComparison.OrdinalIgnoreCase)), 8000);
+                    r.Check(created, "保存后新建的 sp_acc_ui 出现在列表");
+                    var createdDb = await session.ExecuteSqlAsync(
+                        "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='wxd_accept' AND ROUTINE_NAME='sp_acc_ui' AND ROUTINE_TYPE='PROCEDURE'");
+                    r.Check(Convert.ToInt64(createdDb.Statements[0].Result.Rows[0][0]) == 1, "数据库中已真实创建存储过程 sp_acc_ui");
+                    bool loadedDdl = await WaitUntilAsync(() => preview != null && preview.Text.Contains("CREATE") && preview.Text.Contains("sp_acc_ui"), 8000);
+                    r.Check(loadedDdl, "新建后自动选中并加载定义");
+
+                    if (preview != null)
+                        preview.Text = "CREATE PROCEDURE `wxd_accept`.`sp_acc_ui`()\nBEGIN\n  SELECT 42;\nEND";
+                    await PumpAsync(150);
+                    r.Check(saveBtn != null && saveBtn.IsEnabled, "修改定义后「保存」可用");
+                    var saveConfirm = DrivePopupAsync(r, "保存存储过程确认框", async popup =>
+                    {
+                        r.Check(popup.Title == "保存存储过程", "保存确认框标题为「保存存储过程」：" + popup.Title);
+                        await PumpAsync(120);
+                        await CaptureAsync(r, popup, "db-live-21-ops-save-confirm");
+                        var ok = FindButtonByContent(popup, "确定");
+                        if (ok != null) ClickButton(ok);
+                    });
+                    if (saveBtn != null) ClickButton(saveBtn);
+                    await saveConfirm;
+                    bool savedDdl = false;
+                    for (int i = 0; i < 60 && !savedDdl; i++)
+                    {
+                        await Task.Delay(100);
+                        var show = await session.ExecuteSqlAsync("SHOW CREATE PROCEDURE `wxd_accept`.`sp_acc_ui`");
+                        string savedText = DbOpsCatalog.ExtractDdl(show.Statements[0].Result) ?? "";
+                        if (savedText.Contains("SELECT 42")) savedDdl = true;
+                    }
+                    r.Check(savedDdl, "确认后数据库定义已更新为 SELECT 42");
+                    await PumpAsync(250);
+                    await CaptureAsync(r, dlg, "db-live-22-ops-saved");
+
+                    r.Check(deleteBtn != null && deleteBtn.IsEnabled, "选中已保存对象后「删除」可用");
+                    var deleteConfirm = DrivePopupAsync(r, "删除存储过程确认框", async popup =>
+                    {
+                        r.Check(popup.Title == "删除存储过程", "删除确认框标题为「删除存储过程」：" + popup.Title);
+                        await PumpAsync(120);
+                        var ok = FindButtonByContent(popup, "确定");
+                        if (ok != null) ClickButton(ok);
+                    });
+                    if (deleteBtn != null) ClickButton(deleteBtn);
+                    await deleteConfirm;
+                    bool removedFromList = await WaitUntilAsync(() => list != null &&
+                        !list.Items.OfType<ListBoxItem>().Any(i => string.Equals(i.Tag as string, "sp_acc_ui", StringComparison.OrdinalIgnoreCase)), 8000);
+                    r.Check(removedFromList, "删除后列表中不再包含 sp_acc_ui");
+                });
+                InvokePrivate(win, "ShowOpsDialog", database, DbOpsKind.Procedure);
+                await opsWriteDrive;
+                var procGone = await session.ExecuteSqlAsync(
+                    "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='wxd_accept' AND ROUTINE_NAME='sp_acc_ui'");
+                r.Check(Convert.ToInt64(procGone.Statements[0].Result.Rows[0][0]) == 0, "数据库中 sp_acc_ui 已真实删除");
+
+                // ==================== 进程列表 KILL QUERY / KILL 连接 ====================
+                r.Section("数据库窗口 · 会话与进程 KILL（KILL QUERY / KILL 连接）");
+                await using (var helper = await DbMysqlSession.OpenAsync(CloneProfile(profile), password))
+                {
+                    var sleepTask = Task.Run(async () =>
+                    {
+                        try { await helper.ExecuteSqlAsync("SELECT SLEEP(30)"); return ""; }
+                        catch (Exception ex) { return ex.Message; }
+                    });
+                    await Task.Delay(400);
+                    var procKillDrive = DriveModalAsync<DbProcessDialog>(r, "进程列表 KILL 交互", async dlg =>
+                    {
+                        var list = FindById(dlg, "dbProcessList") as ListBox;
+                        var status = FieldValue<TextBlock>(dlg, "_lblStatus");
+                        ListBoxItem? HelperItem() => list?.Items.OfType<ListBoxItem>()
+                            .FirstOrDefault(i => i.Tag is DbProcessInfo p && p.Id == helper.ConnectionId);
+                        bool listed = await WaitUntilAsync(() => HelperItem() != null, 8000);
+                        r.Check(listed, "进程列表包含辅助会话 #" + helper.ConnectionId);
+                        var item = HelperItem();
+                        if (item == null) return;
+                        list!.SelectedItem = item;
+                        await PumpAsync(150);
+                        var killQuery = FindById(dlg, "dbProcessKillQuery") as Button;
+                        var killConn = FindById(dlg, "dbProcessKillConn") as Button;
+                        r.Check(killQuery != null && killQuery.IsEnabled && killConn != null && killConn.IsEnabled,
+                            "选中辅助会话后「结束查询」「结束连接」可用");
+
+                        var queryConfirm = DrivePopupAsync(r, "KILL QUERY 确认框", async popup =>
+                        {
+                            r.Check(popup.Title == "结束查询", "KILL QUERY 确认框标题：" + popup.Title);
+                            await PumpAsync(100);
+                            var msg = FindVisuals<TextBlock>(popup).FirstOrDefault()?.Text ?? "";
+                            r.Check(msg.Contains("KILL QUERY") && msg.Contains("#" + helper.ConnectionId), "确认框说明包含目标会话与 KILL QUERY");
+                            var ok = FindButtonByContent(popup, "确定");
+                            if (ok != null) ClickButton(ok);
+                        });
+                        if (killQuery != null) ClickButton(killQuery);
+                        await queryConfirm;
+                        bool queryKilled = await WaitUntilAsync(() => status != null &&
+                            status.Text.Contains("KILL QUERY " + helper.ConnectionId), 8000);
+                        r.Check(queryKilled, "执行 KILL QUERY 后状态栏提示：" + status?.Text);
+                        bool sleepEnded = false;
+                        for (int i = 0; i < 60 && !sleepEnded; i++)
+                        {
+                            await Task.Delay(100);
+                            if (sleepTask.IsCompleted) sleepEnded = true;
+                        }
+                        r.Check(sleepEnded, "辅助会话的 SLEEP 查询已被中断");
+                        bool alive = false; string aliveError = "";
+                        try
+                        {
+                            var one = await helper.ExecuteSqlAsync("SELECT 1");
+                            alive = one.Statements.Count > 0 && one.Statements[0].Error.Length == 0;
+                        }
+                        catch (Exception ex) { aliveError = ex.Message; }
+                        r.Check(alive, "KILL QUERY 后连接保留仍可查询" + (aliveError.Length > 0 ? "：" + aliveError : ""));
+
+                        bool listedAgain = await WaitUntilAsync(() =>
+                        {
+                            var again = HelperItem();
+                            return again != null && !ReferenceEquals(again, item);
+                        }, 6000);
+                        var item2 = HelperItem();
+                        if (item2 == null) return;
+                        list.SelectedItem = item2;
+                        await PumpAsync(150);
+                        var connConfirm = DrivePopupAsync(r, "KILL 连接确认框", async popup =>
+                        {
+                            r.Check(popup.Title == "结束连接", "KILL 连接确认框标题：" + popup.Title);
+                            await PumpAsync(100);
+                            await CaptureAsync(r, popup, "db-live-23-kill-connect-confirm");
+                            var ok = FindButtonByContent(popup, "确定");
+                            if (ok != null) ClickButton(ok);
+                        });
+                        var killConnBtn = FindById(dlg, "dbProcessKillConn") as Button;
+                        if (killConnBtn != null) ClickButton(killConnBtn);
+                        await connConfirm;
+                        bool connKilled = await WaitUntilAsync(() => status != null &&
+                            status.Text.Contains("KILL " + helper.ConnectionId), 8000);
+                        r.Check(connKilled, "执行 KILL 连接后状态栏提示：" + status?.Text);
+                    });
+                    InvokePrivate(win, "ShowProcessList");
+                    await procKillDrive;
+                    bool helperDead = false;
+                    for (int i = 0; i < 30 && !helperDead; i++)
+                    {
+                        await Task.Delay(100);
+                        try { await helper.ExecuteSqlAsync("SELECT 1"); }
+                        catch { helperDead = true; }
+                    }
+                    r.Check(helperDead, "KILL 连接后辅助会话无法继续查询");
+                }
+
+                // ==================== 用户管理写操作：新建 / 改密 / 授权 / 回收 / 删除 ====================
+                r.Section("数据库窗口 · 用户管理写操作（新建 / 改密 / 授权 / 回收 / 删除）");
+                await session.ExecuteRawAsync("DROP USER IF EXISTS 'wxd_ui_user'@'%'", 1);
+                const string uiUser = "wxd_ui_user";
+                const string uiInitialPwd = "WxdUi#2026";
+                const string uiNewPwd = "WxdUi#2027";
+                var userWriteDrive = DriveModalAsync<DbUserDialog>(r, "用户与权限写操作", async dlg =>
+                {
+                    var list = FindById(dlg, "dbUserList") as ListBox;
+                    var grants = FindById(dlg, "dbUserGrants") as TextBox;
+                    var status = FieldValue<TextBlock>(dlg, "_lblStatus");
+                    bool loaded = await WaitUntilAsync(() => list != null && list.Items.Count >= 2, 8000);
+                    r.Check(loaded, "用户列表加载");
+                    ListBoxItem? FindUserItem() => list?.Items.OfType<ListBoxItem>().FirstOrDefault(i =>
+                        string.Equals(i.Tag?.GetType().GetProperty("Account")?.GetValue(i.Tag) as string, uiUser + "@%", StringComparison.OrdinalIgnoreCase));
+
+                    var addDrive = DriveModalAsync<DbAddUserDialog>(r, "新建用户对话框", async ad =>
+                    {
+                        var nameBox = FindById(ad, "dbUserNewName") as TextBox;
+                        var hostBox = FindById(ad, "dbUserNewHost") as TextBox;
+                        var pwdBox = FindById(ad, "dbUserNewPassword") as PasswordBox;
+                        var confirmBox = FindById(ad, "dbUserNewPasswordConfirm") as PasswordBox;
+                        r.Check(nameBox != null && hostBox != null && pwdBox != null && confirmBox != null, "新建用户对话框控件齐全");
+                        if (nameBox != null) nameBox.Text = uiUser;
+                        if (hostBox != null) hostBox.Text = "%";
+                        if (pwdBox != null) pwdBox.Password = uiInitialPwd;
+                        if (confirmBox != null) confirmBox.Password = uiInitialPwd;
+                        await PumpAsync(120);
+                        await CaptureAsync(r, ad, "db-live-24-add-user");
+                        var ok = FindById(ad, "dbUserNewOk") as Button;
+                        if (ok != null) ClickButton(ok);
+                    });
+                    var addBtn = FindById(dlg, "dbUserAdd") as Button;
+                    if (addBtn != null) ClickButton(addBtn);
+                    await addDrive;
+                    bool userListed = await WaitUntilAsync(() => FindUserItem() != null, 8000);
+                    r.Check(userListed, "新建后列表出现 " + uiUser + "@%");
+                    var userExists = await session.ExecuteSqlAsync(
+                        "SELECT COUNT(*) FROM mysql.user WHERE User='" + uiUser + "' AND Host='%'");
+                    r.Check(Convert.ToInt64(userExists.Statements[0].Result.Rows[0][0]) == 1, "mysql.user 已创建 " + uiUser + "@%");
+
+                    var item = FindUserItem();
+                    if (item != null && list != null) list.SelectedItem = item;
+                    await PumpAsync(200);
+                    var pwdBtn = FindById(dlg, "dbUserPassword") as Button;
+                    r.Check(pwdBtn != null && pwdBtn.IsEnabled, "选中新用户后「修改密码…」可用");
+                    var pwdDrive = DriveModalAsync<DbChangePasswordDialog>(r, "修改密码对话框", async pd =>
+                    {
+                        r.Check(pd.Title == "修改密码 - " + uiUser + "@%", "修改密码窗口标题：" + pd.Title);
+                        var newBox = FindById(pd, "dbUserPwdNew") as PasswordBox;
+                        var confirmBox = FindById(pd, "dbUserPwdConfirm") as PasswordBox;
+                        if (newBox != null) newBox.Password = uiNewPwd;
+                        if (confirmBox != null) confirmBox.Password = uiNewPwd;
+                        await PumpAsync(120);
+                        await CaptureAsync(r, pd, "db-live-25-change-password");
+                        var ok = FindById(pd, "dbUserPwdOk") as Button;
+                        if (ok != null) ClickButton(ok);
+                    });
+                    if (pwdBtn != null) ClickButton(pwdBtn);
+                    await pwdDrive;
+                    bool pwdChanged = await WaitUntilAsync(() => status != null &&
+                        status.Text.Contains("已修改 " + uiUser + "@% 的密码"), 8000);
+                    r.Check(pwdChanged, "修改密码后状态栏提示：" + status?.Text);
+                    bool oldLoginFails = false;
+                    try { await using var bad = await DbMysqlSession.OpenAsync(CloneProfile(profile, uiUser, ""), uiInitialPwd); }
+                    catch { oldLoginFails = true; }
+                    r.Check(oldLoginFails, "改密后旧密码无法登录");
+                    bool newLoginOk = false;
+                    try
+                    {
+                        await using var fresh = await DbMysqlSession.OpenAsync(CloneProfile(profile, uiUser, ""), uiNewPwd);
+                        var r1 = await fresh.ExecuteSqlAsync("SELECT 1");
+                        newLoginOk = r1.Statements.Count > 0 && r1.Statements[0].Error.Length == 0;
+                    }
+                    catch { }
+                    r.Check(newLoginOk, "改密后新密码可登录并执行 SELECT 1");
+
+                    var privBtn = FindById(dlg, "dbUserPrivileges") as Button;
+                    r.Check(privBtn != null && privBtn.IsEnabled, "选中用户后「权限设置…」可用");
+                    var grantUi = DriveModalAsync<DbGrantDialog>(r, "权限设置（授权）", async g =>
+                    {
+                        bool previewOk = await PrepareDatabaseSelectAsync(g, database, uiUser);
+                        r.Check(previewOk, "权限设置对话框生成库级 SELECT 授权预览");
+                        await PumpAsync(100);
+                        await CaptureAsync(r, g, "db-live-26-grant-execute");
+                        var confirm = DrivePopupAsync(r, "授权确认框", async popup =>
+                        {
+                            r.Check(popup.Title == "授权", "授权确认框标题：「" + popup.Title + "」");
+                            await PumpAsync(100);
+                            var msg = FindVisuals<TextBlock>(popup).FirstOrDefault()?.Text ?? "";
+                            r.Check(msg.Contains("GRANT SELECT ON `" + database + "`.*"), "授权确认信息包含实际 GRANT 语句");
+                            var ok = FindButtonByContent(popup, "确定");
+                            if (ok != null) ClickButton(ok);
+                        });
+                        var ok = FindById(g, "dbGrantOk") as Button;
+                        r.Check(ok != null && ok.IsEnabled, "「授权」按钮可用");
+                        if (ok != null) ClickButton(ok);
+                        await confirm;
+                    });
+                    if (privBtn != null) ClickButton(privBtn);
+                    await grantUi;
+                    bool grantApplied = await WaitUntilAsync(() => grants != null &&
+                        grants.Text.Contains("SELECT ON `" + database + "`.*"), 8000);
+                    r.Check(grantApplied, "授权后 SHOW GRANTS 包含库级 SELECT");
+                    var grantLive = await session.ExecuteSqlAsync("SHOW GRANTS FOR '" + uiUser + "'@'%'");
+                    string grantText = DbUserCatalog.GrantsText(grantLive.Statements[0].Result);
+                    r.Check(grantText.Contains("GRANT SELECT ON `" + database + "`.*"), "服务端已存在 GRANT SELECT ON `" + database + "`.*");
+                    bool canRead = false;
+                    try
+                    {
+                        await using var granted = await DbMysqlSession.OpenAsync(CloneProfile(profile, uiUser, database), uiNewPwd);
+                        var q = await granted.ExecuteSqlAsync("SELECT COUNT(*) FROM `wxd_accept`.`users`");
+                        canRead = q.Statements.Count > 0 && q.Statements[0].Error.Length == 0;
+                    }
+                    catch { }
+                    r.Check(canRead, "授权后新用户可读取 wxd_accept.users");
+
+                    privBtn = FindById(dlg, "dbUserPrivileges") as Button;
+                    var revokeUi = DriveModalAsync<DbGrantDialog>(r, "权限设置（回收）", async g =>
+                    {
+                        bool previewOk = await PrepareDatabaseSelectAsync(g, database, uiUser);
+                        r.Check(previewOk, "权限设置对话框生成库级 SELECT 授权预览（回收前）");
+                        var confirm = DrivePopupAsync(r, "回收权限确认框", async popup =>
+                        {
+                            r.Check(popup.Title == "回收权限", "回收确认框标题：「" + popup.Title + "」");
+                            await PumpAsync(100);
+                            var msg = FindVisuals<TextBlock>(popup).FirstOrDefault()?.Text ?? "";
+                            r.Check(msg.Contains("REVOKE SELECT ON `" + database + "`.*"), "回收确认信息包含实际 REVOKE 语句");
+                            var ok = FindButtonByContent(popup, "确定");
+                            if (ok != null) ClickButton(ok);
+                        });
+                        var revokeBtn = FindById(g, "dbGrantRevoke") as Button;
+                        r.Check(revokeBtn != null && revokeBtn.IsEnabled, "「回收权限」按钮可用");
+                        if (revokeBtn != null) ClickButton(revokeBtn);
+                        await confirm;
+                    });
+                    if (privBtn != null) ClickButton(privBtn);
+                    await revokeUi;
+                    bool revoked = await WaitUntilAsync(() => grants != null &&
+                        !grants.Text.Contains("SELECT ON `" + database + "`.*"), 8000);
+                    r.Check(revoked, "回收后 SHOW GRANTS 不再包含库级 SELECT");
+                    var revokeLive = await session.ExecuteSqlAsync("SHOW GRANTS FOR '" + uiUser + "'@'%'");
+                    string revokeText = DbUserCatalog.GrantsText(revokeLive.Statements[0].Result);
+                    r.Check(!revokeText.Contains("GRANT SELECT ON `" + database + "`.*"), "服务端已回收库级 SELECT 权限");
+
+                    var itemForDelete = FindUserItem();
+                    if (itemForDelete != null && list != null) list.SelectedItem = itemForDelete;
+                    await PumpAsync(200);
+                    var delBtn = FindById(dlg, "dbUserDelete") as Button;
+                    r.Check(delBtn != null && delBtn.IsEnabled, "选中用户后「删除用户…」可用");
+                    var delInput = DriveModalAsync<InputDialog>(r, "删除用户确认输入框", async inp =>
+                    {
+                        var box = FindVisuals<TextBox>(inp).FirstOrDefault();
+                        r.Check(box != null, "删除确认输入框可见");
+                        if (box != null) box.Text = uiUser + "@%";
+                        await PumpAsync(100);
+                        await CaptureAsync(r, inp, "db-live-27-delete-user");
+                        var ok = FindButtonByContent(inp, "确定");
+                        if (ok != null) ClickButton(ok);
+                    });
+                    if (delBtn != null) ClickButton(delBtn);
+                    await delInput;
+                    bool userRemoved = await WaitUntilAsync(() => FindUserItem() == null, 8000);
+                    r.Check(userRemoved, "删除后列表中不再包含 " + uiUser + "@%");
+                    var userGone = await session.ExecuteSqlAsync(
+                        "SELECT COUNT(*) FROM mysql.user WHERE User='" + uiUser + "' AND Host='%'");
+                    r.Check(Convert.ToInt64(userGone.Statements[0].Result.Rows[0][0]) == 0, "mysql.user 中已删除 " + uiUser + "@%");
+                });
+                await (Task)InvokePrivate(win, "ShowUsersAsync")!;
+                await userWriteDrive;
+
+                // ==================== 表结构应用 DDL ====================
+                r.Section("数据库窗口 · 表结构应用 DDL（新增列并真实执行）");
+                await session.ExecuteRawAsync("DROP TABLE IF EXISTS `wxd_accept`.`acc_struct`", 1);
+                await session.ExecuteRawAsync(
+                    "CREATE TABLE `wxd_accept`.`acc_struct` (`id` INT NOT NULL, `name` VARCHAR(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB", 1);
+                var structApplyDrive = DriveModalAsync<DbTableStructureDialog>(r, "表结构应用对话框", async dlg =>
+                {
+                    var status = FieldValue<TextBlock>(dlg, "_lblStatus");
+                    var apply = FindById(dlg, "dbStructApply") as Button;
+                    bool loaded = await WaitUntilAsync(() => status != null && status.Text.Contains("已加载 2 列"), 10000);
+                    r.Check(loaded, "acc_struct 读取到 2 列（" + status?.Text + "）");
+                    var addCol = FindById(dlg, "dbStructAddColumn") as Button;
+                    r.Check(addCol != null && addCol.IsEnabled, "「添加列」按钮可用");
+                    if (addCol != null) ClickButton(addCol);
+                    bool rowAdded = await WaitUntilAsync(() => (FieldValue<System.Collections.IList>(dlg, "_columnRows")?.Count ?? 0) == 3, 4000);
+                    r.Check(rowAdded, "点击「添加列」后编辑行增加到 3 行");
+                    var rowsList = FieldValue<System.Collections.IList>(dlg, "_columnRows");
+                    if (rowsList != null && rowsList.Count == 3)
+                    {
+                        object row = rowsList[2]!;
+                        var nameEdit = FieldValue<TextBox>(row, "NameEdit");
+                        var typeEdit = FieldValue<ComboBox>(row, "TypeEdit");
+                        var nullCheck = FieldValue<CheckBox>(row, "NullCheck");
+                        var commentEdit = FieldValue<TextBox>(row, "CommentEdit");
+                        if (nameEdit != null) nameEdit.Text = "ui_col";
+                        if (typeEdit != null) typeEdit.Text = "varchar(50)";
+                        if (nullCheck != null) nullCheck.IsChecked = true;
+                        if (commentEdit != null) commentEdit.Text = "验收新增列";
+                    }
+                    await PumpAsync(200);
+                    r.Check(!dlg.Modified && apply != null && apply.IsEnabled, "修改列定义后「应用修改」可用且尚未执行");
+                    var ddlConfirm = DriveModalAsync<DbDdlDialog>(r, "表结构 DDL 确认框", async dd =>
+                    {
+                        var editor = FindById(dd, "dbDdlEditor") as TextBox;
+                        bool shown = await WaitUntilAsync(() => editor != null && editor.Text.Contains("ALTER TABLE"), 4000);
+                        r.Check(shown, "DDL 预览显示 ALTER TABLE");
+                        string ddlText = editor?.Text ?? "";
+                        r.Check(ddlText.Contains("ADD COLUMN") && ddlText.Contains("`ui_col`") && ddlText.Contains("varchar(50)"),
+                            "DDL 预览包含新增列 ui_col varchar(50)：" + ddlText.Replace("\r", " ").Replace("\n", " "));
+                        r.Check(dd.Title.Contains("acc_struct"), "DDL 确认窗口标题包含表名：" + dd.Title);
+                        await PumpAsync(120);
+                        await CaptureAsync(r, dd, "db-live-28-ddl-confirm");
+                        var ok = FindById(dd, "dbDdlConfirm") as Button;
+                        if (ok != null) ClickButton(ok);
+                    });
+                    if (apply != null) ClickButton(apply);
+                    await ddlConfirm;
+                    bool applied = await WaitUntilAsync(() => dlg.Modified && status != null &&
+                        status.Text.Contains("表结构修改成功"), 10000);
+                    r.Check(applied, "确认后应用 DDL 并刷新结构（" + status?.Text + "）");
+                    bool threeCols = (FieldValue<System.Collections.IList>(dlg, "_columnRows")?.Count ?? 0) == 3;
+                    r.Check(threeCols, "应用后编辑行刷新为 3 列");
+                    await PumpAsync(200);
+                    await CaptureAsync(r, dlg, "db-live-29-table-structure-applied");
+                    if (FindById(dlg, "dbStructClose") is Button close) ClickButton(close);
+                });
+                await (Task)InvokePrivate(win, "OpenTableStructureAsync", database, "acc_struct")!;
+                await structApplyDrive;
+                var colCheck = await session.ExecuteSqlAsync(
+                    "SELECT COLUMN_TYPE, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='" + database +
+                    "' AND TABLE_NAME='acc_struct' AND COLUMN_NAME='ui_col'");
+                string colType = colCheck.Statements.Count > 0 && colCheck.Statements[0].Result.Rows.Count > 0
+                    ? Convert.ToString(colCheck.Statements[0].Result.Rows[0][0]) ?? "" : "";
+                string colComment = colCheck.Statements.Count > 0 && colCheck.Statements[0].Result.Rows.Count > 0
+                    ? Convert.ToString(colCheck.Statements[0].Result.Rows[0][1]) ?? "" : "";
+                r.Check(string.Equals(colType, "varchar(50)", StringComparison.OrdinalIgnoreCase) && colComment == "验收新增列",
+                    "数据库中 acc_struct.ui_col 已存在且为 varchar(50) COMMENT '验收新增列'（" + colType + " / " + colComment + "）");
+
+                // ==================== 导出 CSV / JSON / Excel ====================
+                r.Section("数据库窗口 · 导出 CSV / JSON / Excel");
+                var formatCases = new[]
+                {
+                    (Index: 1, Name: "CSV", Ext: "csv", Dir: "dump_csv"),
+                    (Index: 2, Name: "JSON", Ext: "json", Dir: "dump_json"),
+                    (Index: 3, Name: "Excel", Ext: "xlsx", Dir: "dump_excel")
+                };
+                foreach (var fc in formatCases)
+                {
+                    string outFolder = Path.Combine(artifactDir, fc.Dir);
+                    TryDeleteDir(outFolder);
+                    var fmtDrive = DriveModalAsync<DbDumpDialog>(r, "导出 " + fc.Name + " 对话框", async dlg =>
+                    {
+                        var format = FindById(dlg, "dbDumpFormat") as ComboBox;
+                        bool fmtReady = await WaitUntilAsync(() => format != null, 4000);
+                        r.Check(fmtReady, fc.Name + "：导出格式下拉存在");
+                        if (format != null) format.SelectedIndex = fc.Index;
+                        await PumpAsync(80);
+                        var pathBox = FindById(dlg, "dbDumpPath") as TextBox;
+                        if (pathBox != null) pathBox.Text = outFolder;
+                        r.Check(FindById(dlg, "dbDumpBoth") is RadioButton { IsEnabled: false }, fc.Name + "：非 SQL 格式禁用「结构+数据」");
+                        r.Check(FindById(dlg, "dbDumpData") is RadioButton { IsChecked: true }, fc.Name + "：非 SQL 格式自动切到「仅数据」");
+                        await PumpAsync(100);
+                        if (fc.Index == 1) await CaptureAsync(r, dlg, "db-live-30-dump-csv-dialog");
+                        var ok = FindById(dlg, "dbDumpOk") as Button;
+                        if (ok != null) ClickButton(ok);
+                    });
+                    await (Task)InvokePrivate(win, "ExportDatabaseAsync", database)!;
+                    await fmtDrive;
+                    string ordersFile = Path.Combine(outFolder, database + "_orders." + fc.Ext);
+                    bool fileReady = await WaitUntilAsync(() => File.Exists(ordersFile) && new FileInfo(ordersFile).Length > 20, 10000);
+                    r.Check(fileReady, fc.Name + "：生成 " + Path.GetFileName(ordersFile));
+                    string viewFile = Path.Combine(outFolder, database + "_v_order_summary." + fc.Ext);
+                    r.Check(File.Exists(viewFile), fc.Name + "：视图也按表导出为 " + Path.GetFileName(viewFile));
+                    if (fileReady)
+                    {
+                        if (fc.Ext == "csv")
+                        {
+                            string csv = File.ReadAllText(ordersFile, Encoding.UTF8);
+                            r.Check(csv.Contains("id,user_id,amount") && csv.Contains("pending"),
+                                "CSV 文件包含表头与订单数据");
+                        }
+                        else if (fc.Ext == "json")
+                        {
+                            string json = File.ReadAllText(ordersFile);
+                            r.Check(json.TrimStart().StartsWith("[") && json.Contains("\"amount\"") && json.Contains("\"pending\""),
+                                "JSON 文件为对象数组并包含订单字段");
+                        }
+                        else
+                        {
+                            byte[] xlsx = File.ReadAllBytes(ordersFile);
+                            string sig = Encoding.ASCII.GetString(xlsx, 0, Math.Min(2, xlsx.Length));
+                            r.Check(sig == "PK" && new FileInfo(ordersFile).Length > 300, "Excel 文件为有效 xlsx 容器（PK 开头）");
+                        }
+                    }
+                    var dumpStatus = FindById(win, "dbStatus") as TextBlock;
+                    bool statusOk = await WaitUntilAsync(() => dumpStatus != null && dumpStatus.Text.Contains("已导出"), 4000);
+                    r.Check(statusOk, fc.Name + "：状态栏提示已导出（" + dumpStatus?.Text + "）");
+                }
+
+                // ==================== 导入前清空（TRUNCATE 确认） ====================
+                r.Section("数据库窗口 · 导入前清空（TRUNCATE 确认）");
+                await session.ExecuteRawAsync(
+                    "INSERT INTO `wxd_accept`.`import_target` (`id`, `name`, `amount`) VALUES (99, '待清空旧数据', 1.00)", 1);
+                var importTruncateDrive = DriveModalAsync<DbImportDialog>(r, "导入 TRUNCATE 对话框", async dlg =>
+                {
+                    var status = FieldValue<TextBlock>(dlg, "_lblStatus");
+                    bool colsLoaded = await WaitUntilAsync(() =>
+                        (FieldValue<System.Collections.IList>(dlg, "_columns")?.Count ?? 0) > 0, 8000);
+                    r.Check(colsLoaded, "导入对话框读取到目标表列");
+                    await dlg.LoadFileAsync(csvFile);
+                    var start = FindById(dlg, "dbImportStart") as Button;
+                    bool ready = await WaitUntilAsync(() => start != null && start.IsEnabled, 5000);
+                    r.Check(ready, "CSV 载入后「开始导入」可用");
+                    var truncate = FindById(dlg, "dbImportTruncate") as CheckBox;
+                    r.Check(truncate != null && truncate.IsChecked == false, "清空目标表默认不勾选");
+                    if (truncate != null) Toggle(truncate);
+                    r.Check(truncate != null && truncate.IsChecked == true, "勾选「导入前清空目标表（TRUNCATE）」");
+                    await PumpAsync(150);
+                    var confirmDrive = DriveModalAsync<DbDdlDialog>(r, "清空目标表确认框", async dd =>
+                    {
+                        var editor = FindById(dd, "dbDdlEditor") as TextBox;
+                        bool shown = await WaitUntilAsync(() => editor != null && editor.Text.Contains("TRUNCATE TABLE"), 4000);
+                        r.Check(shown, "TRUNCATE 确认框显示 TRUNCATE TABLE 语句");
+                        r.Check(dd.Title == "清空目标表", "TRUNCATE 确认框标题为「清空目标表」：" + dd.Title);
+                        r.Check(editor != null && editor.Text.Contains("`import_target`"), "TRUNCATE 语句限定目标表 import_target");
+                        await PumpAsync(100);
+                        await CaptureAsync(r, dd, "db-live-32-import-truncate-confirm");
+                        var ok = FindById(dd, "dbDdlConfirm") as Button;
+                        if (ok != null) ClickButton(ok);
+                    });
+                    if (start != null) ClickButton(start);
+                    await confirmDrive;
+                    bool done = await WaitUntilAsync(() => dlg.InsertedRows == 3, 12000);
+                    r.Check(done, "TRUNCATE 后导入完成写入 3 行（实际 " + dlg.InsertedRows + "）");
+                    var log = FindById(dlg, "dbImportLog") as TextBox;
+                    string logText = log?.Text ?? "";
+                    r.Check(logText.Contains("已确认清空目标表（TRUNCATE，不可回滚）") && logText.Contains("目标表已清空"),
+                        "导入日志记录已确认清空并执行 TRUNCATE");
+                    r.Check(logText.Contains("导入完成：写入 3 行"), "导入日志显示完成写入 3 行");
+                    r.Check(status != null && status.Text.Contains("导入完成：写入 3 行"), "状态栏显示导入完成：" + status?.Text);
+                    await PumpAsync(150);
+                    await CaptureAsync(r, dlg, "db-live-33-import-truncate-done");
+                });
+                await (Task)InvokePrivate(win, "ImportTableDataAsync", database, "import_target")!;
+                await importTruncateDrive;
+                var afterTruncate = await session.ExecuteSqlAsync(
+                    "SELECT COUNT(*), SUM(id = 99) FROM `wxd_accept`.`import_target`");
+                long countAfter = Convert.ToInt64(afterTruncate.Statements[0].Result.Rows[0][0]);
+                long sentinelLeft = Convert.ToInt64(afterTruncate.Statements[0].Result.Rows[0][1] ?? 0L);
+                r.Check(countAfter == 3 && sentinelLeft == 0,
+                    "TRUNCATE 后旧数据 id=99 已清除且仅剩导入的 3 行（count=" + countAfter + "）");
+
+                // ==================== 备份历史向导恢复 + 删除记录 ====================
+                r.Section("数据库窗口 · 备份历史向导恢复（目标库 / 确认）与删除记录");
+                await ResetDatabaseAsync(session, "wxd_restore");
+                var wizardDrive = DriveModalAsync<DbBackupDialog>(r, "备份历史与恢复向导", async dlg =>
+                {
+                    var list = FindById(dlg, "dbBackupList") as ListBox;
+                    var status = FieldValue<TextBlock>(dlg, "_lblStatus");
+                    bool loadedList = await WaitUntilAsync(() => list != null && list.Items.Count >= 1, 6000);
+                    r.Check(loadedList, "备份历史列表包含 SQL 导出记录");
+                    if (list != null && list.Items.Count > 0) list.SelectedIndex = 0;
+                    await PumpAsync(150);
+                    var restoreBtn = FindById(dlg, "dbBackupRestore") as Button;
+                    r.Check(restoreBtn != null && restoreBtn.IsEnabled, "选中记录后「恢复备份…」可用");
+                    var targetDrive = DriveModalAsync<DbRestoreTargetDialog>(r, "恢复目标库选择框", async td =>
+                    {
+                        r.Check(td.Title == "恢复备份 · 选择目标库", "目标库选择标题：" + td.Title);
+                        var target = FindById(td, "dbBackupRestoreTarget") as ComboBox;
+                        bool ready = await WaitUntilAsync(() => target != null, 4000);
+                        r.Check(ready, "目标库输入控件存在");
+                        if (target != null)
+                        {
+                            target.Text = "wxd_restore";
+                            await PumpAsync(100);
+                        }
+                        await CaptureAsync(r, td, "db-live-34-restore-target");
+                        var ok = FindById(td, "dbBackupRestoreOk") as Button;
+                        if (ok != null) ClickButton(ok);
+                    });
+                    var restoreConfirm = DrivePopupAsync(r, "恢复备份确认框", async popup =>
+                    {
+                        r.Check(popup.Title == "恢复备份", "恢复确认框标题：" + popup.Title);
+                        var msg = FindVisuals<TextBlock>(popup).FirstOrDefault()?.Text ?? "";
+                        r.Check(msg.Contains("wxd_restore") && msg.Contains("恢复模式"), "恢复确认框说明目标库与恢复模式");
+                        await PumpAsync(100);
+                        var ok = FindButtonByContent(popup, "确定");
+                        if (ok != null) ClickButton(ok);
+                    });
+                    var wizardRun = DriveModalAsync<DbSqlFileRunDialog>(r, "向导恢复执行窗口", async f =>
+                    {
+                        var log = FindById(f, "dbSqlFileLog") as TextBox;
+                        var start = FindById(f, "dbSqlFileStart") as Button;
+                        r.Check(f.Title == "恢复备份", "向导打开的恢复窗口标题：" + f.Title);
+                        await PumpAsync(150);
+                        if (start != null) ClickButton(start);
+                        bool done = await WaitUntilAsync(() => log != null && log.Text.Contains("结束："), 20000);
+                        r.Check(done, "向导恢复脚本执行结束");
+                        string text = log?.Text ?? "";
+                        r.Check(text.Contains("恢复目标库：wxd_restore") && text.Contains("失败 0"), "向导恢复日志显示目标库与失败 0");
+                        await WaitUntilAsync(() => !FieldBool(f, "_running"), 3000);
+                        await PumpAsync(150);
+                        await CaptureAsync(r, f, "db-live-35-wizard-restore-run");
+                        await PumpAsync(150);
+                    });
+                    if (restoreBtn != null) ClickButton(restoreBtn);
+                    await Task.WhenAll(targetDrive, restoreConfirm, wizardRun);
+                    bool restored = await WaitUntilAsync(() => status != null &&
+                        status.Text.Contains("已结束恢复到目标库：wxd_restore"), 8000);
+                    r.Check(restored, "向导恢复结束提示已恢复到 wxd_restore：" + status?.Text);
+                    await PumpAsync(200);
+                    await CaptureAsync(r, dlg, "db-live-36-backup-restored");
+
+                    var delConfirm = DrivePopupAsync(r, "删除备份记录确认框", async popup =>
+                    {
+                        r.Check(popup.Title == "删除备份记录", "删除记录确认框标题：" + popup.Title);
+                        var msg = FindVisuals<TextBlock>(popup).FirstOrDefault()?.Text ?? "";
+                        r.Check(msg.Contains("不会删除磁盘上的备份文件"), "删除确认说明只删记录不删文件");
+                        await PumpAsync(100);
+                        var ok = FindButtonByContent(popup, "确定");
+                        if (ok != null) ClickButton(ok);
+                    });
+                    var delBtn = FindById(dlg, "dbBackupDelete") as Button;
+                    r.Check(delBtn != null && delBtn.IsEnabled, "选中记录后「删除记录」可用");
+                    if (delBtn != null) ClickButton(delBtn);
+                    await delConfirm;
+                    bool empty = await WaitUntilAsync(() => list != null && list.Items.Count == 0, 5000);
+                    r.Check(empty, "删除后备份历史列表为空");
+                    bool recordRemoved = await WaitUntilAsync(() => new DbBackupStore().Load().Entries.Count == 0, 5000);
+                    r.Check(recordRemoved, "db-backups.json 中记录已删除");
+                    r.Check(File.Exists(backupFile), "删除记录后磁盘上的备份 SQL 文件仍保留");
+                    bool deletedHint = await WaitUntilAsync(() => status != null &&
+                        status.Text.Contains("已删除备份记录"), 4000);
+                    r.Check(deletedHint, "删除后状态栏提示已删除备份记录：" + status?.Text);
+                    await PumpAsync(150);
+                    await CaptureAsync(r, dlg, "db-live-37-backup-deleted");
+                });
+                await (Task)InvokePrivate(win, "ShowBackupsAsync")!;
+                await wizardDrive;
+                await PumpAsync(200);
+                var wizCount = await host.Gate.RunAsync(c => session.ExecuteSqlAsync(
+                    "SELECT COUNT(*) FROM wxd_restore.orders", 1, c), CancellationToken.None);
+                r.Check(Convert.ToInt64(wizCount.Statements[0].Result.Rows[0][0]) == 5, "向导恢复后 wxd_restore.orders 有 5 行");
+                var wizView = await host.Gate.RunAsync(c => session.ExecuteSqlAsync(
+                    "SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA='wxd_restore' AND TABLE_NAME='v_order_summary'", 1, c), CancellationToken.None);
+                r.Check(Convert.ToInt64(wizView.Statements[0].Result.Rows[0][0]) == 1, "向导恢复后 wxd_restore 包含视图 v_order_summary");
             }
             catch (Exception ex)
             {
@@ -822,13 +1467,111 @@ namespace wxd.files.wpf
             }
         }
 
+        // ==================== 连接对话框：真实测试连接与保存 ====================
+
+        private static async Task RunConnectionDialogAsync(Report r, DbConnectionProfile profile, string password, string database)
+        {
+            r.Section("连接对话框 · 真实连接测试与保存");
+            DbConnectionDialog dlg;
+            try
+            {
+                dlg = new DbConnectionDialog();
+            }
+            catch (Exception ex)
+            {
+                r.Check(false, "创建连接对话框失败：" + ex.GetType().Name + "：" + ex.Message);
+                return;
+            }
+            var drive = DriveModalAsync<DbConnectionDialog>(r, "连接对话框", async w =>
+            {
+                var nameBox = FindById(w, "dbConnName") as TextBox;
+                var hostBox = FindById(w, "dbConnHost") as TextBox;
+                var portBox = FindById(w, "dbConnPort") as TextBox;
+                var userBox = FindById(w, "dbConnUser") as TextBox;
+                var dbBox = FindById(w, "dbConnDatabase") as TextBox;
+                var pwdBox = FindById(w, "dbConnPassword") as PasswordBox;
+                r.Check(nameBox != null && hostBox != null && portBox != null && userBox != null &&
+                        dbBox != null && pwdBox != null, "连接对话框控件齐全");
+                if (nameBox != null) nameBox.Text = "验收连接对话框";
+                if (hostBox != null) hostBox.Text = profile.Host;
+                if (portBox != null) portBox.Text = profile.Port.ToString();
+                if (userBox != null) userBox.Text = profile.Username;
+                if (dbBox != null) dbBox.Text = database;
+                if (pwdBox != null) pwdBox.Password = password;
+                // 连接超时在「高级」页签，切过去填入后再切回连接信息页
+                var tabs = FindById(w, "dbConnTabs") as TabControl;
+                TextBox? timeoutBox = null;
+                if (tabs != null)
+                {
+                    tabs.SelectedIndex = 2;
+                    await PumpAsync(150);
+                    timeoutBox = FindById(w, "dbConnTimeout") as TextBox;
+                    r.Check(timeoutBox != null, "「高级」页签包含连接超时输入框");
+                    if (timeoutBox != null) timeoutBox.Text = "10";
+                    tabs.SelectedIndex = 0;
+                    await PumpAsync(150);
+                }
+                else
+                {
+                    r.Check(false, "缺少页签控件 dbConnTabs");
+                }
+                var testBtn = FindById(w, "dbConnTest") as Button;
+                r.Check(testBtn != null, "存在「测试」按钮");
+                if (testBtn != null) ClickButton(testBtn);
+                var testStatus = FindById(w, "dbConnTestStatus") as TextBlock;
+                bool tested = await WaitUntilAsync(() => testStatus != null &&
+                    testStatus.Text.Contains("连接成功") && testStatus.Text.Contains("MariaDB"), 12000);
+                r.Check(tested, "连接测试成功并显示 MariaDB 版本：" + testStatus?.Text);
+                await PumpAsync(150);
+                await CaptureAsync(r, w, "db-live-38-connection-test");
+                var saveBtn = FindById(w, "dbConnSave") as Button;
+                if (saveBtn != null) ClickButton(saveBtn);
+            });
+            dlg.ShowDialog();
+            await drive;
+            var saved = dlg.Profile;
+            r.Check(saved != null, "点击「保存」后返回连接档案");
+            if (saved != null)
+            {
+                r.Check(saved.Name == "验收连接对话框" && saved.Host == profile.Host && saved.Port == profile.Port &&
+                        saved.Username == profile.Username && saved.Database == database &&
+                        saved.ConnectTimeoutSeconds == 10,
+                    $"保存档案字段正确：{saved.Name} · {saved.Host}:{saved.Port} · {saved.Username} · {saved.Database} · 超时 {saved.ConnectTimeoutSeconds}s");
+                r.Check(DbCredentialProtector.Unprotect(saved.PasswordCipher) == password, "保存档案内密码可正确解密");
+                r.Check(!dlg.ConnectAfterSave, "「保存」不触发连接（ConnectAfterSave=false）");
+            }
+        }
+
+        private static async Task<bool> PrepareDatabaseSelectAsync(DbGrantDialog dlg, string database, string user)
+        {
+            var scope = FindById(dlg, "dbGrantScope") as ComboBox;
+            await WaitUntilAsync(() => scope != null, 4000);
+            if (scope != null) scope.SelectedIndex = 1;
+            await PumpAsync(100);
+            var dbCombo = FindById(dlg, "dbGrantDatabase") as ComboBox;
+            if (dbCombo != null)
+            {
+                dbCombo.SelectedItem = database;
+                if (!Equals(dbCombo.SelectedItem, database)) dbCombo.Text = database;
+            }
+            var select = FindVisuals<CheckBox>(dlg).FirstOrDefault(c =>
+                string.Equals(c.Content as string, "SELECT", StringComparison.OrdinalIgnoreCase));
+            if (select != null) select.IsChecked = true;
+            var preview = FindById(dlg, "dbGrantPreview") as TextBox;
+            return await WaitUntilAsync(() => preview != null &&
+                preview.Text.Contains("GRANT SELECT ON `" + database + "`.* TO '" + user + "'@'%'"), 5000);
+        }
+
         // ==================== 清理与状态还原 ====================
 
         private static async Task CleanupDatabaseAsync(DbConnectionProfile profile, string password, string database)
         {
             await using var session = await DbMysqlSession.OpenAsync(profile, password);
             await session.ExecuteRawAsync("DROP TABLE IF EXISTS `wxd_accept`.`acc_scratch`", 1);
-            await session.ExecuteRawAsync("DELETE FROM `wxd_accept`.`import_target` WHERE id IN (1, 2, 3)", 1);
+            await session.ExecuteRawAsync("DROP TABLE IF EXISTS `wxd_accept`.`acc_struct`", 1);
+            await session.ExecuteRawAsync("DROP PROCEDURE IF EXISTS `wxd_accept`.`sp_acc_ui`", 1);
+            await session.ExecuteRawAsync("DROP USER IF EXISTS 'wxd_ui_user'@'%'", 1);
+            await session.ExecuteRawAsync("DELETE FROM `wxd_accept`.`import_target` WHERE id IN (1, 2, 3, 99)", 1);
             await session.ExecuteRawAsync("DELETE FROM `wxd_accept2`.`audit_log` WHERE note = '脚本执行验收'", 1);
             await session.ExecuteRawAsync("DROP DATABASE IF EXISTS `wxd_restore`", 1);
             await session.ExecuteRawAsync("CREATE DATABASE `wxd_restore` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci", 1);
@@ -916,6 +1659,78 @@ namespace wxd.files.wpf
                 }
             }), DispatcherPriority.ApplicationIdle);
             return tcs.Task;
+        }
+
+        /// <summary>驱动 Alert 提示/确认框（运行时创建的原生 Window，无 AutomationId，按按钮文案点击）。</summary>
+        private static Task DrivePopupAsync(Report r, string what, Func<Window, Task> drive, int timeoutMs = 8000)
+        {
+            var tcs = new TaskCompletionSource<bool>();
+            Application.Current.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                Window? win = null;
+                try
+                {
+                    var sw = Stopwatch.StartNew();
+                    while (sw.ElapsedMilliseconds < timeoutMs)
+                    {
+                        win = Application.Current.Windows.OfType<Window>()
+                            .FirstOrDefault(w => w.IsVisible && w.GetType() == typeof(Window));
+                        if (win != null) break;
+                        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                        await Task.Delay(25);
+                    }
+                    if (win == null)
+                    {
+                        r.Check(false, what + "：弹窗未在 " + timeoutMs + "ms 内显示");
+                        return;
+                    }
+                    await WaitUntilAsync(() => win.IsLoaded, 3000);
+                    await drive(win);
+                }
+                catch (Exception ex)
+                {
+                    r.Check(false, what + "：驱动异常 " + ex.GetType().Name + "：" + ex.Message);
+                }
+                finally
+                {
+                    try { if (win != null && win.IsVisible) win.Close(); } catch { }
+                    tcs.TrySetResult(true);
+                }
+            }), DispatcherPriority.ApplicationIdle);
+            return tcs.Task;
+        }
+
+        private static T? FieldValue<T>(object target, string name) where T : class
+            => target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+                ?.GetValue(target) as T;
+
+        private static bool FieldBool(object target, string name)
+        {
+            object? value = target.GetType()
+                .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(target);
+            return value is bool b && b;
+        }
+
+        private static DbConnectionProfile CloneProfile(DbConnectionProfile source, string? username = null,
+            string? database = null)
+        {
+            return new DbConnectionProfile
+            {
+                Name = source.Name,
+                ProviderId = source.ProviderId,
+                Host = source.Host,
+                Port = source.Port,
+                Database = database ?? source.Database,
+                Username = username ?? source.Username,
+                PasswordCipher = source.PasswordCipher,
+                SslMode = source.SslMode,
+                ConnectTimeoutSeconds = source.ConnectTimeoutSeconds
+            };
+        }
+
+        private static void TryDeleteDir(string path)
+        {
+            try { if (Directory.Exists(path)) Directory.Delete(path, true); } catch { }
         }
 
         // ==================== 反射与视觉树工具 ====================

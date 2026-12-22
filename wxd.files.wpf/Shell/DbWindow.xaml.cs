@@ -1360,7 +1360,7 @@ namespace wxd.files.wpf
                 view.SetSql(sql);
                 view.FocusEditor();
                 SetStatus("已把对象定义送进新的 SQL 页签，改完自行执行", false, true);
-            });
+            }, kind);
             SetStatus($"已关闭 {database} 的{DbOpsCatalog.Label(kind)}管理", false, true);
         }
 

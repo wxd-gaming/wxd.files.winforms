@@ -43,12 +43,14 @@ namespace wxd.files.wpf
         private bool _loadingDdl;
         private bool _suppressSelection;
 
-        private DbOpsDialog(DbMysqlSession session, DbSessionGate gate, string database, Action<string>? openInSqlTab)
+        private DbOpsDialog(DbMysqlSession session, DbSessionGate gate, string database, Action<string>? openInSqlTab,
+            DbOpsKind initialKind = DbOpsKind.Trigger)
         {
             _session = session;
             _gate = gate;
             _database = database;
             _openInSqlTab = openInSqlTab;
+            _kind = initialKind;
 
             Title = "运维对象 · " + database;
             Width = 1080;
@@ -786,9 +788,9 @@ namespace wxd.files.wpf
         }
 
         public static void Show(Window? owner, DbMysqlSession session, DbSessionGate gate, string database,
-            Action<string>? openInSqlTab = null)
+            Action<string>? openInSqlTab = null, DbOpsKind kind = DbOpsKind.Trigger)
         {
-            var dlg = new DbOpsDialog(session, gate, database, openInSqlTab);
+            var dlg = new DbOpsDialog(session, gate, database, openInSqlTab, kind);
             if (owner != null)
             {
                 dlg.Owner = owner;
