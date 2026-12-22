@@ -19,7 +19,7 @@ namespace wxd.files.wpf
     internal sealed class DbTableListView : UserControl, IDbWorkspaceTab
     {
         private readonly IDbWorkspaceHost _host;
-        private readonly DbMysqlSession _session;
+        private readonly DbSession _session;
         private readonly string _database;
         private readonly Action<string, bool> _openTable;
         private readonly Action<string> _copyTable;
@@ -47,7 +47,7 @@ namespace wxd.files.wpf
 
         public event Action? StatusChanged;
 
-        public DbTableListView(IDbWorkspaceHost host, DbMysqlSession session, string database,
+        public DbTableListView(IDbWorkspaceHost host, DbSession session, string database,
             Action<string, bool> openTable, Action<string> copyTable)
         {
             _host = host;

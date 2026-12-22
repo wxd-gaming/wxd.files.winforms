@@ -18,7 +18,7 @@ namespace wxd.files.wpf
     /// </summary>
     internal sealed class DbUserDialog : Window
     {
-        private readonly DbMysqlSession _session;
+        private readonly DbSession _session;
         private readonly DbSessionGate _gate;
         private readonly IReadOnlyList<string> _databases;
         private readonly ToolField _search;
@@ -33,8 +33,9 @@ namespace wxd.files.wpf
         private List<DbUserInfo> _users = new();
         private bool _loading;
         private bool _loadingGrants;
+        private bool _grantsPending;
 
-        private DbUserDialog(DbMysqlSession session, DbSessionGate gate, IReadOnlyList<string> databases)
+        private DbUserDialog(DbSession session, DbSessionGate gate, IReadOnlyList<string> databases)
         {
             _session = session;
             _gate = gate;
@@ -311,7 +312,12 @@ namespace wxd.files.wpf
 
         private async Task LoadGrantsAsync()
         {
-            if (_loadingGrants) return;
+            if (_loadingGrants)
+            {
+                // 正在读取时又触发了刷新（如授权/回收完成）：记下待刷新标记，读完后自动补读一次，避免界面停留在旧授权
+                _grantsPending = true;
+                return;
+            }
             DbUserInfo? user = Selected();
             if (user == null)
             {
@@ -342,6 +348,11 @@ namespace wxd.files.wpf
             finally
             {
                 _loadingGrants = false;
+                if (_grantsPending)
+                {
+                    _grantsPending = false;
+                    _ = LoadGrantsAsync();
+                }
             }
         }
 
@@ -473,7 +484,7 @@ namespace wxd.files.wpf
             return idx >= 0 ? text[..idx] : text;
         }
 
-        public static void Show(Window? owner, DbMysqlSession session, DbSessionGate gate,
+        public static void Show(Window? owner, DbSession session, DbSessionGate gate,
             IReadOnlyList<string> databases)
         {
             var dlg = new DbUserDialog(session, gate, databases);
@@ -749,7 +760,7 @@ namespace wxd.files.wpf
     /// </summary>
     internal sealed class DbGrantDialog : Window
     {
-        private readonly DbMysqlSession _session;
+        private readonly DbSession _session;
         private readonly DbSessionGate _gate;
         private readonly DbUserInfo _user;
         private readonly ComboBox _scope;
@@ -768,7 +779,7 @@ namespace wxd.files.wpf
         public bool Executed { get; private set; }
         public string LastSql { get; private set; } = "";
 
-        public DbGrantDialog(DbMysqlSession session, DbSessionGate gate, DbUserInfo user,
+        public DbGrantDialog(DbSession session, DbSessionGate gate, DbUserInfo user,
             IReadOnlyList<string> databases)
         {
             _session = session;

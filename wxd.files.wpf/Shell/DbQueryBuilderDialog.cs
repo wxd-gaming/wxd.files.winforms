@@ -12,7 +12,7 @@ using wxd.files.winforms;
 
 namespace wxd.files.wpf
 {
-    /// <summary>查询构建器读取库表与列的数据来源；生产走 DbMysqlSession，UI 自检可注入演示数据。</summary>
+    /// <summary>查询构建器读取库表与列的数据来源；生产走 DbSession，UI 自检可注入演示数据。</summary>
     internal interface IDbQuerySchemaSource
     {
         Task<List<DbTableInfo>> GetTablesAsync(string database, CancellationToken ct);
@@ -44,10 +44,10 @@ namespace wxd.files.wpf
 
         private sealed class SessionSchemaSource : IDbQuerySchemaSource
         {
-            private readonly DbMysqlSession _session;
+            private readonly DbSession _session;
             private readonly DbSessionGate _gate;
 
-            public SessionSchemaSource(DbMysqlSession session, DbSessionGate gate)
+            public SessionSchemaSource(DbSession session, DbSessionGate gate)
             {
                 _session = session;
                 _gate = gate;
@@ -677,7 +677,7 @@ namespace wxd.files.wpf
         }
 
         /// <summary>打开查询构建器；取消时返回 null，确认后返回要填入的 SQL 以及是否新建页签。</summary>
-        public static (string Sql, bool NewTab)? Show(Window? owner, DbMysqlSession session, DbSessionGate gate,
+        public static (string Sql, bool NewTab)? Show(Window? owner, DbSession session, DbSessionGate gate,
             IReadOnlyList<string> databases, string? currentDatabase, string? initialTable = null)
             => ShowWithSource(owner, new SessionSchemaSource(session, gate), databases, currentDatabase, initialTable);
 

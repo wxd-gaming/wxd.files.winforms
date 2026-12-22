@@ -1,18 +1,32 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using wxd.files.winforms;
 
 namespace wxd.files.wpf
 {
-    /// <summary>MySQL 驱动管理：固定版本从 NuGet 按需下载/校验/解压，或离线导入 nupkg。</summary>
+    /// <summary>
+    /// 数据库驱动管理：按数据库类型切换（MySQL / SQLite / PostgreSQL / SQL Server），
+    /// 固定版本从 NuGet 按需下载/校验/解压，或离线导入 nupkg；HBase 不需要下载驱动。
+    /// </summary>
     internal sealed class DbDriverDialog : Window
     {
-        private readonly DbDriverManager _manager = new(DbDriverCatalog.Mysql);
+        private static readonly DbProviderDefinition[] DriverProviders = DbProviderCatalog.All
+            .Where(p => !string.IsNullOrEmpty(p.DriverId) && DbDriverCatalog.Find(p.DriverId) != null)
+            .ToArray();
+
+        private DbProviderDefinition _provider;
+        private DbDriverManager _manager;
+        private readonly ComboBox _providerCombo;
+        private readonly TextBlock _titleText = new();
+        private readonly TextBlock _infoText = new();
+        private readonly TextBlock _hintText = new();
         private readonly TextBlock _lblState = new();
         private readonly TextBlock _lblPath = new();
         private readonly TextBlock _lblStatus = new();
@@ -24,11 +38,14 @@ namespace wxd.files.wpf
         private CancellationTokenSource? _cts;
         private bool _busy;
         private bool _closing;
+        private bool _suppressProviderChange;
 
-        public DbDriverDialog()
+        public DbDriverDialog(DbProviderDefinition? provider = null)
         {
-            Title = "MySQL 驱动管理";
-            Width = 600;
+            _provider = ResolveDriverProvider(provider ?? DbProviderCatalog.MySql);
+            _manager = new DbDriverManager(RequireDefinition(_provider));
+            Title = _provider.ShortName + " 驱动管理";
+            Width = 620;
             SizeToContent = SizeToContent.Height;
             ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;
@@ -39,23 +56,33 @@ namespace wxd.files.wpf
             var root = new DockPanel { LastChildFill = true };
             var body = new StackPanel { Margin = new Thickness(16, 14, 16, 12) };
 
-            var title = new TextBlock { Text = "MySQL 驱动（按需下载，不随主程序发布）", FontWeight = FontWeights.SemiBold };
-            title.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
-            title.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
-            title.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeList");
-            body.Children.Add(title);
+            var headRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            headRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            headRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _titleText.Text = "驱动（按需下载，不随主程序发布）";
+            _titleText.FontWeight = FontWeights.SemiBold;
+            _titleText.VerticalAlignment = VerticalAlignment.Center;
+            _titleText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+            _titleText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
+            _titleText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeList");
+            Grid.SetColumn(_titleText, 0);
+            headRow.Children.Add(_titleText);
 
-            var info = new TextBlock
-            {
-                Text = "驱动：MySqlConnector 2.3.7 + Microsoft.Extensions.Logging.Abstractions 7.0.1\n" +
-                       "许可：MIT（Copyright 2016–2024 Bradley Grainger）  ·  纯托管，无需原生库",
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 6, 0, 10)
-            };
-            info.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
-            info.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
-            info.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
-            body.Children.Add(info);
+            _providerCombo = ToolUi.MakeCombo(220, new Thickness(12, 0, 0, 0),
+                DriverProviders.Select(p => (object)(p.ShortName + "（" + p.DisplayName + "）")).ToArray());
+            _providerCombo.HorizontalAlignment = HorizontalAlignment.Right;
+            AutomationProperties.SetAutomationId(_providerCombo, "dbDriverType");
+            _providerCombo.SelectionChanged += OnProviderChanged;
+            Grid.SetColumn(_providerCombo, 1);
+            headRow.Children.Add(_providerCombo);
+            body.Children.Add(headRow);
+
+            _infoText.TextWrapping = TextWrapping.Wrap;
+            _infoText.Margin = new Thickness(0, 2, 0, 10);
+            _infoText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            _infoText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            _infoText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+            body.Children.Add(_infoText);
 
             var stateBox = new Border
             {
@@ -67,7 +94,7 @@ namespace wxd.files.wpf
             stateBox.SetResourceReference(Border.BorderBrushProperty, "Tk.Border");
             var stateStack = new StackPanel();
             stateStack.Children.Add(_lblState);
-            System.Windows.Automation.AutomationProperties.SetAutomationId(_lblState, "dbDriverState");
+            AutomationProperties.SetAutomationId(_lblState, "dbDriverState");
             _lblState.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
             _lblState.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
             _lblState.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
@@ -78,8 +105,9 @@ namespace wxd.files.wpf
             _lblPath.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
             stateStack.Children.Add(_lblPath);
             _lblStatus.Text = "";
-            System.Windows.Automation.AutomationProperties.SetAutomationId(_lblStatus, "dbDriverStatus");
+            AutomationProperties.SetAutomationId(_lblStatus, "dbDriverStatus");
             _lblStatus.Margin = new Thickness(0, 8, 0, 0);
+            _lblStatus.TextWrapping = TextWrapping.Wrap;
             _lblStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
             _lblStatus.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
             _lblStatus.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
@@ -90,17 +118,12 @@ namespace wxd.files.wpf
             stateBox.Child = stateStack;
             body.Children.Add(stateBox);
 
-            var hint = new TextBlock
-            {
-                Text = "下载源：NuGet 官方源，失败时自动回退国内镜像（华为云）。\n" +
-                       "离线安装需同时选择 MySqlConnector.2.3.7.nupkg 与 Microsoft.Extensions.Logging.Abstractions.7.0.1.nupkg。",
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 10, 0, 0)
-            };
-            hint.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
-            hint.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
-            hint.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
-            body.Children.Add(hint);
+            _hintText.TextWrapping = TextWrapping.Wrap;
+            _hintText.Margin = new Thickness(0, 10, 0, 0);
+            _hintText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            _hintText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            _hintText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            body.Children.Add(_hintText);
 
             var bar = new Border
             {
@@ -118,9 +141,9 @@ namespace wxd.files.wpf
             _btnRemove = DialogUi.Btn("移除驱动");
             _btnImport.Margin = new Thickness(8, 0, 0, 0);
             _btnRemove.Margin = new Thickness(8, 0, 0, 0);
-            System.Windows.Automation.AutomationProperties.SetAutomationId(_btnDownload, "dbDriverDownload");
-            System.Windows.Automation.AutomationProperties.SetAutomationId(_btnImport, "dbDriverImport");
-            System.Windows.Automation.AutomationProperties.SetAutomationId(_btnRemove, "dbDriverRemove");
+            AutomationProperties.SetAutomationId(_btnDownload, "dbDriverDownload");
+            AutomationProperties.SetAutomationId(_btnImport, "dbDriverImport");
+            AutomationProperties.SetAutomationId(_btnRemove, "dbDriverRemove");
             _btnDownload.Click += OnDownloadClick;
             _btnImport.Click += OnImportClick;
             _btnRemove.Click += OnRemoveClick;
@@ -142,6 +165,11 @@ namespace wxd.files.wpf
             root.Children.Add(body);
 
             Content = root;
+            _suppressProviderChange = true;
+            int index = Array.FindIndex(DriverProviders, p => p.Kind == _provider.Kind);
+            _providerCombo.SelectedIndex = index >= 0 ? index : 0;
+            _suppressProviderChange = false;
+            ApplyProviderTexts();
             Loaded += (_, _) => RefreshState();
             Closing += (_, _) =>
             {
@@ -155,22 +183,72 @@ namespace wxd.files.wpf
             RefreshState();
         }
 
-        public static bool EnsureMysqlDriver(Window? owner)
+        private static DbProviderDefinition ResolveDriverProvider(DbProviderDefinition provider)
         {
-            var manager = new DbDriverManager(DbDriverCatalog.Mysql);
+            foreach (var p in DriverProviders)
+                if (p.Kind == provider.Kind) return p;
+            return DbProviderCatalog.MySql;
+        }
+
+        private static DbDriverDefinition RequireDefinition(DbProviderDefinition provider)
+            => DbDriverCatalog.Find(provider.DriverId)
+               ?? throw new InvalidOperationException("未知的数据库驱动类型：" + provider.ProviderId);
+
+        private void OnProviderChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressProviderChange) return;
+            int index = _providerCombo.SelectedIndex;
+            if (index < 0 || index >= DriverProviders.Length) return;
+            if (DriverProviders[index].Kind == _provider.Kind) return;
+            if (_busy)
+            {
+                // 安装/移除过程中不允许切类型
+                _suppressProviderChange = true;
+                int current = Array.FindIndex(DriverProviders, p => p.Kind == _provider.Kind);
+                _providerCombo.SelectedIndex = current >= 0 ? current : 0;
+                _suppressProviderChange = false;
+                return;
+            }
+            _provider = DriverProviders[index];
+            _manager = new DbDriverManager(RequireDefinition(_provider));
+            Title = _provider.ShortName + " 驱动管理";
+            _lblStatus.Text = "";
+            ApplyProviderTexts();
+            RefreshState();
+        }
+
+        private void ApplyProviderTexts()
+        {
+            var def = RequireDefinition(_provider);
+            _titleText.Text = $"{_provider.ShortName} 驱动（按需下载，不随主程序发布）";
+            _infoText.Text = $"驱动：{def.Description}\n许可：{def.LicenseName} · 安装目录独立于主程序，按需由可回收加载上下文加载";
+            _hintText.Text = "下载源：NuGet 官方源，失败时自动回退国内镜像（华为云）。\n离线安装需同时选择：" +
+                             string.Join("、", def.Packages.Select(p => $"{p.Id}.{p.Version}.nupkg"));
+        }
+
+        /// <summary>确保指定数据库类型的驱动已安装；HBase 不需要下载驱动，直接返回 true。</summary>
+        public static bool EnsureDriver(DbProviderDefinition provider, Window? owner)
+        {
+            if (string.IsNullOrEmpty(provider.DriverId)) return true;
+            var def = DbDriverCatalog.Find(provider.DriverId);
+            if (def == null) return true;
+            var manager = new DbDriverManager(def);
             if (manager.IsInstalled) return true;
             var result = Alert.ShowConfirm(owner,
-                "MySQL 驱动尚未安装。\n驱动不随主程序发布，需要按需下载固定版本（约 3.4 MB）。\n\n是否现在打开驱动管理下载？",
-                "缺少 MySQL 驱动");
+                $"{provider.ShortName} 驱动尚未安装。\n驱动不随主程序发布，需要按需下载固定版本 {def.Version}。\n\n是否现在打开驱动管理下载？",
+                $"缺少 {provider.ShortName} 驱动");
             if (result != MessageBoxResult.Yes) return false;
-            var dlg = new DbDriverDialog { Owner = owner };
+            var dlg = new DbDriverDialog(provider) { Owner = owner };
             dlg.ShowDialog();
             return manager.IsInstalled;
         }
 
+        public static bool EnsureMysqlDriver(Window? owner) => EnsureDriver(DbProviderCatalog.MySql, owner);
+
         private void RefreshState()
         {
             var st = _manager.GetStatus();
+            string name = _provider.ShortName;
             _lblState.Text = st.Installed
                 ? $"状态：已安装  v{st.Version}"
                 : $"状态：未安装（需要 v{st.Version}）";
@@ -181,13 +259,16 @@ namespace wxd.files.wpf
             _btnDownload.IsEnabled = !_busy;
             _btnImport.IsEnabled = !_busy;
             _btnRemove.IsEnabled = !_busy && st.Installed;
+            _providerCombo.IsEnabled = !_busy;
             if (!_busy)
             {
                 _progress.Marquee = false;
                 _progress.Value = st.Installed ? 100 : 0;
             }
             if (!_busy && string.IsNullOrEmpty(_lblStatus.Text))
-                _lblStatus.Text = st.Installed ? "驱动已就绪，可以连接 MySQL。" : "点击“下载并安装”获取 MySQL 驱动。";
+                _lblStatus.Text = st.Installed
+                    ? $"驱动已就绪，可以连接 {name}。"
+                    : $"点击“下载并安装”获取 {name} 驱动。";
         }
 
         private void SetBusy(bool busy, string status)
@@ -211,6 +292,7 @@ namespace wxd.files.wpf
                 if (_closing) return;
                 _lblStatus.Text = p.Message;
             });
+            string name = _provider.ShortName;
             try
             {
                 await _manager.InstallFromNuGetAsync(progress, _cts.Token);
@@ -228,14 +310,15 @@ namespace wxd.files.wpf
                 if (_closing) return;
                 _lblStatus.Text = "安装失败：" + ex.Message;
                 _lblStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.DangerFg");
-                Alert.ShowError(this, "MySQL 驱动安装失败：\n" + ex.Message, "驱动安装失败", ex);
+                Alert.ShowError(this, name + " 驱动安装失败：\n" + ex.Message, "驱动安装失败", ex);
             }
             finally
             {
                 if (!_closing)
                 {
                     SetBusy(false, _lblStatus.Text);
-                    _lblStatus.SetResourceReference(TextBlock.ForegroundProperty, _lblStatus.Text.StartsWith("安装失败", StringComparison.Ordinal) ? "Tk.DangerFg" : "Tk.Muted");
+                    _lblStatus.SetResourceReference(TextBlock.ForegroundProperty,
+                        _lblStatus.Text.StartsWith("安装失败", StringComparison.Ordinal) ? "Tk.DangerFg" : "Tk.Muted");
                 }
             }
         }
@@ -243,9 +326,10 @@ namespace wxd.files.wpf
         private async void OnImportClick(object sender, RoutedEventArgs e)
         {
             if (_busy) return;
+            string name = _provider.ShortName;
             var dlg = new Microsoft.Win32.OpenFileDialog
             {
-                Title = "选择 MySQL 驱动 nupkg（可多选）",
+                Title = $"选择 {name} 驱动 nupkg（可多选）",
                 Filter = "NuGet 包 (*.nupkg)|*.nupkg",
                 Multiselect = true
             };
@@ -291,7 +375,8 @@ namespace wxd.files.wpf
         private void OnRemoveClick(object sender, RoutedEventArgs e)
         {
             if (_busy) return;
-            if (Alert.ShowConfirm(this, "确定移除已安装的 MySQL 驱动吗？\n移除后需要重新下载或导入才能连接 MySQL。", "移除驱动") != MessageBoxResult.Yes)
+            string name = _provider.ShortName;
+            if (Alert.ShowConfirm(this, $"确定移除已安装的 {name} 驱动吗？\n移除后需要重新下载或导入才能连接 {name}。", "移除驱动") != MessageBoxResult.Yes)
                 return;
             try
             {

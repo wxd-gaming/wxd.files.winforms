@@ -19,7 +19,7 @@ namespace wxd.files.wpf
     /// </summary>
     internal sealed class DbBackupDialog : Window
     {
-        private readonly DbMysqlSession _session;
+        private readonly DbSession _session;
         private readonly DbSessionGate _gate;
         private readonly DbBackupStore _store;
         private readonly IReadOnlyList<string> _databases;
@@ -36,7 +36,7 @@ namespace wxd.files.wpf
 
         public IReadOnlyList<string> RestoredDatabases => _restored;
 
-        private DbBackupDialog(DbMysqlSession session, DbSessionGate gate, DbBackupStore store,
+        private DbBackupDialog(DbSession session, DbSessionGate gate, DbBackupStore store,
             string connectionName, IReadOnlyList<string> databases, string currentDatabase)
         {
             _session = session;
@@ -396,7 +396,7 @@ namespace wxd.files.wpf
             return idx >= 0 ? text[..idx] : text;
         }
 
-        public static IReadOnlyList<string> Show(Window? owner, DbMysqlSession session, DbSessionGate gate,
+        public static IReadOnlyList<string> Show(Window? owner, DbSession session, DbSessionGate gate,
             string connectionName, IReadOnlyList<string> databases, string? currentDatabase)
         {
             var store = new DbBackupStore();

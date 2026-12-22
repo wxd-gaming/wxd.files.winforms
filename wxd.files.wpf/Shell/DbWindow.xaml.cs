@@ -63,12 +63,11 @@ namespace wxd.files.wpf
         private readonly DbUiStateStore _stateStore = new();
         private readonly DbBackupStore _backupStore = new();
         private readonly DbUiState _uiState;
-        private readonly DbDriverManager _driverManager = new(DbDriverCatalog.Mysql);
         private readonly List<DbConnectionProfile> _profiles;
         private readonly List<string> _databases = new();
         private readonly DbSessionGate _gate = new();
         private readonly ToolField _treeSearch;
-        private DbMysqlSession? _session;
+        private DbSession? _session;
         private DbConnectionProfile? _activeProfile;
         private string? _currentDb;
         private string _lastSqlFile = "";
@@ -128,9 +127,7 @@ namespace wxd.files.wpf
             UpdateConnInfo();
             RestoreTabs();
             SetStatus(_profiles.Count == 0
-                ? (_driverManager.IsInstalled
-                    ? "点击“新建连接”添加 MySQL 连接"
-                    : "点击“新建连接”添加 MySQL 连接；首次连接前需在“驱动管理”下载 MySQL 驱动")
+                ? "点击“新建连接”添加数据库连接（MySQL / SQLite / PostgreSQL / SQL Server / HBase）"
                 : "正在自动连接上次使用的连接…", false);
 
             Theme.Changed += OnThemeChanged;
@@ -171,7 +168,7 @@ namespace wxd.files.wpf
         // ==================== IDbWorkspaceHost ====================
 
         Window IDbWorkspaceHost.Owner => this;
-        DbMysqlSession? IDbWorkspaceHost.Session => _session;
+        DbSession? IDbWorkspaceHost.Session => _session;
         DbSessionGate IDbWorkspaceHost.Gate => _gate;
         DbConnectionProfile? IDbWorkspaceHost.ActiveProfile => _activeProfile;
         string? IDbWorkspaceHost.CurrentDatabase => _currentDb;
@@ -243,16 +240,27 @@ namespace wxd.files.wpf
 
         private void OnNewQueryClick(object sender, RoutedEventArgs e) => NewSqlTab();
 
+        private static DbDriverManager? DriverManagerFor(DbProviderDefinition provider)
+        {
+            if (string.IsNullOrEmpty(provider.DriverId)) return null;
+            var def = DbDriverCatalog.Find(provider.DriverId);
+            return def == null ? null : new DbDriverManager(def);
+        }
+
         private void OnDriverClick(object sender, RoutedEventArgs e)
         {
-            bool wasInstalled = _driverManager.IsInstalled;
-            var dlg = new DbDriverDialog { Owner = this };
+            var before = DbDriverCatalog.All.ToDictionary(d => d.ProviderId, d => new DbDriverManager(d).IsInstalled);
+            var activeProvider = _activeProfile != null ? DbProviderCatalog.Get(_activeProfile.ProviderId) : DbProviderCatalog.MySql;
+            var initial = string.IsNullOrEmpty(activeProvider.DriverId) ? DbProviderCatalog.MySql : activeProvider;
+            var dlg = new DbDriverDialog(initial) { Owner = this };
             dlg.ShowDialog();
-            var st = _driverManager.GetStatus();
-            if (st.Installed && !wasInstalled)
-                SetStatus($"MySQL 驱动 v{st.Version} 已安装，可连接数据库", false, true);
-            else if (!st.Installed && wasInstalled)
-                SetStatus("MySQL 驱动已移除");
+            var installedNow = DbDriverCatalog.All
+                .Where(d => new DbDriverManager(d).IsInstalled).Select(d => d.DisplayName).ToList();
+            int total = DbDriverCatalog.All.Count;
+            SetStatus(installedNow.Count == 0
+                    ? "当前未安装任何数据库驱动；HBase 无需下载驱动"
+                    : $"已安装驱动：{string.Join("、", installedNow)}（{installedNow.Count}/{total}）",
+                false, installedNow.Count > 0);
             UpdateDriverButton();
         }
 
@@ -277,11 +285,18 @@ namespace wxd.files.wpf
 
         private void UpdateDriverButton()
         {
-            var st = _driverManager.GetStatus();
-            btnDriver.Content = st.Installed ? $"驱动管理（已安装 v{st.Version}）" : "驱动管理（未安装）";
-            btnDriver.ToolTip = st.Installed
-                ? $"MySQL 驱动 v{st.Version} 已安装\n{st.Directory}\n许可：{st.License}"
-                : "MySQL 驱动未安装，点击下载或导入 nupkg";
+            int installed = 0;
+            var lines = new List<string>();
+            foreach (var def in DbDriverCatalog.All)
+            {
+                var st = new DbDriverManager(def).GetStatus();
+                if (st.Installed) installed++;
+                lines.Add($"{def.DisplayName}：{(st.Installed ? "已安装 v" + st.Version : "未安装（需要 v" + st.Version + "）")}");
+            }
+            int total = DbDriverCatalog.All.Count;
+            btnDriver.Content = installed == total ? "驱动管理（已全部安装）" : $"驱动管理（{installed}/{total}）";
+            btnDriver.ToolTip = "数据库驱动按需下载，不随主程序发布；HBase 无需下载驱动。\n" +
+                                string.Join("\n", lines);
         }
 
         private void UpdateConnInfo()
@@ -294,7 +309,8 @@ namespace wxd.files.wpf
             }
             string db = string.IsNullOrEmpty(_currentDb) ? "" : $" · 当前库 {_currentDb}";
             string readOnly = _activeProfile.ReadOnly ? " · 只读" : "";
-            lblConnInfo.Text = $"MySQL {_session.ServerVersion} · {_activeProfile.Host}:{_activeProfile.Port}{db}{readOnly}";
+            lblConnInfo.Text = $"{_session.Provider.ShortName} {_session.ServerVersion} · " +
+                               $"{_activeProfile.DisplayEndpoint}{db}{readOnly}";
             lblConnInfo.ToolTip = _activeProfile.Name;
         }
 
@@ -380,11 +396,13 @@ namespace wxd.files.wpf
         private async Task ConnectProfileCoreAsync(DbConnectionProfile profile, bool silent)
         {
             if (_connecting) return;
-            if (!_driverManager.IsInstalled)
+            var provider = DbProviderCatalog.Get(profile.ProviderId);
+            var driverManager = DriverManagerFor(provider);
+            if (driverManager != null && !driverManager.IsInstalled)
             {
-                if (silent || !DbDriverDialog.EnsureMysqlDriver(this))
+                if (silent || !DbDriverDialog.EnsureDriver(provider, this))
                 {
-                    SetStatus("MySQL 驱动未安装，无法连接。请点击“驱动管理”下载或导入驱动。", true);
+                    SetStatus($"{provider.ShortName} 驱动未安装，无法连接。请点击“驱动管理”下载或导入驱动。", true);
                     return;
                 }
             }
@@ -396,10 +414,13 @@ namespace wxd.files.wpf
                 string password = DbCredentialProtector.Unprotect(profile.PasswordCipher);
                 using var cts = new CancellationTokenSource(
                     TimeSpan.FromSeconds(Math.Max(10, profile.ConnectTimeoutSeconds + 5)));
-                var session = await DbMysqlSession.OpenAsync(profile, password, cts.Token);
+                var session = await DbSession.OpenAsync(profile, password, cts.Token);
                 _session = session;
                 _activeProfile = profile;
-                _currentDb = string.IsNullOrWhiteSpace(profile.Database) ? null : profile.Database.Trim();
+                DbIdentifierQuoting.SetProvider(session.Provider);
+                _currentDb = session.CurrentDatabase;
+                if (string.IsNullOrWhiteSpace(_currentDb) && !string.IsNullOrWhiteSpace(profile.Database))
+                    _currentDb = profile.Database.Trim();
                 _databases.Clear();
                 InvalidateRightPanel();
                 BuildTree();
@@ -407,7 +428,7 @@ namespace wxd.files.wpf
                 RefreshWorkspace();
                 _uiState.LastProfileId = profile.Id;
                 SaveUiState();
-                SetStatus($"连接成功：{profile.Name} · MySQL {session.ServerVersion}", false, true);
+                SetStatus($"连接成功：{profile.Name} · {session.Provider.ShortName} {session.ServerVersion}", false, true);
                 ExpandActiveConnection();
             }
             catch (OperationCanceledException)
@@ -417,7 +438,7 @@ namespace wxd.files.wpf
             catch (Exception ex)
             {
                 SetStatus("连接失败：" + FirstLine(ex.Message), true, full: ex.Message);
-                if (!silent) Alert.ShowError(this, "连接 MySQL 失败：\n" + ex.Message, "连接失败", ex);
+                if (!silent) Alert.ShowError(this, $"连接 {provider.DisplayName} 失败：\n" + ex.Message, "连接失败", ex);
             }
             finally
             {
@@ -434,6 +455,7 @@ namespace wxd.files.wpf
             _activeProfile = null;
             _currentDb = null;
             _databases.Clear();
+            DbIdentifierQuoting.SetProvider(null);
             InvalidateRightPanel();
             if (session != null)
             {
@@ -1236,13 +1258,18 @@ namespace wxd.files.wpf
                 {
                     var profile = FindProfile(tag.ProfileId);
                     if (profile == null) { e.Handled = true; return; }
-                    bool active = _session != null && _activeProfile?.Id == profile.Id;
+                    var activeSession = _session;
+                    bool active = activeSession != null && _activeProfile?.Id == profile.Id;
                     menu.Items.Add(ActionItem(active ? "断开" : "连接", () => _ = ToggleConnectionAsync(profile)));
                     menu.Items.Add(ActionItem("新建查询", NewSqlTab));
-                    if (active) menu.Items.Add(ActionItem("新建数据库…", () => _ = CreateDatabaseAsync()));
-                    if (active) menu.Items.Add(ActionItem("会话与进程列表", ShowProcessList));
-                    if (active) menu.Items.Add(ActionItem("用户与权限…", () => _ = ShowUsersAsync()));
-                    if (active) menu.Items.Add(ActionItem("备份历史与恢复…", () => _ = ShowBackupsAsync()));
+                    if (active && activeSession!.SupportsCreateNamespace)
+                        menu.Items.Add(ActionItem("新建数据库…", () => _ = CreateDatabaseAsync()));
+                    if (active && activeSession!.SupportsProcessList)
+                        menu.Items.Add(ActionItem("会话与进程列表", ShowProcessList));
+                    if (active && activeSession!.SupportsUsers)
+                        menu.Items.Add(ActionItem("用户与权限…", () => _ = ShowUsersAsync()));
+                    if (active && activeSession!.SupportsBackup)
+                        menu.Items.Add(ActionItem("备份历史与恢复…", () => _ = ShowBackupsAsync()));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("编辑连接…", () => EditConnection(profile)));
                     menu.Items.Add(ActionItem("删除连接…", () => DeleteConnection(profile)));
@@ -1250,46 +1277,73 @@ namespace wxd.files.wpf
                     break;
                 }
                 case DbNodeKind.Database:
+                {
+                    var dbSession = _session;
+                    bool canSql = dbSession != null && dbSession.SupportsSql;
                     menu.Items.Add(ActionItem("设为当前库", () => _ = SelectDatabaseAsync(tag.Database)));
                     menu.Items.Add(ActionItem("显示建库 DDL", () => _ = ShowDatabaseDdlAsync(tag.Database)));
                     menu.Items.Add(ActionItem("复制库名", () => CopyText(tag.Database)));
-                    menu.Items.Add(new Separator());
-                    menu.Items.Add(ActionItem("新建表…", () => _ = NewObjectTemplateAsync(tag.Database, isView: false)));
-                    menu.Items.Add(ActionItem("新建视图…", () => _ = NewObjectTemplateAsync(tag.Database, isView: true)));
+                    if (canSql)
+                    {
+                        menu.Items.Add(new Separator());
+                        menu.Items.Add(ActionItem("新建表…", () => _ = NewObjectTemplateAsync(tag.Database, isView: false)));
+                        menu.Items.Add(ActionItem("新建视图…", () => _ = NewObjectTemplateAsync(tag.Database, isView: true)));
+                    }
                     menu.Items.Add(ActionItem("新建查询", () => _ = NewQueryForDatabaseAsync(tag.Database)));
-                    menu.Items.Add(ActionItem("查询构建器…", () => ShowQueryBuilder(tag.Database)));
-                    menu.Items.Add(ActionItem("执行 SQL 文件…", () => _ = ExecuteSqlFileAsync(tag.Database)));
-                    menu.Items.Add(new Separator());
-                    menu.Items.Add(BuildOpsMenu(tag.Database));
-                    menu.Items.Add(new Separator());
-                    menu.Items.Add(ActionItem("导出数据库…", () => _ = ExportDatabaseAsync(tag.Database)));
-                    menu.Items.Add(new Separator());
-                    menu.Items.Add(ActionItem("编辑数据库…", () => _ = EditDatabaseAsync(tag.Database)));
-                    menu.Items.Add(ActionItem("删除数据库…", () => _ = DropDatabaseAsync(tag.Database)));
+                    if (dbSession != null && dbSession.SupportsQueryBuilder)
+                        menu.Items.Add(ActionItem("查询构建器…", () => ShowQueryBuilder(tag.Database)));
+                    if (canSql)
+                        menu.Items.Add(ActionItem("执行 SQL 文件…", () => _ = ExecuteSqlFileAsync(tag.Database)));
+                    if (dbSession != null && dbSession.SupportsOpsObjects)
+                    {
+                        menu.Items.Add(new Separator());
+                        menu.Items.Add(BuildOpsMenu(tag.Database));
+                    }
+                    if (dbSession != null && dbSession.SupportsDump)
+                    {
+                        menu.Items.Add(new Separator());
+                        menu.Items.Add(ActionItem("导出数据库…", () => _ = ExportDatabaseAsync(tag.Database)));
+                    }
+                    if (dbSession != null && (dbSession.SupportsCharsetOptions || dbSession.SupportsDropNamespace))
+                    {
+                        menu.Items.Add(new Separator());
+                        if (dbSession.SupportsCharsetOptions)
+                            menu.Items.Add(ActionItem("编辑数据库…", () => _ = EditDatabaseAsync(tag.Database)));
+                        if (dbSession.SupportsDropNamespace)
+                            menu.Items.Add(ActionItem("删除数据库…", () => _ = DropDatabaseAsync(tag.Database)));
+                    }
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("刷新", () => ReloadNode(item, tag)));
                     break;
+                }
                 case DbNodeKind.Group:
                     menu.Items.Add(ActionItem("刷新", () => ReloadNode(item, tag)));
                     break;
                 case DbNodeKind.Table:
+                {
+                    var tableSession = _session;
                     menu.Items.Add(ActionItem("打开数据",
                         () => _ = OpenTableTabAsync(tag.Database, tag.Table, tag.IsView)));
-                    if (!tag.IsView)
+                    if (!tag.IsView && tableSession != null && tableSession.SupportsTableDesign)
                         menu.Items.Add(ActionItem("设计表…", () => _ = OpenTableStructureAsync(tag.Database, tag.Table)));
                     menu.Items.Add(ActionItem(tag.IsView ? "查看视图 DDL" : "查看建表 DDL",
                         () => _ = ShowTableDdlAsync(tag.Database, tag.Table, tag.IsView)));
-                    if (tag.IsView)
+                    if (tag.IsView && tableSession != null && tableSession.SupportsTableDesign)
                         menu.Items.Add(ActionItem("编辑视图源码…",
                             () => _ = EditViewSourceAsync(tag.Database, tag.Table)));
-                    menu.Items.Add(BuildStatementMenu(tag.Database, tag.Table, tag.IsView));
-                    menu.Items.Add(ActionItem("用查询构建器打开…", () => ShowQueryBuilder(tag.Database, tag.Table)));
-                    menu.Items.Add(new Separator());
-                    menu.Items.Add(ActionItem("导出表结构…",
-                        () => _ = ExportTableAsync(tag.Database, tag.Table, tag.IsView, DbDumpContent.Structure)));
-                    menu.Items.Add(ActionItem("导出表结构和数据…",
-                        () => _ = ExportTableAsync(tag.Database, tag.Table, tag.IsView, DbDumpContent.StructureAndData)));
-                    if (!tag.IsView)
+                    if (tableSession != null && tableSession.SupportsSql)
+                        menu.Items.Add(BuildStatementMenu(tag.Database, tag.Table, tag.IsView));
+                    if (tableSession != null && tableSession.SupportsQueryBuilder)
+                        menu.Items.Add(ActionItem("用查询构建器打开…", () => ShowQueryBuilder(tag.Database, tag.Table)));
+                    if (tableSession != null && tableSession.SupportsDump)
+                    {
+                        menu.Items.Add(new Separator());
+                        menu.Items.Add(ActionItem("导出表结构…",
+                            () => _ = ExportTableAsync(tag.Database, tag.Table, tag.IsView, DbDumpContent.Structure)));
+                        menu.Items.Add(ActionItem("导出表结构和数据…",
+                            () => _ = ExportTableAsync(tag.Database, tag.Table, tag.IsView, DbDumpContent.StructureAndData)));
+                    }
+                    if (!tag.IsView && tableSession != null && tableSession.SupportsImport)
                         menu.Items.Add(ActionItem("导入数据（CSV / Excel）…",
                             () => _ = ImportTableDataAsync(tag.Database, tag.Table)));
                     menu.Items.Add(new Separator());
@@ -1297,18 +1351,20 @@ namespace wxd.files.wpf
                     menu.Items.Add(ActionItem("复制全限定名", () => CopyText(
                         DbValueFormatter.QuoteIdentifier(tag.Database) + "." +
                         DbValueFormatter.QuoteIdentifier(tag.Table))));
-                    if (!tag.IsView)
+                    if (!tag.IsView && tableSession != null && tableSession.SupportsTableEditing)
                     {
                         menu.Items.Add(new Separator());
                         menu.Items.Add(ActionItem("复制表…", () => _ = CopyTableAsync(tag.Database, tag.Table)));
                         menu.Items.Add(ActionItem("重命名表…", () => _ = RenameTableAsync(tag.Database, tag.Table)));
                         menu.Items.Add(ActionItem("清空表…", () => _ = TruncateTableAsync(tag.Database, tag.Table)));
                     }
-                    menu.Items.Add(ActionItem(tag.IsView ? "删除视图…" : "删除表…",
-                        () => _ = DropTableAsync(tag.Database, tag.Table, tag.IsView)));
+                    if (tableSession != null && tableSession.SupportsTableEditing)
+                        menu.Items.Add(ActionItem(tag.IsView ? "删除视图…" : "删除表…",
+                            () => _ = DropTableAsync(tag.Database, tag.Table, tag.IsView)));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("刷新", () => ReloadNode(item, tag)));
                     break;
+                }
                 case DbNodeKind.Column:
                     menu.Items.Add(ActionItem("复制列名", () => CopyText(tag.Column)));
                     break;
@@ -1354,6 +1410,11 @@ namespace wxd.files.wpf
                 SetStatus("请先连接数据库", true);
                 return;
             }
+            if (!session.SupportsOpsObjects)
+            {
+                SetStatus("当前数据库类型不支持运维对象（触发器 / 存储过程 / 函数 / 事件）管理", true);
+                return;
+            }
             DbOpsDialog.Show(this, session, _gate, database, sql =>
             {
                 var view = OpenSqlTab();
@@ -1371,6 +1432,11 @@ namespace wxd.files.wpf
             if (session == null)
             {
                 SetStatus("请先连接数据库", true);
+                return;
+            }
+            if (!session.SupportsTableDesign)
+            {
+                SetStatus("当前数据库类型不支持在界面里编辑视图源码", true);
                 return;
             }
             try
@@ -1405,6 +1471,11 @@ namespace wxd.files.wpf
                 SetStatus("请先连接数据库", true);
                 return;
             }
+            if (!session.SupportsProcessList)
+            {
+                SetStatus("当前数据库类型不支持会话与进程列表", true);
+                return;
+            }
             DbProcessDialog.Show(this, session, _gate);
             SetStatus("已关闭会话与进程列表", false, true);
         }
@@ -1416,6 +1487,11 @@ namespace wxd.files.wpf
             if (session == null)
             {
                 SetStatus("请先连接数据库", true);
+                return;
+            }
+            if (!session.SupportsUsers)
+            {
+                SetStatus("当前数据库类型不支持用户与权限管理", true);
                 return;
             }
             List<string> databases;
@@ -1439,6 +1515,11 @@ namespace wxd.files.wpf
             if (session == null)
             {
                 SetStatus("请先连接数据库", true);
+                return;
+            }
+            if (!session.SupportsBackup)
+            {
+                SetStatus("当前数据库类型不支持备份与恢复", true);
                 return;
             }
             List<string> databases;
@@ -1533,6 +1614,11 @@ namespace wxd.files.wpf
             if (session == null)
             {
                 SetStatus("请先连接数据库", true);
+                return;
+            }
+            if (!session.SupportsQueryBuilder)
+            {
+                SetStatus("当前数据库类型不支持查询构建器", true);
                 return;
             }
             var result = DbQueryBuilderDialog.Show(this, session, _gate, _databases, database ?? _currentDb, initialTable);
@@ -1666,7 +1752,7 @@ namespace wxd.files.wpf
         }
 
         /// <summary>库对象页签：表与视图的网格清单，同一个库只开一个页签。</summary>
-        private void OpenDatabaseTab(string database, DbMysqlSession session)
+        private void OpenDatabaseTab(string database, DbSession session)
         {
             string key = "db:" + database;
             foreach (var obj in tabsMain.Items)
@@ -1702,6 +1788,11 @@ namespace wxd.files.wpf
                 SetStatus("请先连接数据库", true);
                 return;
             }
+            if (!session.SupportsTableDesign)
+            {
+                SetStatus("当前数据库类型不支持可视化表结构设计（可在 SQL 页签用 ALTER TABLE 修改）", true);
+                return;
+            }
             var dlg = new DbTableStructureDialog(session, database, table, (msg, err) => SetStatus(msg, err))
             {
                 Owner = this
@@ -1734,7 +1825,7 @@ namespace wxd.files.wpf
             }
         }
 
-        private async Task RefreshAfterStructureChangeAsync(DbMysqlSession session, string database, string table)
+        private async Task RefreshAfterStructureChangeAsync(DbSession session, string database, string table)
         {
             if (!ReferenceEquals(_session, session)) return;
             InvalidateRightPanel();
@@ -1748,6 +1839,11 @@ namespace wxd.files.wpf
         {
             var session = _session;
             if (session == null) return;
+            if (!session.SupportsTableEditing)
+            {
+                SetStatus("当前数据库类型不支持复制表", true);
+                return;
+            }
             string? input = InputDialog.Prompt(this, "复制表",
                 $"把表 {database}.{table} 复制为（结构 + 数据）：", table + "_bak");
             if (input == null) return;
@@ -1764,11 +1860,11 @@ namespace wxd.files.wpf
                 return;
             }
 
-            string qualifiedOld = DbValueFormatter.QuoteIdentifier(database) + "." +
-                                  DbValueFormatter.QuoteIdentifier(table);
+            var copyStatements = session.BuildCopyTableStatements(database, table, newName);
             string qualifiedNew = DbValueFormatter.QuoteIdentifier(database) + "." +
                                   DbValueFormatter.QuoteIdentifier(newName);
             bool created = false;
+            long rows = 0;
             try
             {
                 var tables = await _gate.RunAsync(c => session.GetTablesAsync(database, c), CancellationToken.None);
@@ -1780,19 +1876,19 @@ namespace wxd.files.wpf
                 }
 
                 SetStatus($"正在复制表：{table} → {newName}…");
-                await _gate.RunAsync(
-                    c => session.ExecuteSqlAsync("CREATE TABLE " + qualifiedNew + " LIKE " + qualifiedOld, 10, c),
-                    CancellationToken.None);
-                created = true;
-                var copy = await _gate.RunAsync(
-                    c => session.ExecuteSqlAsync("INSERT INTO " + qualifiedNew + " SELECT * FROM " + qualifiedOld, 10, c),
-                    CancellationToken.None);
+                for (int i = 0; i < copyStatements.Count; i++)
+                {
+                    string statement = copyStatements[i];
+                    var exec = await _gate.RunAsync(c => session.ExecuteSqlAsync(statement, 10, c), CancellationToken.None);
+                    if (i == 0) created = true;
+                    if (i == copyStatements.Count - 1 && exec.Statements.Count > 0)
+                        rows = exec.Statements[^1].Result.AffectedRows;
+                }
                 if (!ReferenceEquals(_session, session)) return;
-                long rows = copy.Statements.Count > 0 ? copy.Statements[^1].Result.AffectedRows : 0;
                 await RebuildTreePreservingExpansionAsync();
                 await ReloadListTabsForDatabaseAsync(database);
                 if (!ReferenceEquals(_session, session)) return;
-                SetStatus($"已复制：{database}.{table} → {newName}（{rows} 行）", false, true);
+                SetStatus($"已复制：{database}.{table} → {newName}" + (rows > 0 ? $"（{rows} 行）" : ""), false, true);
             }
             catch (Exception ex)
             {
@@ -1800,9 +1896,8 @@ namespace wxd.files.wpf
                 {
                     try
                     {
-                        await _gate.RunAsync(
-                            c => session.ExecuteSqlAsync("DROP TABLE IF EXISTS " + qualifiedNew, 10, c),
-                            CancellationToken.None);
+                        string dropSql = session.BuildDropTableSql(database, newName, false);
+                        await _gate.RunAsync(c => session.ExecuteSqlAsync(dropSql, 10, c), CancellationToken.None);
                     }
                     catch { }
                 }
@@ -1815,6 +1910,11 @@ namespace wxd.files.wpf
         {
             var session = _session;
             if (session == null) return;
+            if (!session.SupportsTableEditing)
+            {
+                SetStatus("当前数据库类型不支持重命名表", true);
+                return;
+            }
             string? input = InputDialog.Prompt(this, "重命名表", $"将表 {database}.{table} 重命名为：", table);
             if (input == null) return;
             string newName = input.Trim();
@@ -1824,10 +1924,7 @@ namespace wxd.files.wpf
                 SetStatus("表名过长（最多 64 字符）", true);
                 return;
             }
-            string sql = "RENAME TABLE " + DbValueFormatter.QuoteIdentifier(database) + "." +
-                         DbValueFormatter.QuoteIdentifier(table) + " TO " +
-                         DbValueFormatter.QuoteIdentifier(database) + "." +
-                         DbValueFormatter.QuoteIdentifier(newName) + ";";
+            string sql = session.BuildRenameTableSql(database, table, newName);
             try
             {
                 SetStatus($"正在重命名表：{table} → {newName}…");
@@ -1848,11 +1945,15 @@ namespace wxd.files.wpf
         {
             var session = _session;
             if (session == null) return;
+            if (!session.SupportsTableEditing)
+            {
+                SetStatus("当前数据库类型不支持清空表", true);
+                return;
+            }
             if (Alert.ShowConfirm(this, $"确定清空表 {database}.{table} 的全部数据吗？\n此操作不可恢复。",
                     "清空表") != MessageBoxResult.Yes)
                 return;
-            string sql = "TRUNCATE TABLE " + DbValueFormatter.QuoteIdentifier(database) + "." +
-                         DbValueFormatter.QuoteIdentifier(table) + ";";
+            string sql = session.BuildTruncateTableSql(database, table);
             try
             {
                 SetStatus($"正在清空表：{database}.{table}…");
@@ -1872,6 +1973,11 @@ namespace wxd.files.wpf
         {
             var session = _session;
             if (session == null) return;
+            if (!session.SupportsTableEditing)
+            {
+                SetStatus("当前数据库类型不支持删除表/视图", true);
+                return;
+            }
             string kind = isView ? "视图" : "表";
             string? input = InputDialog.Prompt(this, "删除" + kind,
                 $"删除{kind} {database}.{table} 不可恢复。\n请输入{kind}名确认：", "");
@@ -1885,9 +1991,7 @@ namespace wxd.files.wpf
                 SetStatus("输入名称不匹配，已取消删除", true);
                 return;
             }
-            string sql = (isView ? "DROP VIEW " : "DROP TABLE ") +
-                         DbValueFormatter.QuoteIdentifier(database) + "." +
-                         DbValueFormatter.QuoteIdentifier(table) + ";";
+            string sql = session.BuildDropTableSql(database, table, isView);
             try
             {
                 SetStatus($"正在删除{kind}：{database}.{table}…");
@@ -1907,7 +2011,7 @@ namespace wxd.files.wpf
         // ==================== 库管理 ====================
 
         private async Task<(List<DbCharsetInfo> Charsets, List<DbCollationInfo> Collations)?> LoadCharsetOptionsAsync(
-            DbMysqlSession session)
+            DbSession session)
         {
             try
             {
@@ -1930,6 +2034,11 @@ namespace wxd.files.wpf
             if (session == null)
             {
                 SetStatus("请先连接数据库", true);
+                return;
+            }
+            if (!session.SupportsCreateNamespace)
+            {
+                SetStatus("当前数据库类型不支持新建数据库/模式", true);
                 return;
             }
             var options = await LoadCharsetOptionsAsync(session);
@@ -1957,8 +2066,7 @@ namespace wxd.files.wpf
                 return;
             }
 
-            string sql = "CREATE DATABASE " + DbValueFormatter.QuoteIdentifier(dialog.Name) +
-                         " CHARACTER SET " + dialog.Charset + " COLLATE " + dialog.Collation + ";";
+            string sql = session.BuildCreateDatabaseSql(dialog.Name, dialog.Charset, dialog.Collation);
             try
             {
                 SetStatus($"正在新建数据库：{dialog.Name}…");
@@ -1980,6 +2088,11 @@ namespace wxd.files.wpf
             if (session == null)
             {
                 SetStatus("请先连接数据库", true);
+                return;
+            }
+            if (!session.SupportsCharsetOptions)
+            {
+                SetStatus("当前数据库类型不支持修改库字符集/排序规则", true);
                 return;
             }
             var options = await LoadCharsetOptionsAsync(session);
@@ -2021,8 +2134,7 @@ namespace wxd.files.wpf
                 return;
             }
 
-            string sql = "ALTER DATABASE " + DbValueFormatter.QuoteIdentifier(database) +
-                         " CHARACTER SET " + dialog.Charset + " COLLATE " + dialog.Collation + ";";
+            string sql = session.BuildAlterDatabaseSql(database, dialog.Charset, dialog.Collation);
             try
             {
                 SetStatus($"正在修改数据库：{database}…");
@@ -2049,6 +2161,11 @@ namespace wxd.files.wpf
                 SetStatus("请先连接数据库", true);
                 return;
             }
+            if (!session.SupportsDropNamespace)
+            {
+                SetStatus("当前数据库类型不支持删除数据库/模式", true);
+                return;
+            }
             string? input = InputDialog.Prompt(this, "删除数据库",
                 $"删除数据库 {database} 会连同其中所有表与视图一起删除，不可恢复。\n请输入库名确认：", "");
             if (input == null)
@@ -2062,7 +2179,7 @@ namespace wxd.files.wpf
                 return;
             }
 
-            string sql = "DROP DATABASE " + DbValueFormatter.QuoteIdentifier(database) + ";";
+            string sql = session.BuildDropDatabaseSql(database);
             try
             {
                 SetStatus($"正在删除数据库：{database}…");
@@ -2095,6 +2212,11 @@ namespace wxd.files.wpf
             if (session == null)
             {
                 SetStatus("请先连接数据库", true);
+                return;
+            }
+            if (!session.SupportsDump)
+            {
+                SetStatus("当前数据库类型不支持导出 SQL（MySQL / MariaDB 专属功能）", true);
                 return;
             }
             List<DbTableInfo> tables;
@@ -2130,6 +2252,11 @@ namespace wxd.files.wpf
                 SetStatus("请先连接数据库", true);
                 return Task.CompletedTask;
             }
+            if (!session.SupportsDump)
+            {
+                SetStatus("当前数据库类型不支持导出 SQL（MySQL / MariaDB 专属功能）", true);
+                return Task.CompletedTask;
+            }
             var items = new List<DbDumpTable> { new() { Name = table, IsView = isView } };
             string title = (content == DbDumpContent.Structure ? "导出表结构 - " : "导出表结构和数据 - ") +
                            database + "." + table;
@@ -2142,7 +2269,7 @@ namespace wxd.files.wpf
             return RunDumpAsync(session, dialog.Request);
         }
 
-        private async Task RunDumpAsync(DbMysqlSession session, DbDumpRequest request)
+        private async Task RunDumpAsync(DbSession session, DbDumpRequest request)
         {
             string connectionName = _activeProfile?.Name ?? "";
             var progress = new DbDumpProgressWindow { Owner = this };
@@ -2278,6 +2405,11 @@ namespace wxd.files.wpf
                 SetStatus("请先连接数据库", true);
                 return;
             }
+            if (!session.SupportsImport)
+            {
+                SetStatus("当前数据库类型不支持从 CSV / Excel 导入（MySQL / MariaDB 专属功能）", true);
+                return;
+            }
             long inserted = DbImportDialog.Show(this, session, _gate, database, table);
             if (inserted <= 0) return;
             if (!ReferenceEquals(_session, session)) return;
@@ -2285,15 +2417,44 @@ namespace wxd.files.wpf
             SetStatus($"已导入 {inserted:N0} 行到 {database}.{table}", false, true);
         }
 
-        private static string BuildCreateTableTemplate(string database)
+        private string BuildCreateTableTemplate(string database)
         {
             string db = DbValueFormatter.QuoteIdentifier(database);
-            return "CREATE TABLE " + db + "." + DbValueFormatter.QuoteIdentifier("new_table") + " (\n"
-                + "  `id` BIGINT NOT NULL AUTO_INCREMENT,\n"
-                + "  `name` VARCHAR(255) NOT NULL,\n"
-                + "  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,\n"
-                + "  PRIMARY KEY (`id`)\n"
-                + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='';\n";
+            if (_session == null || _session.Kind == DbProviderKind.MySql)
+            {
+                return "CREATE TABLE " + db + "." + DbValueFormatter.QuoteIdentifier("new_table") + " (\n"
+                    + "  `id` BIGINT NOT NULL AUTO_INCREMENT,\n"
+                    + "  `name` VARCHAR(255) NOT NULL,\n"
+                    + "  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,\n"
+                    + "  PRIMARY KEY (`id`)\n"
+                    + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='';\n";
+            }
+            string q(string name) => DbValueFormatter.QuoteIdentifier(name);
+            string idType;
+            string createdType;
+            switch (_session.Kind)
+            {
+                case DbProviderKind.Sqlite:
+                    idType = "INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT";
+                    createdType = "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP";
+                    break;
+                case DbProviderKind.SqlServer:
+                    idType = "BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY";
+                    createdType = "DATETIME2 NOT NULL DEFAULT CURRENT_TIMESTAMP";
+                    break;
+                default:
+                    idType = "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY";
+                    createdType = "TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP";
+                    break;
+            }
+            string table = db + "." + q("new_table");
+            var sb = new System.Text.StringBuilder();
+            sb.Append("CREATE TABLE ").Append(table).Append(" (\n");
+            sb.Append("  ").Append(q("id")).Append(' ').Append(idType).Append(",\n");
+            sb.Append("  ").Append(q("name")).Append(" VARCHAR(255) NOT NULL,\n");
+            sb.Append("  ").Append(q("created_at")).Append(' ').Append(createdType);
+            sb.Append("\n);\n");
+            return sb.ToString();
         }
 
         private static string BuildCreateViewTemplate(string database)
@@ -2690,23 +2851,25 @@ namespace wxd.files.wpf
                           ?? OrderedProfiles().FirstOrDefault();
             if (profile == null)
             {
-                SetStatus("点击“新建连接”添加 MySQL 连接", false);
+                SetStatus("点击“新建连接”添加数据库连接（MySQL / SQLite / PostgreSQL / SQL Server / HBase）", false);
                 return;
             }
-            if (!await EnsureDriverSilentlyAsync()) return;
+            var provider = DbProviderCatalog.Get(profile.ProviderId);
+            if (!await EnsureDriverSilentlyAsync(provider)) return;
             await ConnectProfileCoreAsync(profile, silent: true);
             if (_session != null) await RestorePendingSessionTabsAsync();
         }
 
         /// <summary>驱动缺失时先用随包/本地缓存的 nupkg 静默安装，避免每次启动都要手动下载。</summary>
-        private async Task<bool> EnsureDriverSilentlyAsync()
+        private async Task<bool> EnsureDriverSilentlyAsync(DbProviderDefinition provider)
         {
-            if (_driverManager.IsInstalled) return true;
-            SetStatus("正在准备 MySQL 驱动…");
+            var manager = DriverManagerFor(provider);
+            if (manager == null || manager.IsInstalled) return true;
+            SetStatus($"正在准备 {provider.ShortName} 驱动…");
             bool ok;
             try
             {
-                ok = await _driverManager.TryInstallFromLocalPackagesAsync(null, CancellationToken.None);
+                ok = await manager.TryInstallFromLocalPackagesAsync(null, CancellationToken.None);
             }
             catch (OperationCanceledException)
             {
@@ -2718,7 +2881,7 @@ namespace wxd.files.wpf
             }
             UpdateDriverButton();
             if (!ok)
-                SetStatus("MySQL 驱动未安装，无法自动连接。点击“驱动管理”下载或导入驱动。", true);
+                SetStatus($"{provider.ShortName} 驱动未安装，无法自动连接。点击“驱动管理”下载或导入驱动。", true);
             return ok;
         }
 
@@ -3082,7 +3245,7 @@ namespace wxd.files.wpf
         }
 
         private string ConnectionText()
-            => _activeProfile == null ? "—" : $"{_activeProfile.Name}（{_activeProfile.Host}:{_activeProfile.Port}）";
+            => _activeProfile == null ? "—" : $"{_activeProfile.Name}（{_activeProfile.DisplayEndpoint}）";
 
         private void RenderConnectionInfo(CancellationToken ct)
         {
@@ -3099,7 +3262,7 @@ namespace wxd.files.wpf
                 ("当前库", string.IsNullOrEmpty(_currentDb) ? "—" : _currentDb!),
                 ("服务端", _session.ServerVersion),
                 ("数据库", _databases.Count.ToString()),
-                ("驱动", $"MySqlConnector {_driverManager.Definition.Version}")
+                ("驱动", string.IsNullOrEmpty(_session.Provider.DriverLabel) ? "—" : _session.Provider.DriverLabel)
             });
             var host = new StackPanel();
             host.Children.Add(MakeHint("正在读取连接数与各库大小…"));
@@ -3115,39 +3278,48 @@ namespace wxd.files.wpf
             if (session == null) return;
             try
             {
-                var status = await _gate.RunAsync(c => session.GetServerStatusAsync(c), ct);
+                DbServerStatus? status = null;
+                if (session.SupportsServerStatus)
+                    status = await _gate.RunAsync(c => session.GetServerStatusAsync(c), ct);
                 var databases = await _gate.RunAsync(c => session.GetDatabaseInfosAsync(c), ct);
                 if (ct.IsCancellationRequested || !ReferenceEquals(_session, session)) return;
                 host.Children.Clear();
-                var current = string.IsNullOrEmpty(_currentDb)
-                    ? null
-                    : databases.FirstOrDefault(d =>
-                        string.Equals(d.Name, _currentDb, StringComparison.OrdinalIgnoreCase));
-                if (current != null)
+                if (!session.SupportsServerStatus)
                 {
+                    host.Children.Add(MakeHint("当前数据库类型不提供连接数与容量统计"));
+                }
+                else if (status != null)
+                {
+                    var current = string.IsNullOrEmpty(_currentDb)
+                        ? null
+                        : databases.FirstOrDefault(d =>
+                            string.Equals(d.Name, _currentDb, StringComparison.OrdinalIgnoreCase));
+                    if (current != null)
+                    {
+                        AddInfoRows(host, new List<(string Label, string Value)>
+                        {
+                            ("当前库大小", $"{FormatBytes(current.TotalBytes)}（数据 {FormatBytes(current.DataBytes)} · 索引 {FormatBytes(current.IndexBytes)}）")
+                        });
+                    }
+                    host.Children.Add(MakeSectionTitle("连接数"));
                     AddInfoRows(host, new List<(string Label, string Value)>
                     {
-                        ("当前库大小", $"{FormatBytes(current.TotalBytes)}（数据 {FormatBytes(current.DataBytes)} · 索引 {FormatBytes(current.IndexBytes)}）")
+                        ("当前连接数", status.ThreadsConnected.ToString("N0")),
+                        ("最大连接数", status.MaxConnections > 0
+                            ? $"{status.MaxConnections:N0}（max_connections）"
+                            : "—"),
+                        ("历史峰值", status.MaxUsedConnections.ToString("N0")),
+                        ("运行线程", status.ThreadsRunning.ToString("N0")),
+                        ("占用率", status.MaxConnections > 0
+                            ? (status.ThreadsConnected * 100.0 / status.MaxConnections)
+                                .ToString("0.0", CultureInfo.InvariantCulture) + "%"
+                            : "—"),
+                        ("用户上限", status.MaxUserConnections > 0
+                            ? status.MaxUserConnections.ToString("N0")
+                            : "不限"),
+                        ("运行时长", FormatUptime(status.UptimeSeconds))
                     });
                 }
-                host.Children.Add(MakeSectionTitle("连接数"));
-                AddInfoRows(host, new List<(string Label, string Value)>
-                {
-                    ("当前连接数", status.ThreadsConnected.ToString("N0")),
-                    ("最大连接数", status.MaxConnections > 0
-                        ? $"{status.MaxConnections:N0}（max_connections）"
-                        : "—"),
-                    ("历史峰值", status.MaxUsedConnections.ToString("N0")),
-                    ("运行线程", status.ThreadsRunning.ToString("N0")),
-                    ("占用率", status.MaxConnections > 0
-                        ? (status.ThreadsConnected * 100.0 / status.MaxConnections)
-                            .ToString("0.0", CultureInfo.InvariantCulture) + "%"
-                        : "—"),
-                    ("用户上限", status.MaxUserConnections > 0
-                        ? status.MaxUserConnections.ToString("N0")
-                        : "不限"),
-                    ("运行时长", FormatUptime(status.UptimeSeconds))
-                });
                 long total = databases.Sum(d => d.TotalBytes);
                 host.Children.Add(MakeSectionTitle($"数据库（{databases.Count} 个 · 合计 {FormatBytes(total)}）"));
                 foreach (var database in databases)

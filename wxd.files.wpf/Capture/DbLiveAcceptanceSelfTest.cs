@@ -202,8 +202,8 @@ namespace wxd.files.wpf
         private static async Task RunDataLayerAsync(Report r, DbConnectionProfile profile, string password, string database)
         {
             r.Section("会话层 · 连接与元数据");
-            await using var session = await DbMysqlSession.OpenAsync(profile, password);
-            r.Check(session.IsOpen, "DbMysqlSession.OpenAsync 连接成功");
+            await using var session = await DbSession.OpenAsync(profile, password);
+            r.Check(session.IsOpen, "DbSession.OpenAsync 连接成功");
             r.Check(session.ServerVersion.IndexOf("MariaDB", StringComparison.OrdinalIgnoreCase) >= 0,
                 "服务端为 MariaDB：" + session.ServerVersion);
             r.Check(session.ConnectionId > 0, "取得当前连接 ID：" + session.ConnectionId);
@@ -334,7 +334,7 @@ namespace wxd.files.wpf
                 ConnectTimeoutSeconds = profile.ConnectTimeoutSeconds,
                 ReadOnly = true
             };
-            await using (var ro = await DbMysqlSession.OpenAsync(readOnlyProfile, password))
+            await using (var ro = await DbSession.OpenAsync(readOnlyProfile, password))
             {
                 r.Check(ro.ReadOnly, "只读连接标记生效");
                 var roSelect = await ro.ExecuteSqlAsync("SELECT COUNT(*) FROM wxd_accept.orders");
@@ -375,7 +375,7 @@ namespace wxd.files.wpf
             r.Check(await OpsReadableAsync(session, "Event", database, "ev_noop"), "运维对象：事件 ev_noop 可列出并读取定义");
 
             // 进程列表与 KILL
-            await using var helper = await DbMysqlSession.OpenAsync(new DbConnectionProfile
+            await using var helper = await DbSession.OpenAsync(new DbConnectionProfile
             {
                 Name = "验收辅助会话",
                 Host = profile.Host,
@@ -404,13 +404,13 @@ namespace wxd.files.wpf
             r.Check(helperDead, "KILL 辅助会话后该会话无法继续查询");
         }
 
-        private static async Task<string> ShowGrantsAsync(DbMysqlSession session, string user, string host)
+        private static async Task<string> ShowGrantsAsync(DbSession session, string user, string host)
         {
             var result = await session.ExecuteSqlAsync(DbUserCatalog.ShowGrantsSql(user, host));
             return DbUserCatalog.GrantsText(result.Statements[0].Result);
         }
 
-        private static async Task<bool> OpsReadableAsync(DbMysqlSession session, string kindName, string database, string objectName)
+        private static async Task<bool> OpsReadableAsync(DbSession session, string kindName, string database, string objectName)
         {
             DbOpsKind kind = (DbOpsKind)Enum.Parse(typeof(DbOpsKind), kindName);
             var list = await session.ExecuteSqlAsync(DbOpsCatalog.ListSql(kind, database));
@@ -918,7 +918,7 @@ namespace wxd.files.wpf
 
                 // ==================== 进程列表 KILL QUERY / KILL 连接 ====================
                 r.Section("数据库窗口 · 会话与进程 KILL（KILL QUERY / KILL 连接）");
-                await using (var helper = await DbMysqlSession.OpenAsync(CloneProfile(profile), password))
+                await using (var helper = await DbSession.OpenAsync(CloneProfile(profile), password))
                 {
                     var sleepTask = Task.Run(async () =>
                     {
@@ -1073,13 +1073,13 @@ namespace wxd.files.wpf
                         status.Text.Contains("已修改 " + uiUser + "@% 的密码"), 8000);
                     r.Check(pwdChanged, "修改密码后状态栏提示：" + status?.Text);
                     bool oldLoginFails = false;
-                    try { await using var bad = await DbMysqlSession.OpenAsync(CloneProfile(profile, uiUser, ""), uiInitialPwd); }
+                    try { await using var bad = await DbSession.OpenAsync(CloneProfile(profile, uiUser, ""), uiInitialPwd); }
                     catch { oldLoginFails = true; }
                     r.Check(oldLoginFails, "改密后旧密码无法登录");
                     bool newLoginOk = false;
                     try
                     {
-                        await using var fresh = await DbMysqlSession.OpenAsync(CloneProfile(profile, uiUser, ""), uiNewPwd);
+                        await using var fresh = await DbSession.OpenAsync(CloneProfile(profile, uiUser, ""), uiNewPwd);
                         var r1 = await fresh.ExecuteSqlAsync("SELECT 1");
                         newLoginOk = r1.Statements.Count > 0 && r1.Statements[0].Error.Length == 0;
                     }
@@ -1119,7 +1119,7 @@ namespace wxd.files.wpf
                     bool canRead = false;
                     try
                     {
-                        await using var granted = await DbMysqlSession.OpenAsync(CloneProfile(profile, uiUser, database), uiNewPwd);
+                        await using var granted = await DbSession.OpenAsync(CloneProfile(profile, uiUser, database), uiNewPwd);
                         var q = await granted.ExecuteSqlAsync("SELECT COUNT(*) FROM `wxd_accept`.`users`");
                         canRead = q.Statements.Count > 0 && q.Statements[0].Error.Length == 0;
                     }
@@ -1484,6 +1484,12 @@ namespace wxd.files.wpf
             }
             var drive = DriveModalAsync<DbConnectionDialog>(r, "连接对话框", async w =>
             {
+                // 新建连接先进入数据库类型选择页：默认选中 MySQL，点击「下一步」进入连接信息表单
+                var nextBtn = FindById(w, "dbTypeNext") as Button;
+                r.Check(nextBtn != null && FindById(w, "dbTypeCard_mysql") != null,
+                    "新建连接先显示数据库类型选择页（默认 MySQL）");
+                if (nextBtn != null) ClickButton(nextBtn);
+                await PumpAsync(250);
                 var nameBox = FindById(w, "dbConnName") as TextBox;
                 var hostBox = FindById(w, "dbConnHost") as TextBox;
                 var portBox = FindById(w, "dbConnPort") as TextBox;
@@ -1566,7 +1572,7 @@ namespace wxd.files.wpf
 
         private static async Task CleanupDatabaseAsync(DbConnectionProfile profile, string password, string database)
         {
-            await using var session = await DbMysqlSession.OpenAsync(profile, password);
+            await using var session = await DbSession.OpenAsync(profile, password);
             await session.ExecuteRawAsync("DROP TABLE IF EXISTS `wxd_accept`.`acc_scratch`", 1);
             await session.ExecuteRawAsync("DROP TABLE IF EXISTS `wxd_accept`.`acc_struct`", 1);
             await session.ExecuteRawAsync("DROP PROCEDURE IF EXISTS `wxd_accept`.`sp_acc_ui`", 1);
@@ -1577,7 +1583,7 @@ namespace wxd.files.wpf
             await session.ExecuteRawAsync("CREATE DATABASE `wxd_restore` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci", 1);
         }
 
-        private static async Task ResetDatabaseAsync(DbMysqlSession session, string database)
+        private static async Task ResetDatabaseAsync(DbSession session, string database)
         {
             string quoted = DbValueFormatter.QuoteIdentifier(database);
             await session.ExecuteRawAsync("DROP DATABASE IF EXISTS " + quoted, 1);

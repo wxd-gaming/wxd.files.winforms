@@ -19,7 +19,7 @@ namespace wxd.files.wpf
     {
         private const int MaxLogChars = 400_000;
 
-        private readonly DbMysqlSession _session;
+        private readonly DbSession _session;
         private readonly DbSessionGate _gate;
         private readonly string _path;
         private readonly string _initialDatabase;
@@ -34,7 +34,7 @@ namespace wxd.files.wpf
         private CancellationTokenSource? _cts;
         private bool _running;
 
-        private DbSqlFileRunDialog(DbMysqlSession session, DbSessionGate gate, string path, string database,
+        private DbSqlFileRunDialog(DbSession session, DbSessionGate gate, string path, string database,
             string? restoreTarget = null)
         {
             _session = session;
@@ -285,7 +285,7 @@ namespace wxd.files.wpf
         }
 
         /// <summary>打开执行窗口并等待结束；owner 为空时居中屏幕。restoreTarget 非空时按恢复模式执行（USE 改写到目标库）。</summary>
-        public static void Show(Window? owner, DbMysqlSession session, DbSessionGate gate, string path, string database,
+        public static void Show(Window? owner, DbSession session, DbSessionGate gate, string path, string database,
             string? restoreTarget = null)
         {
             var dlg = new DbSqlFileRunDialog(session, gate, path, database, restoreTarget);

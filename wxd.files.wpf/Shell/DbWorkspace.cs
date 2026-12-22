@@ -52,7 +52,7 @@ namespace wxd.files.wpf
     internal interface IDbWorkspaceHost
     {
         Window Owner { get; }
-        DbMysqlSession? Session { get; }
+        DbSession? Session { get; }
         DbSessionGate Gate { get; }
         DbConnectionProfile? ActiveProfile { get; }
         string? CurrentDatabase { get; }

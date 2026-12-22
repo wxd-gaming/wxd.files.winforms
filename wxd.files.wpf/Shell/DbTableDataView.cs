@@ -33,7 +33,7 @@ namespace wxd.files.wpf
         };
 
         private readonly IDbWorkspaceHost _host;
-        private readonly DbMysqlSession _session;
+        private readonly DbSession _session;
         private readonly string _database;
         private readonly string _table;
         private readonly bool _isView;
@@ -98,7 +98,7 @@ namespace wxd.files.wpf
 
         public event Action? StatusChanged;
 
-        public DbTableDataView(IDbWorkspaceHost host, DbMysqlSession session, string database, string table,
+        public DbTableDataView(IDbWorkspaceHost host, DbSession session, string database, string table,
             bool isView = false, Action? openStructure = null, Action? showDdl = null)
         {
             _host = host;
@@ -109,7 +109,7 @@ namespace wxd.files.wpf
             _openStructure = openStructure;
             _showDdl = showDdl;
             _filters = _filterStore.Load(host.ActiveProfile?.Id ?? "", database, table);
-            _editAllowed = !isView && !session.ReadOnly;
+            _editAllowed = !isView && !session.ReadOnly && session.SupportsTableEditing;
 
             ToolUi.ApplyPanelBackdrop(this);
 
@@ -556,6 +556,12 @@ namespace wxd.files.wpf
             }
             var metas = _grid.ColumnMetas;
             bool usePk = metas.Any(m => m.IsPrimaryKey);
+            bool canWholeRow = _session.Kind == DbProviderKind.MySql;
+            if (!usePk && !canWholeRow)
+            {
+                error = "该表没有主键，当前数据库不支持按整行原值定位修改；请先为该表添加主键。";
+                return false;
+            }
             string target = DbValueFormatter.QuoteIdentifier(_database) + "." + DbValueFormatter.QuoteIdentifier(_table);
 
             foreach (int row in _grid.DeletedRows.OrderBy(r => r))
@@ -1020,7 +1026,7 @@ namespace wxd.files.wpf
                 _rowCount = result.Rows.Count;
                 _lastResult = result;
                 _elapsedMs = watch.Elapsed.TotalMilliseconds;
-                _lastSql = DbMysqlSession.BuildTableSql(_database, _table, null, where, orderBy);
+                _lastSql = _session.BuildTableSql(_database, _table, null, where, orderBy);
                 _grid.RowNumberBase = (int)Math.Min(int.MaxValue, offset + 1);
                 _grid.SetResult(result, _columnMetas);
                 ApplySortToGrid();
@@ -1193,7 +1199,7 @@ namespace wxd.files.wpf
                     _busy = true;
                     RaiseStatus();
                     using var cts = new CancellationTokenSource();
-                    string sql = DbMysqlSession.BuildTableSql(_database, _table, null, WhereOrNull(), EffectiveOrderBy());
+                    string sql = _session.BuildTableSql(_database, _table, null, WhereOrNull(), EffectiveOrderBy());
                     var exec = await _host.Gate.RunAsync(
                         c => _session.ExecuteSqlAsync(sql, DbExport.MaxExportRows, c), cts.Token);
                     result = exec.Statements.Count > 0 ? exec.Statements[0].Result : null;

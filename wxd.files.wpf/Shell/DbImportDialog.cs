@@ -24,7 +24,7 @@ namespace wxd.files.wpf
         private const int MaxLogChars = 200_000;
         private const string SkipItem = "（不导入）";
 
-        private readonly DbMysqlSession _session;
+        private readonly DbSession _session;
         private readonly DbSessionGate _gate;
         private readonly string _database;
         private readonly string _table;
@@ -50,7 +50,7 @@ namespace wxd.files.wpf
         private CancellationTokenSource? _cts;
         private bool _running;
 
-        private DbImportDialog(DbMysqlSession session, DbSessionGate gate, string database, string table)
+        private DbImportDialog(DbSession session, DbSessionGate gate, string database, string table)
         {
             _session = session;
             _gate = gate;
@@ -624,7 +624,7 @@ namespace wxd.files.wpf
         }
 
         /// <summary>打开导入窗口并等待结束；返回实际写入的行数（取消或失败为 0）。</summary>
-        public static long Show(Window? owner, DbMysqlSession session, DbSessionGate gate, string database, string table)
+        public static long Show(Window? owner, DbSession session, DbSessionGate gate, string database, string table)
         {
             var dlg = new DbImportDialog(session, gate, database, table);
             if (owner != null)

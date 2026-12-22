@@ -17,7 +17,7 @@ namespace wxd.files.wpf
     /// </summary>
     internal sealed class DbProcessDialog : Window
     {
-        private readonly DbMysqlSession _session;
+        private readonly DbSession _session;
         private readonly DbSessionGate _gate;
         private readonly ToolField _search;
         private readonly CheckBox _chkHideSleep;
@@ -32,7 +32,7 @@ namespace wxd.files.wpf
         private bool _loading;
         private CancellationTokenSource? _cts;
 
-        private DbProcessDialog(DbMysqlSession session, DbSessionGate gate)
+        private DbProcessDialog(DbSession session, DbSessionGate gate)
         {
             _session = session;
             _gate = gate;
@@ -413,7 +413,7 @@ namespace wxd.files.wpf
             return idx >= 0 ? text[..idx] : text;
         }
 
-        public static void Show(Window? owner, DbMysqlSession session, DbSessionGate gate)
+        public static void Show(Window? owner, DbSession session, DbSessionGate gate)
         {
             var dlg = new DbProcessDialog(session, gate);
             if (owner != null)

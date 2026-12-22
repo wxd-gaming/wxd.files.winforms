@@ -34,8 +34,10 @@ namespace wxd.files.winforms
                 {
                     if (string.IsNullOrWhiteSpace(p.Id)) p.Id = Guid.NewGuid().ToString("N");
                     if (string.IsNullOrWhiteSpace(p.ProviderId)) p.ProviderId = "mysql";
-                    if (p.Port <= 0 || p.Port > 65535) p.Port = 3306;
-                    if (string.IsNullOrWhiteSpace(p.SslMode)) p.SslMode = "Preferred";
+                    var provider = DbProviderCatalog.Get(p.ProviderId);
+                    p.ProviderId = provider.ProviderId;
+                    if (p.Port <= 0 || p.Port > 65535) p.Port = provider.DefaultPort;
+                    if (string.IsNullOrWhiteSpace(p.SslMode)) p.SslMode = provider.DefaultSslMode;
                     if (p.ConnectTimeoutSeconds <= 0) p.ConnectTimeoutSeconds = 15;
                 }
                 return list;

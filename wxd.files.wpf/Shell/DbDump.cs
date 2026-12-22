@@ -78,7 +78,7 @@ namespace wxd.files.wpf
             _ => "结构 + 数据"
         };
 
-        public static async Task<DbDumpResult> RunAsync(DbMysqlSession session, DbDumpRequest request,
+        public static async Task<DbDumpResult> RunAsync(DbSession session, DbDumpRequest request,
             Action<string> progress, CancellationToken ct)
         {
             var result = new DbDumpResult();
@@ -92,7 +92,7 @@ namespace wxd.files.wpf
 
         // ==================== SQL ====================
 
-        private static async Task WriteSqlFileAsync(DbMysqlSession session, DbDumpRequest request,
+        private static async Task WriteSqlFileAsync(DbSession session, DbDumpRequest request,
             DbDumpResult result, Action<string> progress, CancellationToken ct)
         {
             string path = request.Target;
@@ -156,7 +156,7 @@ namespace wxd.files.wpf
             result.Files.Add(path);
         }
 
-        private static async Task<long> WriteInsertAsync(StreamWriter writer, DbMysqlSession session,
+        private static async Task<long> WriteInsertAsync(StreamWriter writer, DbSession session,
             string database, string table, CancellationToken ct)
         {
             var buffer = new List<string>(InsertBatch);
@@ -211,7 +211,7 @@ namespace wxd.files.wpf
 
         // ==================== 每表一个文件 ====================
 
-        private static async Task WriteTableFilesAsync(DbMysqlSession session, DbDumpRequest request,
+        private static async Task WriteTableFilesAsync(DbSession session, DbDumpRequest request,
             DbDumpResult result, Action<string> progress, CancellationToken ct)
         {
             Directory.CreateDirectory(request.Target);
@@ -239,7 +239,7 @@ namespace wxd.files.wpf
             }
         }
 
-        private static async Task<DbQueryResult> BuildStructureResultAsync(DbMysqlSession session, string database,
+        private static async Task<DbQueryResult> BuildStructureResultAsync(DbSession session, string database,
             string table, CancellationToken ct)
         {
             List<DbColumnInfo> columns = await session.GetColumnsAsync(database, table, ct).ConfigureAwait(false);
@@ -278,7 +278,7 @@ namespace wxd.files.wpf
         }
 
         private static async Task<long> StreamDataFileAsync(DbDumpFormat format, string path,
-            DbMysqlSession session, string database, string table, CancellationToken ct)
+            DbSession session, string database, string table, CancellationToken ct)
         {
             string sql = "SELECT * FROM " + DbValueFormatter.QuoteIdentifier(database) + "." +
                          DbValueFormatter.QuoteIdentifier(table);

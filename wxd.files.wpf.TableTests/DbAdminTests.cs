@@ -17,6 +17,7 @@ internal static class DbAdminTests
         ReadOnlyGuardTests(failures);
         QueryBuilderTests(failures);
         DialectTranslatorTests(failures);
+        ProviderTests(failures);
     }
 
     private static void ProcessCatalogTests(List<string> failures)
@@ -67,9 +68,9 @@ internal static class DbAdminTests
         bool threw = false;
         try { DbProcessCatalog.KillSql(0, false); } catch (ArgumentOutOfRangeException) { threw = true; }
         Check(failures, threw, "非正数会话 Id 应被拒绝");
-        Check(failures, DbMysqlSession.IsWriteStatement("KILL 42"), "KILL 应被识别为写语句（只读连接需拦截）");
-        Check(failures, DbMysqlSession.IsWriteStatement("KILL QUERY 42"), "KILL QUERY 应被识别为写语句");
-        Check(failures, !DbMysqlSession.IsWriteStatement(DbProcessCatalog.ProcessListSql), "SHOW FULL PROCESSLIST 应放行");
+        Check(failures, DbSession.IsWriteStatement("KILL 42"), "KILL 应被识别为写语句（只读连接需拦截）");
+        Check(failures, DbSession.IsWriteStatement("KILL QUERY 42"), "KILL QUERY 应被识别为写语句");
+        Check(failures, !DbSession.IsWriteStatement(DbProcessCatalog.ProcessListSql), "SHOW FULL PROCESSLIST 应放行");
 
         // 展示文本
         var info = list[0];
@@ -538,17 +539,17 @@ internal static class DbAdminTests
     private static void ReadOnlyGuardTests(List<string> failures)
     {
         // 只读连接白名单：读语句与 USE 放行，写语句与管理语句拦截
-        Check(failures, !DbMysqlSession.IsWriteStatement("SHOW CREATE VIEW `v`"), "SHOW CREATE 应放行");
-        Check(failures, !DbMysqlSession.IsWriteStatement("SELECT 1"), "SELECT 应放行");
-        Check(failures, !DbMysqlSession.IsWriteStatement("  -- 注释\nUSE `db`"), "带注释的 USE 应放行");
-        Check(failures, DbMysqlSession.IsWriteStatement("CREATE TABLE t (id INT)"), "CREATE 应被拦截");
-        Check(failures, DbMysqlSession.IsWriteStatement("DROP PROCEDURE IF EXISTS `db`.`p`"), "DROP 应被拦截");
-        Check(failures, DbMysqlSession.IsWriteStatement("ALTER USER 'a'@'%' IDENTIFIED BY 'x'"), "ALTER USER 应被拦截");
-        Check(failures, DbMysqlSession.IsWriteStatement("GRANT SELECT ON *.* TO 'a'@'%'"), "GRANT 应被拦截");
-        Check(failures, DbMysqlSession.IsWriteStatement("REVOKE SELECT ON *.* FROM 'a'@'%'"), "REVOKE 应被拦截");
-        Check(failures, DbMysqlSession.IsWriteStatement("CREATE USER 'a'@'%' IDENTIFIED BY 'x'"), "CREATE USER 应被拦截");
-        Check(failures, DbMysqlSession.IsWriteStatement(""), "空语句应按写语句拦截");
-        Check(failures, DbMysqlSession.IsWriteStatement("   -- 只有注释"), "无关键字应按写语句拦截");
+        Check(failures, !DbSession.IsWriteStatement("SHOW CREATE VIEW `v`"), "SHOW CREATE 应放行");
+        Check(failures, !DbSession.IsWriteStatement("SELECT 1"), "SELECT 应放行");
+        Check(failures, !DbSession.IsWriteStatement("  -- 注释\nUSE `db`"), "带注释的 USE 应放行");
+        Check(failures, DbSession.IsWriteStatement("CREATE TABLE t (id INT)"), "CREATE 应被拦截");
+        Check(failures, DbSession.IsWriteStatement("DROP PROCEDURE IF EXISTS `db`.`p`"), "DROP 应被拦截");
+        Check(failures, DbSession.IsWriteStatement("ALTER USER 'a'@'%' IDENTIFIED BY 'x'"), "ALTER USER 应被拦截");
+        Check(failures, DbSession.IsWriteStatement("GRANT SELECT ON *.* TO 'a'@'%'"), "GRANT 应被拦截");
+        Check(failures, DbSession.IsWriteStatement("REVOKE SELECT ON *.* FROM 'a'@'%'"), "REVOKE 应被拦截");
+        Check(failures, DbSession.IsWriteStatement("CREATE USER 'a'@'%' IDENTIFIED BY 'x'"), "CREATE USER 应被拦截");
+        Check(failures, DbSession.IsWriteStatement(""), "空语句应按写语句拦截");
+        Check(failures, DbSession.IsWriteStatement("   -- 只有注释"), "无关键字应按写语句拦截");
     }
 
     private static void QueryBuilderTests(List<string> failures)
@@ -862,6 +863,186 @@ internal static class DbAdminTests
         Check(failures, DbSqlDialectTranslator.Translate("  ", mysql, pg).Sql == "  ", "空输入应原样返回");
         var rTwo = T("SELECT 1; SELECT 2", mysql, pg);
         Check(failures, rTwo.Sql == "SELECT 1;\nSELECT 2", "多条语句应保留分号并分行：" + rTwo.Sql.Replace("\n", "\\n"));
+    }
+
+    private static void ProviderTests(List<string> failures)
+    {
+        // 数据库类型目录与别名
+        Check(failures, DbProviderCatalog.All.Count == 5, "数据库类型目录应有 5 种");
+        Check(failures, DbProviderCatalog.Get("pgsql").Kind == DbProviderKind.PostgreSql &&
+                        DbProviderCatalog.Get("postgres").Kind == DbProviderKind.PostgreSql &&
+                        DbProviderCatalog.Get("mssql").Kind == DbProviderKind.SqlServer &&
+                        DbProviderCatalog.Get("sqlite3").Kind == DbProviderKind.Sqlite &&
+                        DbProviderCatalog.Get("hbase").Kind == DbProviderKind.HBase &&
+                        DbProviderCatalog.Get("mariadb").Kind == DbProviderKind.MySql &&
+                        DbProviderCatalog.Get("未知").Kind == DbProviderKind.MySql,
+            "数据库类型别名映射不对");
+        Check(failures, DbProviderCatalog.SqlProviders.Count() == 4, "支持 SQL 的数据库类型应为 4 种（不含 HBase）");
+        Check(failures, DbProviderCatalog.HBase.SupportsSql == false && DbProviderCatalog.HBase.SupportsTableEditing == false,
+            "HBase 不应开放 SQL 与表编辑");
+        Check(failures, DbProviderCatalog.Sqlite.IsFileDatabase && !DbProviderCatalog.MySql.IsFileDatabase &&
+                        DbProviderCatalog.Sqlite.DefaultPort == 0 && DbProviderCatalog.PostgreSql.DefaultPort == 5432 &&
+                        DbProviderCatalog.SqlServer.DefaultPort == 1433 && DbProviderCatalog.HBase.DefaultPort == 8080,
+            "数据库类型默认端口/文件库标记不对");
+
+        // 标识符引用与字符串转义按类型切换
+        Check(failures, DbIdentifierQuoting.Quote("a`b", DbIdentifierQuoteStyle.Backtick) == "`a``b`", "反引号转义不对");
+        Check(failures, DbIdentifierQuoting.Quote("a\"b", DbIdentifierQuoteStyle.DoubleQuote) == "\"a\"\"b\"", "双引号转义不对");
+        Check(failures, DbIdentifierQuoting.Quote("a]b", DbIdentifierQuoteStyle.Bracket) == "[a]]b]", "方括号转义不对");
+        Check(failures, DbIdentifierQuoting.EscapeString("a'b\\c", DbProviderKind.MySql) == "a''b\\\\c",
+            "MySQL 字符串转义应双写单引号并转义反斜杠");
+        Check(failures, DbIdentifierQuoting.EscapeString("a'b\\c", DbProviderKind.PostgreSql) == "a''b\\c",
+            "PostgreSQL 字符串转义只应双写单引号");
+
+        // 驱动目录：四个 ADO.NET 驱动都有包清单且 SHA512 为合法 Base64（64 字节）；HBase 无下载驱动
+        foreach (var provider in new[]
+                 {
+                     DbProviderCatalog.MySql, DbProviderCatalog.Sqlite, DbProviderCatalog.PostgreSql, DbProviderCatalog.SqlServer
+                 })
+        {
+            var def = DbDriverCatalog.Find(provider.DriverId);
+            Check(failures, def != null && def.Packages.Count > 0 &&
+                            def.Packages.All(p => !string.IsNullOrEmpty(p.Id) && !string.IsNullOrEmpty(p.Version) &&
+                                                  Convert.FromBase64String(p.Sha512Base64).Length == 64),
+                provider.ShortName + " 驱动目录缺少包或 SHA512 非法");
+            Check(failures, def != null && !string.IsNullOrEmpty(def.EntryAssemblyName) && !string.IsNullOrEmpty(def.EntryTypeName),
+                provider.ShortName + " 驱动目录缺少入口程序集/类型");
+        }
+        Check(failures, DbDriverCatalog.Find("hbase") == null && DbDriverCatalog.Find("h2") == null,
+            "HBase 不应要求下载 NuGet 驱动，且不再内置 H2");
+
+        // 连接串：MySQL
+        var mysqlProfile = new DbConnectionProfile
+        {
+            ProviderId = "mysql", Host = "db.local", Port = 3307, Username = "u", Database = "shop",
+            SslMode = "Required", UrlParameters = "Pooling=true&charset=utf8mb4",
+            ConnectTimeoutSeconds = 9
+        };
+        string mysqlCs = DbAdoSession.BuildConnectionString(mysqlProfile, "p@ss");
+        var mb = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = mysqlCs };
+        Check(failures, mb["Server"] as string == "db.local" && mb["Port"] as string == "3307" &&
+                        mb["User ID"] as string == "u" && mb["Password"] as string == "p@ss" &&
+                        mb["Database"] as string == "shop" && mb["SslMode"] as string == "Required" &&
+                        mb["Connection Timeout"] as string == "9" &&
+                        mb["Pooling"] as string == "false" && mb["Allow Load Local Infile"] as string == "false" &&
+                        mb["Default Command Timeout"] as string == "0" && mb["charset"] as string == "utf8mb4",
+            "MySQL 连接串不对：" + mysqlCs);
+
+        // 连接串：SQLite（只读模式、拒绝被 URL 参数覆盖 Data Source）
+        var sqliteProfile = new DbConnectionProfile
+        {
+            ProviderId = "sqlite", Database = @"C:\data\a.db", ReadOnly = true,
+            UrlParameters = "Data Source=evil&Cache=Shared", ConnectTimeoutSeconds = 5
+        };
+        string sqliteCs = DbAdoSession.BuildConnectionString(sqliteProfile, "");
+        var sb = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = sqliteCs };
+        Check(failures, sb["Data Source"] as string == @"C:\data\a.db" && sb["Mode"] as string == "ReadOnly" &&
+                        sb["Cache"] as string == "Shared" && sb["Default Timeout"] as string == "5",
+            "SQLite 连接串不对：" + sqliteCs);
+
+        // 连接串：PostgreSQL（默认端口/库/用户、SSL 模式映射、关键键禁止覆盖）
+        var pgProfile = new DbConnectionProfile
+        {
+            ProviderId = "postgresql", Host = "pg.local", Port = 0, Database = "", Username = "",
+            SslMode = "None", UrlParameters = "Host=evil&Application Name=wxd"
+        };
+        string pgCs = DbAdoSession.BuildConnectionString(pgProfile, "secret");
+        var pb = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = pgCs };
+        Check(failures, pb["Host"] as string == "pg.local" && pb["Port"] as string == "5432" &&
+                        pb["Database"] as string == "postgres" && pb["Username"] as string == "postgres" &&
+                        pb["SSL Mode"] as string == "Disable" && pb["Pooling"] as string == "false" &&
+                        pb["Command Timeout"] as string == "0" && pb["Application Name"] as string == "wxd",
+            "PostgreSQL 连接串不对：" + pgCs);
+
+        // 连接串：SQL Server（host,port、加密与证书信任、默认 master/sa）
+        var ssProfile = new DbConnectionProfile
+        {
+            ProviderId = "sqlserver", Host = "ms.local", Port = 0, Database = "", Username = "",
+            SslMode = "None"
+        };
+        string ssCs = DbAdoSession.BuildConnectionString(ssProfile, "sa-pwd");
+        var ssb = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = ssCs };
+        Check(failures, ssb["Data Source"] as string == "ms.local,1433" &&
+                        ssb["Initial Catalog"] as string == "master" && ssb["User ID"] as string == "sa" &&
+                        ssb["Encrypt"] as string == "False" && ssb["TrustServerCertificate"] as string == "True" &&
+                        ssb["Pooling"] as string == "false",
+            "SQL Server 连接串不对：" + ssCs);
+        var ssProfile2 = new DbConnectionProfile { ProviderId = "sqlserver", Host = "ms.local", SslMode = "VerifyFull" };
+        var ssb2 = new System.Data.Common.DbConnectionStringBuilder
+        {
+            ConnectionString = DbAdoSession.BuildConnectionString(ssProfile2, "x")
+        };
+        Check(failures, ssb2["Encrypt"] as string == "True" && ssb2["TrustServerCertificate"] as string == "False",
+            "SQL Server VerifyFull 应启用加密并校验证书");
+
+        // 不再内置 H2（原先只支持 Java 桥接），未知/已移除类型回退 MySQL
+        Check(failures, DbProviderCatalog.Get("h2").Kind == DbProviderKind.MySql &&
+                        !DbProviderCatalog.All.Any(p => p.ProviderId == "h2"),
+            "H2 已移除，应回退默认 MySQL");
+
+        // 按数据库类型生成 SQL 片段（引用符与分页语法）
+        try
+        {
+            DbIdentifierQuoting.SetProvider(DbProviderCatalog.PostgreSql);
+            var pgQuery = new DbQuerySpec { Limit = 10 };
+            pgQuery.Tables.Add(new DbQueryTable { Database = "public", Name = "orders" });
+            pgQuery.Columns.Add(new DbQueryColumn { Table = "orders", Name = "id" });
+            string? pgSql = DbQueryBuilderCatalog.BuildSql(pgQuery, out _);
+            Check(failures, pgSql == "SELECT\n  \"orders\".\"id\"\nFROM \"public\".\"orders\"\nLIMIT 10;",
+                "PostgreSQL 查询构建器 SQL 不对：" + pgSql);
+            var pgCols = new List<DbColumnInfo>
+            {
+                new() { Name = "id", ColumnType = "integer", Key = "PRI" },
+                new() { Name = "name", ColumnType = "text" }
+            };
+            string pgSelect = DbStatementTemplates.Select("public", "orders", pgCols, 50);
+            Check(failures, pgSelect.Contains("FROM \"public\".\"orders\"") && pgSelect.Contains("LIMIT 50;"),
+                "PostgreSQL SELECT 模板不对：" + pgSelect);
+            string pgUpdate = DbStatementTemplates.Update("public", "orders", pgCols);
+            Check(failures, pgUpdate.Contains("\"name\" = ?") && pgUpdate.Contains("WHERE\n  \"id\" = ?"),
+                "PostgreSQL UPDATE 模板不对：" + pgUpdate);
+            string pgDeleteNoPk = DbStatementTemplates.Delete("public", "orders",
+                new List<DbColumnInfo> { new() { Name = "name", ColumnType = "text" } });
+            Check(failures, pgDeleteNoPk.Contains("\"name\" IS NOT DISTINCT FROM ?"),
+                "PostgreSQL 无主键 DELETE 应使用 IS NOT DISTINCT FROM：" + pgDeleteNoPk);
+
+            DbIdentifierQuoting.SetProvider(DbProviderCatalog.SqlServer);
+            var ssQuery = new DbQuerySpec { Limit = 10 };
+            ssQuery.Tables.Add(new DbQueryTable { Database = "dbo", Name = "orders" });
+            ssQuery.Columns.Add(new DbQueryColumn { Table = "orders", Name = "id" });
+            string? ssSql = DbQueryBuilderCatalog.BuildSql(ssQuery, out _);
+            Check(failures, ssSql == "SELECT TOP (10)\n  [orders].[id]\nFROM [dbo].[orders];",
+                "SQL Server 查询构建器应使用 TOP 而非 LIMIT：" + ssSql);
+            string ssSelect = DbStatementTemplates.Select("dbo", "orders", pgCols, 20);
+            Check(failures, ssSelect.Contains("SELECT TOP (20)") && !ssSelect.Contains("LIMIT") &&
+                            ssSelect.Contains("[dbo].[orders]"),
+                "SQL Server SELECT 模板不对：" + ssSelect);
+            string ssDeleteNoPk = DbStatementTemplates.Delete("dbo", "orders",
+                new List<DbColumnInfo> { new() { Name = "name", ColumnType = "nvarchar" } });
+            Check(failures, ssDeleteNoPk.Contains("([name] = ? OR ([name] IS NULL AND ? IS NULL))"),
+                "SQL Server 无主键 DELETE 模板不对：" + ssDeleteNoPk);
+
+            DbIdentifierQuoting.SetProvider(DbProviderCatalog.Sqlite);
+            var sqQuery = new DbQuerySpec { Limit = 5 };
+            sqQuery.Tables.Add(new DbQueryTable { Database = "main", Name = "items" });
+            sqQuery.Columns.Add(new DbQueryColumn { Table = "items", Name = "id" });
+            string? sqSql = DbQueryBuilderCatalog.BuildSql(sqQuery, out _);
+            Check(failures, sqSql == "SELECT\n  \"items\".\"id\"\nFROM \"main\".\"items\"\nLIMIT 5;",
+                "SQLite 查询构建器 SQL 不对：" + sqSql);
+            string sqDeleteNoPk = DbStatementTemplates.Delete("main", "items",
+                new List<DbColumnInfo> { new() { Name = "name", ColumnType = "TEXT" } });
+            Check(failures, sqDeleteNoPk.Contains("\"name\" IS ?"), "SQLite 无主键 DELETE 应使用 IS：" + sqDeleteNoPk);
+        }
+        finally
+        {
+            DbIdentifierQuoting.SetProvider(null);
+        }
+
+        // 只读连接白名单：新数据库类型的只读语句放行
+        Check(failures, !DbSession.IsWriteStatement("PRAGMA table_info(t)"), "PRAGMA 应放行");
+        Check(failures, !DbSession.IsWriteStatement("SET search_path TO public"), "SET 应放行");
+        Check(failures, DbSession.IsWriteStatement("ATTACH DATABASE 'x' AS y"), "ATTACH 应被拦截");
+        Check(failures, !DbSession.IsWriteStatement("PRAGMA journal_mode"), "PRAGMA 属于只读白名单");
     }
 
     private static void Check(List<string> failures, bool ok, string message)

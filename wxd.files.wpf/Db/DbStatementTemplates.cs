@@ -34,8 +34,12 @@ namespace wxd.files.winforms
         public static string Select(string database, string table, IReadOnlyList<DbColumnInfo> columns,
             int limit = DefaultLimit)
         {
+            var kind = DbIdentifierQuoting.Kind;
+            bool sqlServer = kind == DbProviderKind.SqlServer;
             var sb = new StringBuilder();
-            sb.Append("SELECT\n");
+            sb.Append("SELECT");
+            if (sqlServer) sb.Append(" TOP (").Append(limit.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(')');
+            sb.Append('\n');
             if (columns == null || columns.Count == 0)
             {
                 sb.Append("  *\n");
@@ -46,7 +50,10 @@ namespace wxd.files.winforms
                     sb.Append("  ").Append(Quote(columns[i].Name)).Append(i < columns.Count - 1 ? ",\n" : "\n");
             }
             sb.Append("FROM ").Append(Qualified(database, table)).Append('\n');
-            sb.Append("LIMIT ").Append(limit.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(";\n");
+            if (!sqlServer)
+                sb.Append("LIMIT ").Append(limit.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(";\n");
+            else
+                sb.Append(";\n");
             return sb.ToString();
         }
 
@@ -113,15 +120,51 @@ namespace wxd.files.winforms
         private static void AppendKeyWarning(StringBuilder sb, bool hasKey)
         {
             if (hasKey) return;
-            sb.Append("-- 该表没有主键：WHERE 用全部列做 NULL 安全比较（<=>），\n")
+            string op = NullSafeOperator(out _);
+            sb.Append("-- 该表没有主键：WHERE 用全部列做 NULL 安全比较（").Append(op).Append("），\n")
                 .Append("-- 内容相同的重复行会被一并修改/删除，执行前请先 SELECT 确认。\n");
+        }
+
+        private static string NullSafeOperator(out bool duplicateParameter)
+        {
+            duplicateParameter = false;
+            switch (DbIdentifierQuoting.Kind)
+            {
+                case DbProviderKind.PostgreSql:
+                    return " IS NOT DISTINCT FROM";
+                case DbProviderKind.Sqlite:
+                    return " IS";
+                case DbProviderKind.SqlServer:
+                    duplicateParameter = true;
+                    return " =";
+                default:
+                    return " <=>";
+            }
         }
 
         private static void AppendWhere(StringBuilder sb, IReadOnlyList<DbColumnInfo> keys, bool nullSafe)
         {
             sb.Append("WHERE\n");
-            // 有主键时列非空，用 = 更直观；没有主键时必须用 <=>，否则 NULL 列会让整行匹配不上。
-            string op = nullSafe ? " <=> ?" : " = ?";
+            if (!nullSafe)
+            {
+                for (int i = 0; i < keys.Count; i++)
+                    sb.Append(i == 0 ? "  " : "\n  AND ").Append(Quote(keys[i].Name)).Append(" = ?");
+                sb.Append(";\n");
+                return;
+            }
+            if (DbIdentifierQuoting.Kind == DbProviderKind.SqlServer)
+            {
+                // SQL Server 没有 NULL 安全等号，拆成 (col = ? OR (col IS NULL AND ? IS NULL))
+                for (int i = 0; i < keys.Count; i++)
+                {
+                    string col = Quote(keys[i].Name);
+                    sb.Append(i == 0 ? "  " : "\n  AND ")
+                        .Append('(').Append(col).Append(" = ? OR (").Append(col).Append(" IS NULL AND ? IS NULL))");
+                }
+                sb.Append(";\n");
+                return;
+            }
+            string op = NullSafeOperator(out _) + " ?";
             for (int i = 0; i < keys.Count; i++)
                 sb.Append(i == 0 ? "  " : "\n  AND ").Append(Quote(keys[i].Name)).Append(op);
             sb.Append(";\n");

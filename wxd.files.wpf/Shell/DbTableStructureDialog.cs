@@ -77,7 +77,7 @@ namespace wxd.files.wpf
             "date", "datetime", "timestamp", "time", "year"
         };
 
-        private readonly DbMysqlSession _session;
+        private readonly DbSession _session;
         private readonly string _database;
         private readonly string _table;
         private readonly Action<string, bool>? _setStatus;
@@ -115,7 +115,7 @@ namespace wxd.files.wpf
 
         public bool Modified { get; private set; }
 
-        public DbTableStructureDialog(DbMysqlSession session, string database, string table,
+        public DbTableStructureDialog(DbSession session, string database, string table,
             Action<string, bool>? setStatus = null)
         {
             _session = session;

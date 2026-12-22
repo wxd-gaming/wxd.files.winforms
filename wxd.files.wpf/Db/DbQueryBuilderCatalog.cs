@@ -194,15 +194,18 @@ namespace wxd.files.winforms
             }
 
             var sql = new StringBuilder();
+            bool sqlServer = DbIdentifierQuoting.Kind == DbProviderKind.SqlServer;
             sql.Append("SELECT");
             if (spec.Distinct) sql.Append(" DISTINCT");
+            if (sqlServer && spec.Limit.HasValue)
+                sql.Append(" TOP (").Append(spec.Limit.Value.ToString(CultureInfo.InvariantCulture)).Append(')');
             sql.Append('\n');
             if (selectItems.Count == 0) sql.Append("  *");
             else sql.Append("  ").Append(string.Join(",\n  ", selectItems));
             sql.Append('\n').Append("FROM ").Append(string.Join(", ", fromParts));
             if (orderItems.Count > 0)
                 sql.Append('\n').Append("ORDER BY ").Append(string.Join(", ", orderItems));
-            if (spec.Limit.HasValue)
+            if (spec.Limit.HasValue && !sqlServer)
                 sql.Append('\n').Append("LIMIT ").Append(spec.Limit.Value.ToString(CultureInfo.InvariantCulture));
             sql.Append(';');
             return sql.ToString();

@@ -18,7 +18,7 @@ namespace wxd.files.wpf
     /// </summary>
     internal sealed class DbOpsDialog : Window
     {
-        private readonly DbMysqlSession _session;
+        private readonly DbSession _session;
         private readonly DbSessionGate _gate;
         private readonly string _database;
         private readonly Action<string>? _openInSqlTab;
@@ -43,7 +43,7 @@ namespace wxd.files.wpf
         private bool _loadingDdl;
         private bool _suppressSelection;
 
-        private DbOpsDialog(DbMysqlSession session, DbSessionGate gate, string database, Action<string>? openInSqlTab,
+        private DbOpsDialog(DbSession session, DbSessionGate gate, string database, Action<string>? openInSqlTab,
             DbOpsKind initialKind = DbOpsKind.Trigger)
         {
             _session = session;
@@ -787,7 +787,7 @@ namespace wxd.files.wpf
             return nl < 0 ? text : text[..nl].TrimEnd('\r');
         }
 
-        public static void Show(Window? owner, DbMysqlSession session, DbSessionGate gate, string database,
+        public static void Show(Window? owner, DbSession session, DbSessionGate gate, string database,
             Action<string>? openInSqlTab = null, DbOpsKind kind = DbOpsKind.Trigger)
         {
             var dlg = new DbOpsDialog(session, gate, database, openInSqlTab, kind);

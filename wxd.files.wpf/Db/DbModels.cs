@@ -33,9 +33,16 @@ namespace wxd.files.winforms
         {
             get
             {
+                var provider = DbProviderCatalog.Get(ProviderId);
+                if (provider.Kind == DbProviderKind.Sqlite)
+                {
+                    string file = (Database ?? "").Trim();
+                    return file.Length == 0 ? "(未指定数据库文件)" : file;
+                }
                 string host = string.IsNullOrWhiteSpace(Host) ? "localhost" : Host.Trim();
+                int port = Port > 0 && Port <= 65535 ? Port : provider.DefaultPort;
                 string db = (Database ?? "").Trim();
-                return db.Length == 0 ? $"{host}:{Port}" : $"{host}:{Port}/{db}";
+                return db.Length == 0 ? $"{host}:{port}" : $"{host}:{port}/{db}";
             }
         }
     }
@@ -238,16 +245,13 @@ namespace wxd.files.winforms
         }
 
         public static string QuoteIdentifier(string identifier)
-        {
-            if (identifier == null) throw new ArgumentNullException(nameof(identifier));
-            return "`" + identifier.Replace("`", "``") + "`";
-        }
+            => DbIdentifierQuoting.Quote(identifier);
 
         /// <summary>字符串字面量转义（反斜杠与单引号），供 INSERT 导出与 DML 拼装复用。</summary>
         public static string EscapeSqlString(string? text)
         {
             if (string.IsNullOrEmpty(text)) return "";
-            return text!.Replace("\\", "\\\\").Replace("'", "''");
+            return DbIdentifierQuoting.EscapeString(text);
         }
 
         /// <summary>值 → 可直接写进 SQL 的字面量；NULL 输出 NULL，数字不加引号。</summary>

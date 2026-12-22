@@ -72,7 +72,123 @@ namespace wxd.files.winforms
             }
         };
 
-        public static IReadOnlyList<DbDriverDefinition> All => new[] { Mysql };
+        public static readonly DbDriverDefinition Sqlite = new()
+        {
+            ProviderId = "sqlite",
+            DisplayName = "SQLite",
+            Version = "8.0.10",
+            EntryAssemblyName = "Microsoft.Data.Sqlite",
+            EntryTypeName = "Microsoft.Data.Sqlite.SqliteConnection",
+            LicenseName = "MIT",
+            LicenseUrl = "https://licenses.nuget.org/MIT",
+            ProjectUrl = "https://learn.microsoft.com/dotnet/standard/data/sqlite/",
+            Description = "Microsoft.Data.Sqlite 8.0.10 + SQLitePCLRaw 2.1.6（内置 e_sqlite3 原生库）",
+            Packages = new List<DbDriverPackageSpec>
+            {
+                new()
+                {
+                    Id = "Microsoft.Data.Sqlite.Core",
+                    Version = "8.0.10",
+                    Sha512Base64 = "ZKd0NfhYDxHY920ADQ8bPJuixcL+EW4HJD/N81g+PZ4gB+XoFZXFKOc7tWes+HkTfvU8vLN//Oq7gzG9lMxFSw=="
+                },
+                new()
+                {
+                    Id = "SQLitePCLRaw.bundle_e_sqlite3",
+                    Version = "2.1.6",
+                    Sha512Base64 = "aRaQRN70jpQ6rGJNg75yrgmwRrf0usHvzSrrvgL6mEeti8UwOwWDSzmIDAXjPOZKUaNPWIehO7w1dh1yzghrrw=="
+                },
+                new()
+                {
+                    Id = "SQLitePCLRaw.core",
+                    Version = "2.1.6",
+                    Sha512Base64 = "Frw5zVMl3qN+FWT8Moo1lm1tggh4KQ2UXcV0lrcW1JNbU0KFmJrzL6e9Je+aiseVtj5qGQRNP4ShBNZDMZRzvg=="
+                },
+                new()
+                {
+                    Id = "SQLitePCLRaw.provider.e_sqlite3",
+                    Version = "2.1.6",
+                    Sha512Base64 = "UnzsdPLr7/I4s7sfiYY3V2ZZU3qm8sWkOEscGwlMt3K/6G8FwToQICR71z/th1nAv1aKHABZwdh7u+0tsQGHAQ=="
+                },
+                new()
+                {
+                    Id = "SQLitePCLRaw.lib.e_sqlite3",
+                    Version = "2.1.6",
+                    Sha512Base64 = "aVQ/ysavZSC2OO0Axfj43Fl0c3Y4LFYcqCkEeAIUs+dcxCkxBsSj9vZxtz1ZEZWADESvotTcUzqCV7AP33fWYw=="
+                }
+            }
+        };
+
+        public static readonly DbDriverDefinition PostgreSql = new()
+        {
+            ProviderId = "postgresql",
+            DisplayName = "PostgreSQL",
+            Version = "8.0.5",
+            EntryAssemblyName = "Npgsql",
+            EntryTypeName = "Npgsql.NpgsqlConnection",
+            LicenseName = "PostgreSQL License",
+            LicenseUrl = "https://licenses.nuget.org/PostgreSQL",
+            ProjectUrl = "https://www.npgsql.org/",
+            Description = "Npgsql 8.0.5（纯托管 ADO.NET PostgreSQL 驱动）",
+            Packages = new List<DbDriverPackageSpec>
+            {
+                new()
+                {
+                    Id = "Npgsql",
+                    Version = "8.0.5",
+                    Sha512Base64 = "U3NlqC8FOZQeD90QnQSTQFNZFU5tPCplI1tuZ9sxL7/4RR9u6+mTCu92sAMmypBBFf0GKv4q/h64Cx8caECHHA=="
+                },
+                new()
+                {
+                    Id = "Microsoft.Extensions.Logging.Abstractions",
+                    Version = "8.0.0",
+                    Sha512Base64 = "UKCt2W0w2QWA+44ColzqCqFfTSJ0Qnm1rP4YzIVot0QCqgYtXbE8xYh6CL/STgfLyIsvwQ7o7sLDft87zaf4pw=="
+                },
+                new()
+                {
+                    Id = "Microsoft.Extensions.DependencyInjection.Abstractions",
+                    Version = "8.0.0",
+                    Sha512Base64 = "lLwF7Sl1UQlWXZzfyQEIfuH6CDAt2jkxBryaC9c4Tw3CtsLxI8G9U/zga6vb+oRdxtIqFjxLBkbFJR3MWurCgg=="
+                }
+            }
+        };
+
+        public static readonly DbDriverDefinition SqlServer = new()
+        {
+            ProviderId = "sqlserver",
+            DisplayName = "SQL Server",
+            Version = "4.9.0",
+            EntryAssemblyName = "System.Data.SqlClient",
+            EntryTypeName = "System.Data.SqlClient.SqlConnection",
+            LicenseName = "MIT",
+            LicenseUrl = "https://licenses.nuget.org/MIT",
+            ProjectUrl = "https://github.com/dotnet/SqlClient",
+            Description = "System.Data.SqlClient 4.9.0（ADO.NET SQL Server 驱动，含 win-x64 SNI 原生库）",
+            Packages = new List<DbDriverPackageSpec>
+            {
+                new()
+                {
+                    Id = "System.Data.SqlClient",
+                    Version = "4.9.0",
+                    Sha512Base64 = "DiLn/z7M5RsdNReDeDSzBBwF+ZdAv1Vh0YDEDepddKqG+fgSk3okhvb7M6R8yvA3Ah+R+Md/Bdwwel40dlh+1A=="
+                },
+                new()
+                {
+                    Id = "runtime.win-x64.runtime.native.System.Data.SqlClient.sni",
+                    Version = "4.4.0",
+                    Sha512Base64 = "nU4qKCZlA/++QR5ssYki67krFmfU5Agfq6RsFuI9T+kNrwENVlCuzvrW9Dx6uTiLDKZE9NCiqk6dj54HIINF/Q=="
+                }
+            }
+        };
+
+        public static IReadOnlyList<DbDriverDefinition> All => new[] { Mysql, Sqlite, PostgreSql, SqlServer };
+
+        public static DbDriverDefinition? Find(string providerId)
+        {
+            string id = (providerId ?? "").Trim().ToLowerInvariant();
+            foreach (var d in All)
+                if (string.Equals(d.ProviderId, id, StringComparison.OrdinalIgnoreCase)) return d;
+            return null;
+        }
     }
 
     internal sealed record DbDriverProgress(string Message, int? Percent = null);
@@ -252,7 +368,7 @@ namespace wxd.files.winforms
                 string json = JsonSerializer.Serialize(manifest, ManifestJsonOptions);
                 await File.WriteAllTextAsync(Path.Combine(staging, "installed.json"), json, ct).ConfigureAwait(false);
                 ReplaceInstallDirectory(staging);
-                progress?.Report(new DbDriverProgress($"MySQL 驱动 {_definition.Version} 已安装"));
+                progress?.Report(new DbDriverProgress($"{_definition.DisplayName} 驱动 {_definition.Version} 已安装"));
             }
             catch
             {
@@ -324,7 +440,7 @@ namespace wxd.files.winforms
                 string json = JsonSerializer.Serialize(manifest, ManifestJsonOptions);
                 await File.WriteAllTextAsync(Path.Combine(staging, "installed.json"), json, ct).ConfigureAwait(false);
                 ReplaceInstallDirectory(staging);
-                progress?.Report(new DbDriverProgress($"MySQL 驱动 {_definition.Version} 已安装（离线）"));
+                progress?.Report(new DbDriverProgress($"{_definition.DisplayName} 驱动 {_definition.Version} 已安装（离线）"));
             }
             catch
             {
@@ -351,7 +467,7 @@ namespace wxd.files.winforms
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                 {
                     throw new InvalidOperationException(
-                        "MySQL 驱动正被当前程序占用（已加载的驱动需重启程序后才能释放）。\n" +
+                        $"{_definition.DisplayName} 驱动正被当前程序占用（已加载的驱动需重启程序后才能释放）。\n" +
                         "请重启程序后再移除驱动，或保留驱动直接使用。", ex);
                 }
             }
@@ -448,46 +564,49 @@ namespace wxd.files.winforms
                          ?? tfms.OrderByDescending(t => t, StringComparer.OrdinalIgnoreCase).FirstOrDefault()
                          ?? "";
             if (tfm.Length == 0)
+            {
+                // 纯原生运行时包（如 SQL Server SNI）：没有托管程序集，只需提取 win-x64 原生库
+                ExtractDlls(zip, "runtimes/win-x64/native/", staging, files, extracted, isNative: true);
+                if (extracted.Count > 0) return "native";
                 throw new InvalidOperationException("nupkg 中没有可用的 lib/<tfm> 程序集");
+            }
 
             string prefix = "lib/" + tfm + "/";
+            ExtractDlls(zip, prefix, staging, files, extracted, isNative: false);
+            // 运行时专用实现（如 System.Data.SqlClient 的 Windows 版、SQLitePCLRaw 的 win 运行时库）覆盖 lib/<tfm> 同名文件
+            ExtractDlls(zip, "runtimes/win/lib/" + tfm + "/", staging, files, extracted, isNative: false);
+            ExtractDlls(zip, "runtimes/win-x64/lib/" + tfm + "/", staging, files, extracted, isNative: false);
+
+            // 若包带 Windows 原生库，一并提取到 native/ 供 ALC 的 LoadUnmanagedDll 解析
+            ExtractDlls(zip, "runtimes/win-x64/native/", staging, files, extracted, isNative: true);
+
+            if (extracted.Count == 0)
+                throw new InvalidOperationException($"nupkg 的 lib/{tfm} 中没有 DLL 程序集");
+            return tfm;
+        }
+
+        private static void ExtractDlls(ZipArchive zip, string prefix, string staging,
+            HashSet<string> files, List<string> extracted, bool isNative)
+        {
             foreach (var entry in zip.Entries)
             {
                 if (entry.FullName.Length <= prefix.Length) continue;
                 if (!entry.FullName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
                 string relative = entry.FullName.Substring(prefix.Length);
-                if (relative.Contains('/')) continue; // 只取当前 TFM 目录下的直接文件
+                if (!isNative && relative.Contains('/')) continue; // 只取当前目录下的直接文件
                 if (!relative.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) continue;
                 string fileName = Path.GetFileName(relative);
                 if (string.IsNullOrEmpty(fileName)) continue;
-                string dest = Path.Combine(staging, fileName);
+                string destDir = isNative ? Path.Combine(staging, "native") : staging;
+                Directory.CreateDirectory(destDir);
+                string dest = Path.Combine(destDir, fileName);
                 using (var input = entry.Open())
                 using (var output = File.Create(dest))
                     input.CopyTo(output);
-                files.Add(fileName);
-                extracted.Add(fileName);
-            }
-
-            // 若包带 Windows 原生库，一并提取到 native/ 供 ALC 的 LoadUnmanagedDll 解析
-            foreach (var entry in zip.Entries)
-            {
-                if (!entry.FullName.StartsWith("runtimes/win-x64/native/", StringComparison.OrdinalIgnoreCase)) continue;
-                string name = Path.GetFileName(entry.FullName);
-                if (string.IsNullOrEmpty(name)) continue;
-                string nativeDir = Path.Combine(staging, "native");
-                Directory.CreateDirectory(nativeDir);
-                string dest = Path.Combine(nativeDir, name);
-                using (var input = entry.Open())
-                using (var output = File.Create(dest))
-                    input.CopyTo(output);
-                string rel = "native/" + name;
+                string rel = isNative ? "native/" + fileName : fileName;
                 files.Add(rel);
-                extracted.Add(rel);
+                if (!extracted.Contains(rel, StringComparer.OrdinalIgnoreCase)) extracted.Add(rel);
             }
-
-            if (extracted.Count == 0)
-                throw new InvalidOperationException($"nupkg 的 lib/{tfm} 中没有 DLL 程序集");
-            return tfm;
         }
 
         private static (string Id, string Version) ReadPackageIdentity(byte[] bytes)

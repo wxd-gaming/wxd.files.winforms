@@ -510,7 +510,12 @@ namespace wxd.files.wpf
                 () => new DbConnectionDialog(), (w, rep) =>
                 {
                     rep.Check(w.Title == "新建连接", "标题为「新建连接」");
-                    rep.Check(FindVisuals<TextBox>(w).Count() >= 2, "连接表单包含输入控件");
+                    rep.Check(FindById(w, "dbTypeCard_mysql") != null && FindById(w, "dbTypeCard_sqlite") != null &&
+                              FindById(w, "dbTypeCard_postgresql") != null && FindById(w, "dbTypeCard_sqlserver") != null &&
+                              FindById(w, "dbTypeCard_hbase") != null && FindById(w, "dbTypeCard_h2") == null,
+                        "新建连接先显示数据库类型选择页（5 种数据库卡片，H2 已移除）");
+                    rep.Check(FindById(w, "dbTypeSearch") is TextBox && FindById(w, "dbTypeNext") is Button,
+                        "类型选择页包含搜索框与「下一步」按钮");
                 });
 
             await RunWindowCaseAsync<DbDriverDialog>(r, "驱动管理对话框", "13-db-driver",

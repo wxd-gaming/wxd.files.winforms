@@ -137,6 +137,11 @@ internal static class Program
         DbSqlTests.Run(failures);
         DbAdminTests.Run(failures);
         DbGridVirtualTests.Run(failures);
+        if (DbProviderLiveTests.Requested)
+        {
+            // WXD_LIVE_DB=1 时额外跑 SQLite 真实联调（线程池线程执行，避免与 UI 同步上下文互锁）
+            Task.Run(() => DbProviderLiveTests.Run(failures)).GetAwaiter().GetResult();
+        }
 
         if (failures.Count == 0)
         {
