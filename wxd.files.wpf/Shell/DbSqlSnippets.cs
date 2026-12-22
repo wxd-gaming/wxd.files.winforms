@@ -16,7 +16,7 @@ namespace wxd.files.wpf
         public DbSqlSnippet[] Items { get; init; } = Array.Empty<DbSqlSnippet>();
     }
 
-    /// <summary>SQL 常用片段：字符串、时间、空值条件、查询、写入、表操作六类。</summary>
+    /// <summary>SQL 常用片段：字符串、时间、时区（UTC 与本地互换）、空值条件、查询、写入、表操作七类。</summary>
     internal static class DbSqlSnippets
     {
         public static readonly DbSqlSnippetGroup[] Groups =
@@ -81,6 +81,33 @@ namespace wxd.files.wpf
                     Sn("当前时间", "NOW()"),
                     Sn("今天之内", "«列» >= CURDATE() AND «列» < CURDATE() + INTERVAL 1 DAY"),
                     Sn("取到年月", "DATE_FORMAT(«列», '%Y-%m')")
+                }
+            },
+            new()
+            {
+                Name = "时区",
+                Items = new[]
+                {
+                    // CONVERT_TZ 用具名时区（如 'Asia/Shanghai'）需要先导入 mysql 时区表；
+                    // 偏移量写法（'+08:00'）不依赖时区表，所以默认给偏移量。
+                    Sn("UTC 转本地（固定偏移）", "CONVERT_TZ(«列», '+00:00', «'+08:00'»)"),
+                    Sn("UTC 转本地（按会话时区）", "CONVERT_TZ(«列», '+00:00', @@session.time_zone)"),
+                    Sn("UTC 转本地日期", "DATE(CONVERT_TZ(«列», '+00:00', «'+08:00'»))"),
+                    Sn("UTC 转本地日期时间文本",
+                        "DATE_FORMAT(CONVERT_TZ(«列», '+00:00', «'+08:00'»), '%Y-%m-%d %H:%i:%s')"),
+                    Sn("本地转 UTC（写库用）", "CONVERT_TZ(«列», @@session.time_zone, '+00:00')"),
+                    Sn("UTC 按天分组计数",
+                        "SELECT DATE(CONVERT_TZ(«列», '+00:00', «'+08:00'»)) AS d, COUNT(*) AS cnt\nFROM «表»\nGROUP BY d\nORDER BY d;"),
+                    Sn("UTC 落在某天之内",
+                        "CONVERT_TZ(«列», '+00:00', «'+08:00'») >= «CURDATE()»\nAND CONVERT_TZ(«列», '+00:00', «'+08:00'») < «CURDATE()» + INTERVAL 1 DAY"),
+                    Sn("Unix 秒转本地时间", "FROM_UNIXTIME(«列»)"),
+                    Sn("Unix 毫秒转本地时间", "FROM_UNIXTIME(«列» / 1000)"),
+                    Sn("Unix 秒转 UTC 时间", "TIMESTAMPADD(SECOND, «列», '1970-01-01 00:00:00')"),
+                    Sn("ISO8601（UTC）文本转日期",
+                        "STR_TO_DATE(«'2026-01-01T08:30:00Z'», '%Y-%m-%dT%H:%i:%sZ')"),
+                    Sn("查时区与当前时间",
+                        "SELECT @@global.time_zone AS global_tz, @@session.time_zone AS session_tz,\n       NOW() AS local_now, UTC_TIMESTAMP() AS utc_now;"),
+                    Sn("查时区表是否已导入", "SELECT COUNT(*) AS tz_names FROM mysql.time_zone_name;")
                 }
             },
             new()

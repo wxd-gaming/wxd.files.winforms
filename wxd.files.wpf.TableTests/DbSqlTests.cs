@@ -140,6 +140,29 @@ internal static class DbSqlTests
         Check(failures, json.Contains("\"id\": 1") && json.Contains("\"na`me\": \"a'b\"") &&
                        json.Contains("\"na`me\": null"),
             "JSON 输出不对：" + Escape(json));
+
+        // SQL 片段：模板展开后不能残留 «»，且第一处占位被选中；时区分组要覆盖 UTC 转日期
+        bool hasTimezoneGroup = false;
+        foreach (var group in DbSqlSnippets.Groups)
+        {
+            if (group.Name == "时区") hasTimezoneGroup = true;
+            foreach (var snippet in group.Items)
+            {
+                (string text, int start, int length) = DbSqlSnippets.Expand(snippet.Template);
+                Check(failures, text.IndexOf('«') < 0 && text.IndexOf('»') < 0,
+                    $"片段「{snippet.Label}」展开后仍有占位标记：" + Escape(text));
+                Check(failures, start >= 0 && start + length <= text.Length,
+                    $"片段「{snippet.Label}」的选中范围越界：" + Escape(text));
+            }
+        }
+        Check(failures, hasTimezoneGroup, "应存在「时区」片段分组");
+
+        (string utcText, int utcStart, int utcLength) =
+            DbSqlSnippets.Expand("CONVERT_TZ(«列», '+00:00', «'+08:00'»)");
+        Check(failures, utcText == "CONVERT_TZ(列, '+00:00', '+08:00')",
+            "UTC 转本地片段展开不对：" + Escape(utcText));
+        Check(failures, utcStart == 11 && utcLength == 1,
+            $"应选中第一处占位「列」，实际 start={utcStart} length={utcLength}");
     }
 
     private static void Check(List<string> failures, bool ok, string message)
