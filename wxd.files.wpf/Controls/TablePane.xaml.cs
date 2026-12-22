@@ -70,7 +70,7 @@ namespace wxd.files.wpf
             }
 
             private bool _editRow;
-            /// <summary>本行处于行编辑态：单元格模板从只读文本切成可编辑框（C6.3）。</summary>
+            /// <summary>本行处于行编辑态：单元格底色切换为编辑色（C6.3）。</summary>
             public bool EditRow
             {
                 get => _editRow;
@@ -78,8 +78,7 @@ namespace wxd.files.wpf
                 {
                     if (_editRow == value) return;
                     _editRow = value;
-                    PropertyChanged?.Invoke(this, _editRowArgs);
-                    PropertyChanged?.Invoke(this, _cellBgArgs);
+                    PropertyChanged?.Invoke(this, _cellStyleArgs);
                 }
             }
 
@@ -92,13 +91,22 @@ namespace wxd.files.wpf
                 {
                     if (_unsaved == value) return;
                     _unsaved = value;
-                    PropertyChanged?.Invoke(this, _unsavedArgs);
-                    PropertyChanged?.Invoke(this, _cellBgArgs);
+                    PropertyChanged?.Invoke(this, _cellStyleArgs);
                 }
             }
 
+            private HashSet<int>? _changedCols;
             /// <summary>编辑/未保存态下，本行相对快照改过的原始列集合（C6.6 变更记账）。</summary>
-            public HashSet<int>? ChangedCols { get; set; }
+            public HashSet<int>? ChangedCols
+            {
+                get => _changedCols;
+                set
+                {
+                    if (ReferenceEquals(_changedCols, value)) return;
+                    _changedCols = value;
+                    PropertyChanged?.Invoke(this, _cellStyleArgs);
+                }
+            }
 
             private bool _highlight;
             /// <summary>高级过滤「保留所有行」时，匹配到的整行高亮（黄色底，口径同 WinForms）。</summary>
@@ -148,9 +156,6 @@ namespace wxd.files.wpf
             public event PropertyChangedEventHandler? PropertyChanged;
             private static readonly PropertyChangedEventArgs _rowSelectedArgs = new(nameof(IsRowSelected));
             private static readonly PropertyChangedEventArgs _markedArgs = new(nameof(Marked));
-            private static readonly PropertyChangedEventArgs _editRowArgs = new(nameof(EditRow));
-            private static readonly PropertyChangedEventArgs _unsavedArgs = new(nameof(Unsaved));
-            private static readonly PropertyChangedEventArgs _cellBgArgs = new(nameof(ChangedCols));
             private static readonly PropertyChangedEventArgs _cellsArgs = new(nameof(Cells));
             private static readonly PropertyChangedEventArgs _cellStyleArgs = new(nameof(CellStyleSource));
         }
@@ -181,7 +186,8 @@ namespace wxd.files.wpf
         private int _followRetries;
         private readonly DispatcherTimer _followTimer;
         private long _scrollInteractionTick;
-        private bool _decoratedCellTemplates;
+        private bool _headerStripDirty = true;
+        private bool _orderCacheValid;
         private double _pushedToLeft = double.NaN;
         private ScrollViewer? _mainScroller;
         private ScrollViewer? _frozenScroller;
@@ -214,7 +220,6 @@ namespace wxd.files.wpf
         private bool _loadCompleted;
         private int _themeRevision = Theme.Revision;
         private int _lastBandRows;
-        private bool _hadMatchCells;
         private bool _hadHighlights;
         private bool _allVisibleLines = true;
 
@@ -251,7 +256,7 @@ namespace wxd.files.wpf
             {
                 if (ReferenceEquals(_externalCellBackground, value)) return;
                 _externalCellBackground = value;
-                RefreshCellTemplateMode();
+                RefreshCellStyles();
             }
         }
         /// <summary>宿主左键点击内容格钩子：(内容显示行号, 原始列号)（对齐 WinForms CellMouseClick 转发）。</summary>
@@ -274,6 +279,7 @@ namespace wxd.files.wpf
         {
             InitializeComponent();
             InitInlineEditor();
+            _columnWindow.Owner = this;
             TableCellText.SetWindow(gridLeft, _columnWindow);
             TableCellText.SetWindow(gridRight, _columnWindow);
             TableCellText.SetWindow(bandLeft, _columnWindow);
@@ -423,6 +429,7 @@ namespace wxd.files.wpf
             _pendingStructuralSave = false;
             _all = Array.Empty<RowVm>();
             _order = Array.Empty<int>();
+            _orderCacheValid = false;
             _visibleLines = new HashSet<int>();
             _selectedVms.Clear();
             _markedVms.Clear();
@@ -431,7 +438,6 @@ namespace wxd.files.wpf
             _markedLines.Clear();
             _allVisibleLines = true;
             _hadHighlights = false;
-            _hadMatchCells = false;
             _fileEntries.Clear();
             _columnLinks = new List<ColumnLinkConfig>();
             _linkPlan = new ColumnLinkPlan();
@@ -569,7 +575,7 @@ namespace wxd.files.wpf
                 _linkPlan = ColumnLinkChecker.BuildPlan(_columnLinks, _linkRel, Path.GetFileName(_filePath), cols);
                 if (_columnLinks.Count > 0) RefreshLinkLookups();
             }
-            RefreshCellTemplateMode();
+            RefreshCellStyles();
         }
 
         /// <summary>嵌入模式：设置外部列可见性状态，下一次 SetDataTable 生效（对齐 WinForms SetColumnVisibility）。</summary>
@@ -612,8 +618,7 @@ namespace wxd.files.wpf
         /// <summary>宿主差异着色变更后重算所有可见格底色。</summary>
         internal void RefreshDiffColors()
         {
-            gridLeft.Items.Refresh();
-            gridRight.Items.Refresh();
+            RefreshCellStyles();
         }
 
         /// <summary>从 DataTable 反推 FileTableData（对齐 WinForms BuildFileData，保留源行号继承）。</summary>
@@ -751,6 +756,9 @@ namespace wxd.files.wpf
                 _all = built;
                 UpdateLoadingProgress(85, "正在渲染表格（可能需要数秒，请稍候）...");
                 ct.ThrowIfCancellationRequested();
+                // 先让 85% 进度与提示真正绘制出来，再做 UI 线程上的建列/首屏重建（大表可能要数百毫秒到数秒）
+                await Dispatcher.Yield(DispatcherPriority.Render);
+                ct.ThrowIfCancellationRequested();
                 ApplyLoadedData(dt, data);
                 UpdateLoadingProgress(100, "完成");
 
@@ -837,11 +845,7 @@ namespace wxd.files.wpf
             {
                 try { await _cache.BuildLinkLookupsAsync(_rootDir, _columnLinks, _filePath); }
                 catch { /* 关联表读不到就按未染色显示，不影响看表 */ return; }
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    gridLeft.Items.Refresh();
-                    gridRight.Items.Refresh();
-                }));
+                Dispatcher.BeginInvoke(new Action(RefreshCellStyles));
             });
         }
 
@@ -859,8 +863,9 @@ namespace wxd.files.wpf
         }
 
         /// <summary>
-        /// 每列一个模板。普通浏览态用 TableCellText 直接读 Cells[列]，且只给横向视口内的列填文本、
-        /// 按列宽裁剪不跑 CharacterEllipsis；编辑、过滤、关联或宿主差异着色才切回逐格 converter。
+        /// 每列一个模板。所有状态（浏览/高亮/过滤/编辑/关联/宿主着色）都使用 TableCellText：
+        /// 直接读 Cells[列]，只给横向视口内的列填文本与套状态，按列宽裁剪不跑 CharacterEllipsis，
+        /// 不再按状态切换整列模板或挂逐格 converter 绑定，避免搜索命中后滚动退化。
         /// </summary>
         private DataTemplate CellTemplate(int col, int slot)
         {
@@ -869,48 +874,25 @@ namespace wxd.files.wpf
             var root = new FrameworkElementFactory(typeof(Border));
             // GridViewRowPresenter 给每个单元格硬加 6px 左右边距，用负边距把根 Border 撑回整列宽
             root.SetValue(FrameworkElement.MarginProperty, new Thickness(-6, 0, -6, 0));
-            if (_decoratedCellTemplates)
-                root.SetBinding(Border.BackgroundProperty, new Binding(nameof(RowVm.CellStyleSource))
-                { Converter = new CellBgConverter(this), ConverterParameter = col });
-            else
-                root.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            root.SetValue(Border.BackgroundProperty, Brushes.Transparent);
             root.SetValue(Border.BorderThicknessProperty, new Thickness(0, 0, 1, 1));
             root.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
 
-            var text = new FrameworkElementFactory(_decoratedCellTemplates ? typeof(TextBlock) : typeof(TableCellText));
-            if (_decoratedCellTemplates)
-            {
-                text.SetBinding(TextBlock.TextProperty, new Binding(nameof(RowVm.CellStyleSource))
-                { Converter = new CellTextConverter(), ConverterParameter = col });
-            }
+            var text = new FrameworkElementFactory(typeof(TableCellText));
             text.SetValue(TextBlock.TagProperty, col);
-            if (_decoratedCellTemplates)
-                text.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
-            else
-            {
-                // 列窗口：slot 是右栏可见列序号（左栏冻结列固定 -1 常显）。TableCellText 只给
-                // 落在横向可视窗口内的列填文本，视口外的列留空不参与文本排版；47 列滚动时
-                // 每帧真正排版的格子从 47 列降到约 10 列
-                text.SetValue(TableCellText.SlotProperty, slot);
-                // 浏览态不做 CharacterEllipsis：长文本走裁剪格式化的测量成本是普通排版的好几倍；
-                // 改为按列宽直接裁剪
-                text.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.None);
-                text.SetValue(UIElement.ClipToBoundsProperty, true);
-            }
+            // 列窗口：slot 是右栏可见列序号（左栏冻结列固定 -1 常显）。TableCellText 只给
+            // 落在横向可视窗口内的列填文本，视口外的列留空不参与文本排版；47 列滚动时
+            // 每帧真正排版的格子从 47 列降到约 10 列
+            text.SetValue(TableCellText.SlotProperty, slot);
+            // 不做 CharacterEllipsis：长文本走裁剪格式化的测量成本是普通排版的好几倍；
+            // 改为按列宽直接裁剪
+            text.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.None);
+            text.SetValue(UIElement.ClipToBoundsProperty, true);
             text.SetValue(TextOptions.TextFormattingModeProperty, TextFormattingMode.Display);
             text.SetValue(TextBlock.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
             // WinForms DataGridView 默认 MiddleLeft：数据文字垂直居中（行号列 likewise）
             text.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
             text.SetValue(TextBlock.PaddingProperty, new Thickness(2, 0, 2, 0));
-            if (_decoratedCellTemplates)
-            {
-                // 前景色统一由这一条绑定按「过滤命中红 > 选中/标记 > 高亮行 > 正文」取主题画刷：
-                // Binding.DoNothing 不会回落到继承色，深色主题下会退回默认黑字
-                text.SetBinding(TextBlock.ForegroundProperty, new Binding(nameof(RowVm.CellStyleSource))
-                { Converter = new CellForegroundConverter(this), ConverterParameter = col });
-                text.SetBinding(TextBlock.FontWeightProperty, new Binding(nameof(RowVm.CellStyleSource))
-                { Converter = new MatchCellConverter(this), ConverterParameter = col });
-            }
             root.AppendChild(text);
 
             var template = new DataTemplate { VisualTree = root };
@@ -918,27 +900,24 @@ namespace wxd.files.wpf
             return template;
         }
 
-        private bool CellDecorationsNeeded(int? contentHitsOverride = null)
-            => _linkPlan.Any || _externalCellBackground != null || _hasUnsavedChanges
-                || _pendingStructuralSave || _editOrigRow >= 0 || _unsavedRows.Count > 0
-                || _matchedRows.Count > 0 || contentHitsOverride > 0;
-
-        /// <summary>只替换已有数据列模板，不重建列头，避免改变滚动位置、列宽和排序交互状态。</summary>
-        private void RefreshCellTemplateMode()
+        /// <summary>表格级着色状态变化后（主题/关联/宿主差异着色），强制当前已实例化的可见格重取颜色。</summary>
+        private void RefreshCellStyles()
         {
-            bool decorated = CellDecorationsNeeded();
-            if (decorated == _decoratedCellTemplates) return;
-            _decoratedCellTemplates = decorated;
-            foreach (var column in viewLeft.Columns)
-                if (column.Header is GridViewColumnHeader header && header.Tag is int leftCol)
-                    column.CellTemplate = CellTemplate(leftCol, -1);
-            for (int slot = 0; slot < viewRight.Columns.Count; slot++)
-                if (viewRight.Columns[slot].Header is GridViewColumnHeader rightHeader && rightHeader.Tag is int rightCol)
-                    viewRight.Columns[slot].CellTemplate = CellTemplate(rightCol, slot);
+            RefreshCells(gridLeft);
+            RefreshCells(gridRight);
+            RefreshCells(bandLeft);
+            RefreshCells(bandRight);
+        }
+
+        private static void RefreshCells(DependencyObject node)
+        {
+            if (node is TableCellText cell) { cell.ForceSyncStyle(); return; }
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++) RefreshCells(VisualTreeHelper.GetChild(node, i));
         }
 
         /// <summary>未保存/编辑态的格底色。改过的格红、未改格黄，无编辑态才回落关联缺色（C5.6 优先级链）。</summary>
-        private Brush CellBackground(RowVm row, int col)
+        internal Brush CellBackground(RowVm row, int col)
         {
             bool active = row.EditRow || row.Unsaved;
             if (active)
@@ -981,67 +960,10 @@ namespace wxd.files.wpf
             return _brushChanged;
         }
 
-        private sealed class CellBgConverter : IValueConverter
-        {
-            private readonly TablePane _owner;
-            public CellBgConverter(TablePane owner) => _owner = owner;
-            public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-                => value is RowVm row && parameter is int col ? _owner.CellBackground(row, col) : Brushes.Transparent;
-            public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
-                => throw new NotSupportedException();
-        }
-
         private sealed class InverseBoolToVisibilityConverter : IValueConverter
         {
             public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
                 => value is true ? Visibility.Collapsed : Visibility.Visible;
-            public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
-                => throw new NotSupportedException();
-        }
-
-        /// <summary>单元格文字色：过滤命中红 > 选中/标记 SelectionText > 主题正文色。</summary>
-        private sealed class CellTextConverter : IValueConverter
-        {
-            public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-            {
-                if (value is RowVm row && parameter is int col)
-                {
-                    var cells = row.Data.Cells;
-                    return col < cells.Count ? cells[col] ?? "" : "";
-                }
-                return "";
-            }
-
-            public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
-                => throw new NotSupportedException();
-        }
-
-        private sealed class CellForegroundConverter : IValueConverter
-        {
-            private readonly TablePane _owner;
-            public CellForegroundConverter(TablePane owner) => _owner = owner;
-
-            public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-                => value is RowVm row && parameter is int col ? _owner.CellForeground(row, col) : _owner.TextBrush();
-
-            public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
-                => throw new NotSupportedException();
-        }
-
-        /// <summary>过滤命中格字重转粗，未命中保持常规。</summary>
-        private sealed class MatchCellConverter : IValueConverter
-        {
-            private readonly TablePane _owner;
-            public MatchCellConverter(TablePane owner) => _owner = owner;
-
-            public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-            {
-                if (value is RowVm row && parameter is int col
-                    && row.MatchCols != null && row.MatchCols.Contains(col))
-                    return FontWeights.Bold;
-                return FontWeights.Normal;
-            }
-
             public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
                 => throw new NotSupportedException();
         }
@@ -1060,7 +982,7 @@ namespace wxd.files.wpf
             => _cellHighlightTextBrush ??= Application.Current?.TryFindResource("Tk.HighlightText") as Brush ?? TextBrush();
 
         /// <summary>单元格文字色：过滤命中红 > 选中/标记 SelectionText > 高亮行 > 主题正文色。</summary>
-        private Brush CellForeground(RowVm row, int col)
+        internal Brush CellForeground(RowVm row, int col)
         {
             if (row.MatchCols != null && row.MatchCols.Contains(col)) return MatchBrush();
             if (row.IsRowSelected || row.Marked) return SelectionTextBrush();
@@ -1077,33 +999,21 @@ namespace wxd.files.wpf
             return _matchBrush;
         }
 
-        /// <summary>内容搜索与高级过滤命中的列取并集，落在同一行的 MatchCols 上。</summary>
-        private void MarkMatches(RowVm vm, ContentFilterMatcher? content, TableFilterExpression? plain,
-            TableFilterExpression? adv, List<int> searchCols)
+        /// <summary>内容过滤命中：把命中的可见列记到行上（红字加粗），一次扫描完成命中判断与命中列收集。</summary>
+        private bool MarkContentMatches(RowVm vm, ContentFilterMatcher matcher, List<int> searchCols)
         {
             var cells = vm.Data.Cells;
             HashSet<int>? set = null;
-            if (content != null)
+            for (int k = 0; k < searchCols.Count; k++)
             {
-                for (int i = 0; i < searchCols.Count; i++)
-                {
-                    int c = searchCols[i];
-                    if (c < cells.Count && content.Value.Matches(cells[c])) (set ??= new HashSet<int>()).Add(c);
-                }
+                int c = searchCols[k];
+                if (c < cells.Count && matcher.Matches(cells[c]))
+                    (set ??= new HashSet<int>()).Add(c);
             }
-            if (plain != null)
-            {
-                set ??= new HashSet<int>();
-                plain.CollectMatchCols(cells, ResolveColumn, searchCols, set);
-            }
-            if (adv != null)
-            {
-                set ??= new HashSet<int>();
-                adv.CollectMatchCols(cells, ResolveColumn, searchCols, set);
-            }
-            if (set == null || set.Count == 0) return;
+            if (set == null) return false;
             vm.MatchCols = set;
             _matchedRows.Add(vm);
+            return true;
         }
 
         private void ClearMatchCells()
@@ -1925,6 +1835,8 @@ namespace wxd.files.wpf
         /// <summary>冻结行带：前 N 行（字段名/类型）不参与过滤和排序，右带横向跟随主表。</summary>
         private void BuildFrozenRows()
         {
+            // 冻结行数变化会改变内容行集合，缓存的行顺序失效
+            _orderCacheValid = false;
             // 冻结行带复用同一批列模板，靠 IsBand 跳过关联判定（字段名/类型行不该染红）
             // 只碰前后两次冻结区（≤10 行），不在大表上整表扫一遍
             int clearEnd = Math.Min(Math.Max(_lastBandRows, _frozenRows), _all.Length);
@@ -1971,7 +1883,8 @@ namespace wxd.files.wpf
 
         private void BuildColumns(int columnCount)
         {
-            _decoratedCellTemplates = CellDecorationsNeeded();
+            _headerStripDirty = true;
+            _orderCacheValid = false;
             var visible = new List<int>(columnCount);
             for (int i = 0; i < columnCount; i++)
                 if (i < _visibleCols.Length && _visibleCols[i]) visible.Add(i);
@@ -2094,7 +2007,7 @@ namespace wxd.files.wpf
             return new GridViewColumn { Header = "#", Width = LineColWidth, CellTemplate = template };
         }
 
-        /// <summary>过滤 + 排序：只重建索引数组，不动行对象，120k 行也在毫秒级。</summary>
+        /// <summary>过滤 + 排序：只重建索引数组，不动行对象；只是改高亮时连绑定都不动，120k 行也在毫秒级。</summary>
         private void Rebuild()
         {
             var data = _data;
@@ -2122,11 +2035,16 @@ namespace wxd.files.wpf
             }
 
             var searchCols = VisibleColumnIndices();
-            int body = data.Rows.Count - _frozenRows;
-            var kept = new List<int>(Math.Max(0, body));
+            int count = data.Rows.Count;
+            int body = Math.Max(0, count - _frozenRows);
             // 没有高级过滤时所有行都可见，不必为 120k 行建行号 HashSet；用标志位覆盖清除逻辑
             bool allVisible = !advActive || _filterKeepAllRows;
-            var visibleLines = allVisible ? new HashSet<int>() : new HashSet<int>(Math.Max(0, body));
+            // 无高级过滤隐藏、无排序时行顺序恒为“冻结行之后的全部行”。
+            // 顺序未变时复用现有 ItemsSource：内容搜索只改行/格状态（MatchCols/Highlight），
+            // 不重绑、不重建容器，输入搜索后高亮态与浏览态走同一条轻量渲染路径。
+            bool reuseOrder = allVisible && _sortColumn < 0 && _orderCacheValid && _order.Length == body;
+            List<int>? kept = reuseOrder ? null : new List<int>(body);
+            var visibleLines = allVisible ? new HashSet<int>() : new HashSet<int>(body);
             ClearMatchCells();
             if (_hadHighlights)
             {
@@ -2136,66 +2054,88 @@ namespace wxd.files.wpf
 
             int contentHits = 0, advHits = 0;
             bool highlightedAny = false;
-            for (int i = _frozenRows; i < data.Rows.Count; i++)
+            if (reuseOrder)
             {
-                var row = data.Rows[i];
-                bool advMatch = advActive && advExpr!.Matches(row.Cells, row.DisplayLineNumber, ResolveColumn, searchCols);
-                // 内容过滤永不隐藏；高级过滤默认隐藏不匹配行，「保留所有行」时全留
-                bool keep = !advActive || advMatch || _filterKeepAllRows;
-                if (!keep) continue;
-
-                if (contentHighlight && MatchContent(matcher, row.Cells))
+                // 行集合与顺序都没变：跳过 kept/可见行号集合，只算匹配格与整行高亮
+                bool advMarkRows = advActive && _filterKeepAllRows;
+                if (contentHighlight || advMarkRows)
                 {
-                    contentHits++;
-                    MarkMatches(_all[i], matcher, null, null, searchCols);
+                    var rows = data.Rows;
+                    for (int i = _frozenRows; i < count; i++)
+                    {
+                        var row = rows[i];
+                        if (contentHighlight && MarkContentMatches(_all[i], matcher, searchCols)) contentHits++;
+                        if (advMarkRows && advExpr!.Matches(row.Cells, row.DisplayLineNumber, ResolveColumn, searchCols))
+                        {
+                            advHits++;
+                            _all[i].Highlight = true;
+                            highlightedAny = true;
+                        }
+                    }
                 }
-                if (advMatch)
+            }
+            else
+            {
+                var rows = data.Rows;
+                for (int i = _frozenRows; i < count; i++)
                 {
-                    advHits++;
-                    if (_filterKeepAllRows) { _all[i].Highlight = true; highlightedAny = true; }
-                }
+                    var row = rows[i];
+                    bool advMatch = advActive && advExpr!.Matches(row.Cells, row.DisplayLineNumber, ResolveColumn, searchCols);
+                    // 内容过滤永不隐藏；高级过滤默认隐藏不匹配行，「保留所有行」时全留
+                    bool keep = !advActive || advMatch || _filterKeepAllRows;
+                    if (!keep) continue;
 
-                if (!allVisible && row.DisplayLineNumber is int line) visibleLines.Add(line);
-                kept.Add(i);
+                    if (contentHighlight && MarkContentMatches(_all[i], matcher, searchCols)) contentHits++;
+                    if (advMatch)
+                    {
+                        advHits++;
+                        if (_filterKeepAllRows) { _all[i].Highlight = true; highlightedAny = true; }
+                    }
+
+                    if (!allVisible && row.DisplayLineNumber is int line) visibleLines.Add(line);
+                    kept!.Add(i);
+                }
             }
             _hadHighlights = highlightedAny;
 
             // 内容高亮也覆盖冻结行（仅高亮，不参与隐藏）
             if (contentHighlight)
                 for (int i = 0; i < _frozenRows && i < _all.Length; i++)
-                    if (MatchContent(matcher, _all[i].Data.Cells)) MarkMatches(_all[i], matcher, null, null, searchCols);
+                    MarkContentMatches(_all[i], matcher, searchCols);
 
             _visibleLines = visibleLines;
             _allVisibleLines = allVisible;
-            RefreshCellTemplateMode();
-            bool needRefresh = contentHighlight || advActive || _sortColumn >= 0 || _markedLines.Count > 0 || _hadMatchCells || contentHits > 0;
-            _hadMatchCells = contentHits > 0;
-            if (_sortColumn >= 0) SortIndices(kept, _sortColumn, _sortAscending);
-            _order = kept.ToArray();
 
-            var shown = new RowVm[_order.Length];
-            for (int i = 0; i < _order.Length; i++)
+            bool orderApplied = false;
+            if (!reuseOrder)
             {
-                shown[i] = _all[_order[i]];
-                shown[i].DisplayIndex = i;
-            }
-            // 重绑会清空选中，但标记按源行号留着，绑完重画一次
-            _applyingSelection = true;
-            try
-            {
-                foreach (var vm in _selectedVms) vm.IsRowSelected = false;
-                _selectedVms.Clear();
-                gridLeft.ItemsSource = shown;
-                gridRight.ItemsSource = shown;
-                // MatchCols 是普通属性，过滤/排序/标记/改主题重绑时显式刷新重取颜色；首次空表加载免刷新
-                if (needRefresh)
+                if (_sortColumn >= 0) SortIndices(kept!, _sortColumn, _sortAscending);
+                var newOrder = kept!.ToArray();
+                if (!(_orderCacheValid && OrderEquals(_order, newOrder)))
                 {
-                    gridLeft.Items.Refresh();
-                    gridRight.Items.Refresh();
+                    _order = newOrder;
+                    var shown = new RowVm[_order.Length];
+                    for (int i = 0; i < _order.Length; i++)
+                    {
+                        shown[i] = _all[_order[i]];
+                        shown[i].DisplayIndex = i;
+                    }
+                    // 重绑会清空选中，但标记按源行号留着，绑完重画一次
+                    _applyingSelection = true;
+                    try
+                    {
+                        foreach (var vm in _selectedVms) vm.IsRowSelected = false;
+                        _selectedVms.Clear();
+                        gridLeft.ItemsSource = shown;
+                        gridRight.ItemsSource = shown;
+                    }
+                    finally { _applyingSelection = false; }
+                    orderApplied = true;
                 }
-                ApplyMarks();
+                // 缓存只在“行集合完整且按自然顺序”时有效，供下一次内容搜索走快速路径
+                _orderCacheValid = allVisible && _sortColumn < 0;
             }
-            finally { _applyingSelection = false; }
+            if (orderApplied) ApplyMarks();
             UpdateMarkLabel();
 
             if (advActive && !_filterKeepAllRows && _order.Length == 0)
@@ -2205,24 +2145,21 @@ namespace wxd.files.wpf
             }
 
             UpdateColumnWindow(force: false);
-
-            int visCols = 0;
-            for (int i = 0; i < _visibleCols.Length; i++) if (_visibleCols[i]) visCols++;
-            txtStatus.ClearValue(TextBlock.ForegroundProperty);
-            // 口径同 WinForms：状态栏固定「显示 N 列, M 行」（M 为当前显示行数）；嵌入模式显示宿主传入的信息文本
-            txtStatus.Text = _isEmbeddedMode && _embeddedInfoText != null
-                ? _embeddedInfoText
-                : $"显示 {visCols} 列, {_order.Length} 行";
+            RefreshSavedStatus();
 
             if (contentHighlight && contentHits > 0) CenterFirstContentMatch();
-            if (_duplicateWarningText != null)
-            {
-                txtStatus.Text = _duplicateWarningText;
-                txtStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.DangerFg");
-            }
             ResetColumnWidths();
-            BuildHeaderStrip();
+            if (_headerStripDirty) BuildHeaderStrip();
             AlignStrips();
+        }
+
+        private static bool OrderEquals(int[] a, int[] b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+                if (a[i] != b[i]) return false;
+            return true;
         }
 
         /// <summary>
@@ -2346,13 +2283,6 @@ namespace wxd.files.wpf
                 if (hit != null) return hit;
             }
             return null;
-        }
-
-        private bool MatchContent(ContentFilterMatcher matcher, List<string> cells)
-        {
-            for (int c = 0; c < cells.Count && c < _visibleCols.Length; c++)
-                if (_visibleCols[c] && matcher.Matches(cells[c])) return true;
-            return false;
         }
 
         private List<int> VisibleColumnIndices()
@@ -2556,9 +2486,9 @@ namespace wxd.files.wpf
             _brushChanged = null;
             _cellTextBrush = null;
             _cellSelectionTextBrush = null;
+            _cellHighlightTextBrush = null;
             BuildHeaderStrip();
-            gridLeft.Items.Refresh();
-            gridRight.Items.Refresh();
+            RefreshCellStyles();
         }
 
         /// <summary>斑马纹按 Theme.P.ZebraOn 开关：关掉时 AlternationCount=0，AlternationIndex 恒为 0 不触发条纹。</summary>
@@ -2614,6 +2544,7 @@ namespace wxd.files.wpf
             _hdrPad = new Border { Height = cellH, Width = 0 };
             _hdrPad.SetResourceReference(Border.BackgroundProperty, "Tk.DataHeader");
             hdrRight.Children.Add(_hdrPad);
+            _headerStripDirty = false;
         }
 
         private Border BuildHeaderCell(int col, int displayIndex, double height)
@@ -2683,6 +2614,7 @@ namespace wxd.files.wpf
 
         private void UpdateSortGlyphs()
         {
+            _headerStripDirty = true;
             foreach (var c in viewLeft.Columns) PaintGlyph(c);
             foreach (var c in viewRight.Columns) PaintGlyph(c);
         }
@@ -2864,7 +2796,6 @@ namespace wxd.files.wpf
             vm.EditRow = true;
             _editOrigRow = origRow;
             _editCol = col >= 0 ? col : 0;
-            RefreshCellTemplateMode();
             FocusEditCell(vm, _editCol);
             SetEditHint();
         }
@@ -2892,7 +2823,6 @@ namespace wxd.files.wpf
                 RollbackRow(vm, origRow, snapshot, isNew);
                 vm.NotifyCellsChanged();
             }
-            RefreshCellTemplateMode();
             SetEditHint();
         }
 
@@ -2939,7 +2869,6 @@ namespace wxd.files.wpf
             bool saved = canPatchInView ? SaveCurrentFileInPlace() : SaveCurrentFile();
             if (saved) { _unsavedRows.Remove(origRow); }
             else { _unsavedRows.Add(origRow); vm.Unsaved = true; ShowDirtyIndicator(); }
-            RefreshCellTemplateMode();
         }
 
         /// <summary>取消（C6.9）：新增行删掉，否则用快照逐格回滚（防残留值在后续保存写盘）。</summary>
@@ -3060,6 +2989,7 @@ namespace wxd.files.wpf
                 var (dt, data) = _cache.LoadFile(_filePath);
                 _dt = dt;
                 _data = data;
+                _headerStripDirty = true;
                 var rows = data.Rows;
                 _all = new RowVm[rows.Count];
                 for (int i = 0; i < rows.Count; i++) _all[i] = new RowVm { Data = rows[i], Index = i, Orig = rows[i].OriginalRowIndex };
@@ -3363,7 +3293,6 @@ namespace wxd.files.wpf
             EnterRowEditMode(origIdx + 1, 0);
             bool saved = SaveCurrentFile();
             if (!saved) { _unsavedRows.Add(origIdx + 1); if (origIdx + 1 < _all.Length) _all[origIdx + 1].Unsaved = true; }
-            RefreshCellTemplateMode();
         }
 
         /// <summary>删除当前行（C6.12）：编辑中/冻结行拦截，确认后立即落盘。</summary>
@@ -3389,7 +3318,6 @@ namespace wxd.files.wpf
             RebuildAllFromModel();
             ClearMarks();
             SaveCurrentFile();
-            RefreshCellTemplateMode();
         }
 
         /// <summary>行操作前的排序取消确认（C4.4/C12.6）。</summary>
@@ -3409,6 +3337,7 @@ namespace wxd.files.wpf
         private void RebuildAllFromModel()
         {
             var rows = _data!.Rows;
+            _headerStripDirty = true;
             // 旧标记以物理行号记账，行位移后无法可靠映射，沿用 WinForms「行数变化后清标记」口径
             _markedLines.Clear();
             _all = new RowVm[rows.Count];
@@ -3488,7 +3417,6 @@ namespace wxd.files.wpf
                 _all[origRow].Unsaved = true;
                 ShowDirtyIndicator();
             }
-            RefreshCellTemplateMode();
             return saved;
         }
 
