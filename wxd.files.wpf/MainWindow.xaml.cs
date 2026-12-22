@@ -48,6 +48,15 @@ namespace wxd.files.wpf
                 _shotKeyHook = null;
                 _trayIcon?.Dispose();
                 _trayIcon = null;
+                // 阅读器是独立顶层窗口，不随主窗自动关闭；主窗真正退出时把它们一并收掉，
+                // 否则托盘退出/关主窗后进程会被残留的阅读器窗口挂住。隐藏到托盘时不会触发 Closed。
+                var readers = new List<Window>();
+                foreach (Window w in Application.Current.Windows)
+                    if (w is ReaderWindow && !ReferenceEquals(w, this)) readers.Add(w);
+                foreach (var reader in readers)
+                {
+                    try { reader.Close(); } catch { }
+                }
                 SaveAllState();
                 // 设置/最近路径是防抖后台写，退出前同步落盘（口径同 WinForms Form1）
                 CsvSettings.FlushSettings();

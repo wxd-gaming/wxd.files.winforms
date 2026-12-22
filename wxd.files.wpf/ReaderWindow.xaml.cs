@@ -82,7 +82,10 @@ namespace wxd.files.wpf
         private DispatcherTimer? _searchTimer;
         private int _searchCompleted, _searchTotal, _searchVersion;
 
-        /// <summary>打开阅读器；directory 为空时回退到设置里记的上次目录。</summary>
+        /// <summary>
+        /// 打开阅读器；owner 仅为兼容调用方保留（阅读器是独立顶层窗口，不建立从属关系）；
+        /// directory 为空时回退到设置里记的上次目录。
+        /// </summary>
         public static ReaderWindow Show(Window? owner, string? directory, string? file = null)
         {
             string dir = directory ?? "";
@@ -91,7 +94,10 @@ namespace wxd.files.wpf
                 dir = CsvSettings.CsvReaderLastDirectory;
                 if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) dir = @"C:\";
             }
-            var win = new ReaderWindow(dir, file) { Owner = owner };
+            // 阅读器必须是独立顶层窗口：设置 Owner 会让它作为从属窗始终压在文件夹主窗之上，
+            // 既点不到主界面，也不方便同时打开多个文件夹的阅读器做内容对比。
+            // 主窗真正退出时由 MainWindow 负责关闭这些阅读器（托盘隐藏主窗时保留）。
+            var win = new ReaderWindow(dir, file);
             win.Show();
             return win;
         }

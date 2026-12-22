@@ -244,10 +244,26 @@ namespace wxd.files.wpf
         {
             r.Section("表格阅读器 ReaderWindow");
             ReaderWindow? win = null;
+            Window? dummyOwner = null;
             try
             {
                 string csv = Path.Combine(demoDir, "orders.csv");
-                win = ReaderWindow.Show(null, demoDir, csv);
+                // 用一个真实显示过的窗口充当 owner，验证阅读器不会被设成从属窗（否则会始终压在 owner 之上）
+                dummyOwner = new Window
+                {
+                    Width = 240,
+                    Height = 160,
+                    Left = -32000,
+                    Top = -32000,
+                    Opacity = 0,
+                    ShowInTaskbar = false,
+                    ShowActivated = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Title = "reader-owner-probe"
+                };
+                dummyOwner.Show();
+                win = ReaderWindow.Show(dummyOwner, demoDir, csv);
+                r.Check(win.Owner == null, "阅读器为独立顶层窗口（传入 owner 也不建立从属关系）");
                 win.ShowActivated = false;
                 await WaitUntilAsync(() => win.IsLoaded && FindVisual<TablePane>(win) != null);
                 bool loaded = await WaitUntilAsync(() =>
@@ -289,6 +305,7 @@ namespace wxd.files.wpf
             finally
             {
                 await CloseAsync(win);
+                await CloseAsync(dummyOwner);
             }
         }
 
