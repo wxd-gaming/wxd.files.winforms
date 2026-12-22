@@ -85,6 +85,7 @@ namespace wxd.files.wpf
         private int _editView = -1;
         private int _focusRow = -1;
         private int _focusCol = -1;
+        private Border? _focusCell;
 
         public DbResultGrid()
         {
@@ -496,6 +497,7 @@ namespace wxd.files.wpf
             _deletedRows.Clear();
             _focusRow = -1;
             _focusCol = -1;
+            _focusCell = null;
             RaiseEditChanged();
         }
 
@@ -535,6 +537,7 @@ namespace wxd.files.wpf
             _focusRow = row;
             _focusCol = col;
             _editCell.Child = box;
+            ApplyFocusVisual();
             box.Focus();
             box.SelectAll();
             return true;
@@ -844,6 +847,7 @@ namespace wxd.files.wpf
             _rowBorders.Clear();
             _rowCells.Clear();
             _rowCellBorders.Clear();
+            _focusCell = null;
             _view.Clear();
             _columnWidths = Array.Empty<double>();
             _messageText.Text = text ?? "";
@@ -1010,6 +1014,7 @@ namespace wxd.files.wpf
             _rowBorders.Clear();
             _rowCells.Clear();
             _rowCellBorders.Clear();
+            _focusCell = null;
             _selectedRow = -1;
             _contextColumn = -1;
             _contextRowIndex = -1;
@@ -1135,6 +1140,7 @@ namespace wxd.files.wpf
                         _focusRow = rowIndex;
                         _focusCol = column;
                         SelectRow(viewIndex);
+                        ApplyFocusVisual();
                         Focus();
                         if (e.ClickCount != 2 || !CanEditCell(rowIndex, column)) return;
                         e.Handled = true;
@@ -1544,6 +1550,7 @@ namespace wxd.files.wpf
             _focusRow = _view[viewIndex];
             if (_focusCol < 0 && _columns.Count > 0) _focusCol = 0;
             if (viewIndex < _rowBorders.Count) _rowBorders[viewIndex].BringIntoView();
+            ApplyFocusVisual();
         }
 
         /// <summary>左右键移动焦点列，并把该列滚进可视区（选中行内定位，不改选中行）。</summary>
@@ -1552,10 +1559,31 @@ namespace wxd.files.wpf
             if (_columns.Count == 0) return;
             int col = _focusCol < 0 ? 0 : Math.Clamp(_focusCol + step, 0, _columns.Count - 1);
             _focusCol = col;
-            if (_selectedRow < 0) return;
-            if (_selectedRow >= _rowCellBorders.Count) return;
-            var cells = _rowCellBorders[_selectedRow];
-            if (col < cells.Count) cells[col].BringIntoView();
+            if (_selectedRow >= 0 && _selectedRow < _rowCellBorders.Count)
+            {
+                var cells = _rowCellBorders[_selectedRow];
+                if (col < cells.Count) cells[col].BringIntoView();
+            }
+            ApplyFocusVisual();
+        }
+
+        /// <summary>给焦点单元格描一圈强调色边框；旧焦点恢复成普通网格线，键盘移动焦点列时才看得见落点。</summary>
+        private void ApplyFocusVisual()
+        {
+            if (_focusCell != null)
+            {
+                _focusCell.SetResourceReference(Border.BorderBrushProperty, "Tk.GridLine");
+                _focusCell.BorderThickness = Theme.P.ShowGridLines ? new Thickness(0, 0, 1, 0) : new Thickness(0);
+                _focusCell = null;
+            }
+            if (_focusRow < 0 || _focusCol < 0) return;
+            int viewIndex = _view.IndexOf(_focusRow);
+            if (viewIndex < 0 || viewIndex >= _rowCellBorders.Count) return;
+            var cells = _rowCellBorders[viewIndex];
+            if (_focusCol >= cells.Count) return;
+            _focusCell = cells[_focusCol];
+            _focusCell.SetResourceReference(Border.BorderBrushProperty, "Tk.Accent");
+            _focusCell.BorderThickness = new Thickness(1);
         }
 
         private void CopySelectedRow()
