@@ -1234,6 +1234,7 @@ namespace wxd.files.wpf
                     menu.Items.Add(ActionItem("新建查询", NewSqlTab));
                     if (active) menu.Items.Add(ActionItem("新建数据库…", () => _ = CreateDatabaseAsync()));
                     if (active) menu.Items.Add(ActionItem("会话与进程列表", ShowProcessList));
+                    if (active) menu.Items.Add(ActionItem("用户与权限…", () => _ = ShowUsersAsync()));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("编辑连接…", () => EditConnection(profile)));
                     menu.Items.Add(ActionItem("删除连接…", () => DeleteConnection(profile)));
@@ -1361,6 +1362,29 @@ namespace wxd.files.wpf
             }
             DbProcessDialog.Show(this, session, _gate);
             SetStatus("已关闭会话与进程列表", false, true);
+        }
+
+        /// <summary>用户与权限管理：先读一遍库列表（授权范围的库下拉用），再打开对话框。</summary>
+        private async Task ShowUsersAsync()
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            List<string> databases;
+            try
+            {
+                databases = await _gate.RunAsync(c => session.GetDatabasesAsync(c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+            }
+            catch
+            {
+                databases = new List<string>();
+            }
+            DbUserDialog.Show(this, session, _gate, databases);
+            SetStatus("已关闭用户与权限", false, true);
         }
 
         /// <summary>表/视图右键的「生成语句」子菜单：SELECT 走列清单，写操作走占位符，不拼任何真实值。</summary>
