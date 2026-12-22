@@ -703,6 +703,7 @@ namespace wxd.files.wpf
             menu.Items.Add(MakeMenuItem("降序排序", () => RequestSort(ascending: false)));
             menu.Items.Add(new Separator());
             menu.Items.Add(MakeMenuItem("复制单元格", CopyContextCell));
+            menu.Items.Add(MakeMenuItem("查看单元格内容", ShowContextCell));
             menu.Items.Add(MakeMenuItem("复制选中行", CopySelectedRow));
             menu.Items.Add(MakeMenuItem("复制当前全部", CopyAllRows));
             return menu;
@@ -728,6 +729,7 @@ namespace wxd.files.wpf
                 ContextMenu.Items.Add(MakeMenuItem("降序排序", () => RequestSort(ascending: false)));
                 ContextMenu.Items.Add(new Separator());
                 ContextMenu.Items.Add(MakeMenuItem("复制单元格", CopyContextCell));
+                ContextMenu.Items.Add(MakeMenuItem("查看单元格内容", ShowContextCell));
                 ContextMenu.Items.Add(MakeMenuItem("复制选中行", CopySelectedRow));
                 ContextMenu.Items.Add(MakeMenuItem("复制当前全部", CopyAllRows));
                 if (editRow) AddEditMenuItems(contextRow);
@@ -746,7 +748,7 @@ namespace wxd.files.wpf
                 if (item is not MenuItem mi) continue;
                 if (Equals(mi.Header, "升序排序") || Equals(mi.Header, "降序排序"))
                     mi.IsEnabled = _contextColumn >= 0;
-                else if (Equals(mi.Header, "复制单元格"))
+                else if (Equals(mi.Header, "复制单元格") || Equals(mi.Header, "查看单元格内容"))
                     mi.IsEnabled = _contextColumn >= 0 && _contextRowIndex >= 0;
             }
         }
@@ -1599,6 +1601,23 @@ namespace wxd.files.wpf
             if (_contextColumn < 0 || _contextColumn >= _result.Columns.Count) return;
             object? value = ValueAt(_result.Rows[_contextRowIndex], _contextColumn);
             CopyText(DbValueFormatter.IsNull(value) ? "" : DbValueFormatter.Format(value));
+        }
+
+        /// <summary>弹只读窗口看单元格完整内容：长文本在网格里被截断，只读网格又没有编辑框可展开。</summary>
+        private void ShowContextCell()
+        {
+            if (_result == null) return;
+            if (_contextRowIndex < 0 || _contextRowIndex >= _result.Rows.Count) return;
+            if (_contextColumn < 0 || _contextColumn >= _result.Columns.Count) return;
+            object? value = ValueAt(_result.Rows[_contextRowIndex], _contextColumn);
+            bool isNull = DbValueFormatter.IsNull(value);
+            string text = isNull ? "NULL" : DbValueFormatter.Format(value);
+            string title = $"{_result.Columns[_contextColumn].Name} · 第 " +
+                           $"{(RowNumberBase + _contextRowIndex).ToString(CultureInfo.InvariantCulture)} 行";
+            string note = isNull
+                ? "该单元格为 NULL。"
+                : $"共 {text.Length.ToString("N0", CultureInfo.InvariantCulture)} 个字符；只读预览，可复制。";
+            DbDdlDialog.ShowText(Window.GetWindow(this), title, text, "复制内容", note);
         }
 
         private void CopyAllRows()

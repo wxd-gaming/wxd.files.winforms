@@ -15,7 +15,7 @@ namespace wxd.files.wpf
         private readonly Button _btnCancel;
         private bool _confirmed;
 
-        private DbDdlDialog(string title, string ddl, string? confirmText, string? note)
+        private DbDdlDialog(string title, string ddl, string? confirmText, string? note, string? copyLabel = null)
         {
             Title = title;
             Width = 780;
@@ -57,7 +57,7 @@ namespace wxd.files.wpf
             barGrid.Children.Add(_lblStatus);
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-            _btnCopy = DialogUi.Btn(note != null ? "复制 SQL" : "复制 DDL");
+            _btnCopy = DialogUi.Btn(copyLabel ?? (note != null ? "复制 SQL" : "复制 DDL"));
             _btnCopy.MinWidth = 88;
             _btnCopy.Margin = new Thickness(0, 0, 8, 0);
             System.Windows.Automation.AutomationProperties.SetAutomationId(_btnCopy, "dbDdlCopy");
@@ -129,7 +129,7 @@ namespace wxd.files.wpf
             try
             {
                 Clipboard.SetText(_editor.Text ?? "");
-                _lblStatus.Text = "已复制 SQL 到剪贴板";
+                _lblStatus.Text = "已复制到剪贴板";
                 _lblStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.SuccessFg");
             }
             catch (Exception ex)
@@ -142,6 +142,19 @@ namespace wxd.files.wpf
         public static void ShowDdl(Window? owner, string title, string ddl)
         {
             var dlg = new DbDdlDialog(title, ddl, null, null);
+            if (owner != null)
+            {
+                dlg.Owner = owner;
+                dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+            dlg.ShowDialog();
+        }
+
+        /// <summary>只读文本预览（单元格完整内容等）：标题 + 文本 + 复制按钮，不带确认动作。</summary>
+        public static void ShowText(Window? owner, string title, string text, string copyLabel = "复制",
+            string? note = null)
+        {
+            var dlg = new DbDdlDialog(title, text, null, note ?? "只读预览，可复制。", copyLabel);
             if (owner != null)
             {
                 dlg.Owner = owner;
