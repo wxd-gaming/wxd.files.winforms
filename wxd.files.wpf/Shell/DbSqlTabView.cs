@@ -25,6 +25,7 @@ namespace wxd.files.wpf
     {
         private static int _counter;
         private static readonly DbHistoryStore HistoryStore = new();
+        private static readonly DbSavedQueryStore SavedQueryStore = new();
 
         private readonly IDbWorkspaceHost _host;
         private readonly int _index;
@@ -186,6 +187,18 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(btnHistory, "dbSqlHistory");
             btnHistory.Click += (_, _) => ShowHistory();
             left.Children.Add(btnHistory);
+            var btnSaveQuery = MakeButton("存为查询");
+            btnSaveQuery.Margin = new Thickness(6, 0, 0, 0);
+            btnSaveQuery.ToolTip = "把当前 SQL（有选区时只存选区）存进查询库，同名会覆盖";
+            AutomationProperties.SetAutomationId(btnSaveQuery, "dbSqlSaveQuery");
+            btnSaveQuery.Click += (_, _) => SaveAsQuery();
+            left.Children.Add(btnSaveQuery);
+            var btnSaved = MakeButton("查询库");
+            btnSaved.Margin = new Thickness(6, 0, 0, 0);
+            btnSaved.ToolTip = "保存的查询：可搜索、双击回填、改名、删除";
+            AutomationProperties.SetAutomationId(btnSaved, "dbSqlSavedQueries");
+            btnSaved.Click += (_, _) => ShowSavedQueries();
+            left.Children.Add(btnSaved);
             var btnFormat = MakeButton("格式化");
             btnFormat.Margin = new Thickness(6, 0, 0, 0);
             btnFormat.ToolTip = "格式化选区或全文（Ctrl+Shift+F），字符串与注释原样保留";
@@ -585,6 +598,12 @@ namespace wxd.files.wpf
             var history = new MenuItem { Header = "执行历史…" };
             history.Click += (_, _) => ShowHistory();
             menu.Items.Add(history);
+            var saveQuery = new MenuItem { Header = "存为查询…" };
+            saveQuery.Click += (_, _) => SaveAsQuery();
+            menu.Items.Add(saveQuery);
+            var savedQueries = new MenuItem { Header = "保存的查询…" };
+            savedQueries.Click += (_, _) => ShowSavedQueries();
+            menu.Items.Add(savedQueries);
             var format = new MenuItem { Header = "格式化 SQL" };
             format.Click += (_, _) => FormatSql();
             menu.Items.Add(format);
@@ -609,6 +628,12 @@ namespace wxd.files.wpf
             var history = new MenuItem { Header = "执行历史…" };
             history.Click += (_, _) => ShowHistory();
             menu.Items.Add(history);
+            var saveQuery = new MenuItem { Header = "存为查询…" };
+            saveQuery.Click += (_, _) => SaveAsQuery();
+            menu.Items.Add(saveQuery);
+            var savedQueries = new MenuItem { Header = "保存的查询…" };
+            savedQueries.Click += (_, _) => ShowSavedQueries();
+            menu.Items.Add(savedQueries);
             var format = new MenuItem { Header = "格式化 SQL" };
             format.Click += (_, _) => FormatSql();
             menu.Items.Add(format);
@@ -641,6 +666,47 @@ namespace wxd.files.wpf
             else _editor.Text = sql;
             _editor.Focus();
             _host.SetStatus("已从执行历史回填 SQL", false, true);
+        }
+
+        /// <summary>把当前 SQL（有选区时只取选区）存进查询库；同名覆盖。</summary>
+        private void SaveAsQuery()
+        {
+            if (_busy || _disposed) return;
+            string sql = _editor.SelectionLength > 0 ? _editor.SelectedText : (_editor.Text ?? "");
+            if (sql.Trim().Length == 0)
+            {
+                _host.SetStatus("编辑器里没有可保存的 SQL", true);
+                return;
+            }
+            string? name = InputDialog.Prompt(_host.Owner, "存为查询",
+                "给这条查询起个名字（同名会覆盖已有条目）：", DbSavedQueryStore.SuggestName(sql));
+            if (string.IsNullOrWhiteSpace(name)) return;
+            var entry = new DbSavedQuery
+            {
+                Name = name,
+                Sql = sql,
+                Connection = _host.ActiveProfile?.Name ?? "",
+                Database = _host.CurrentDatabase ?? ""
+            };
+            if (!SavedQueryStore.Add(entry, out string error, out bool overwritten))
+            {
+                _host.SetStatus("保存查询失败：" + error, true);
+                return;
+            }
+            _host.SetStatus(overwritten ? $"已覆盖同名查询「{name}」" : $"已保存查询「{name}」", false, true);
+        }
+
+        /// <summary>打开查询库，回填（替换）或插入到光标处。</summary>
+        private void ShowSavedQueries()
+        {
+            if (_busy || _disposed) return;
+            var picked = DbSavedQueryDialog.Show(_host.Owner);
+            if (picked == null) return;
+            var (sql, insertAtCaret) = picked.Value;
+            if (insertAtCaret) _editor.Editor.SelectedText = sql;
+            else _editor.Text = sql;
+            _editor.Focus();
+            _host.SetStatus("已从查询库回填 SQL", false, true);
         }
 
         /// <summary>格式化选区（没有选区时格式化全文）；字符串、注释与反引号标识符原样保留。</summary>

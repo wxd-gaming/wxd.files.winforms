@@ -163,6 +163,43 @@ internal static class DbSqlTests
             "UTC 转本地片段展开不对：" + Escape(utcText));
         Check(failures, utcStart == 11 && utcLength == 1,
             $"应选中第一处占位「列」，实际 start={utcStart} length={utcLength}");
+
+        // 查询库：同名覆盖、改名拒绝重名、删除、默认名生成
+        string savedDir = Path.Combine(Path.GetTempPath(), "wxd-db-saved-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(savedDir);
+        try
+        {
+            var store = new DbSavedQueryStore(Path.Combine(savedDir, "saved.json"));
+            Check(failures, store.Load().Items.Count == 0, "查询库初始应为空");
+
+            Check(failures, store.Add(new DbSavedQuery { Name = "A", Sql = "select 1" },
+                    out _, out bool firstOverwritten) && !firstOverwritten,
+                "首次保存不应算覆盖");
+            Check(failures, store.Add(new DbSavedQuery { Name = "a", Sql = "select 2" },
+                    out _, out bool secondOverwritten) && secondOverwritten,
+                "忽略大小写的同名保存应覆盖");
+            Check(failures, store.Load().Items.Count == 1, "同名覆盖后应仍只有一条");
+            Check(failures, store.Load().Items[0].Sql == "select 2", "同名保存应更新 SQL");
+
+            string id = store.Load().Items[0].Id;
+            Check(failures, store.Add(new DbSavedQuery { Name = "C", Sql = "select 3" }, out _, out _),
+                "第二条保存应成功");
+            Check(failures, !store.Rename(id, "c", out string renameError) &&
+                           renameError.Contains("同名"),
+                "改名撞名应被拒绝：" + renameError);
+            Check(failures, store.Rename(id, "B", out _), "改名到未占用的名字应成功");
+            Check(failures, store.Load().Items.Exists(i => i.Name == "B"), "改名未落盘");
+
+            Check(failures, store.Remove(id, out _) && store.Load().Items.Count == 1, "删除未生效");
+        }
+        finally
+        {
+            try { Directory.Delete(savedDir, true); } catch { }
+        }
+
+        Check(failures, DbSavedQueryStore.SuggestName("  -- 注释\nSELECT * FROM t") == "SELECT * FROM t",
+            "默认名应取第一行有效 SQL：" + DbSavedQueryStore.SuggestName("  -- 注释\nSELECT * FROM t"));
+        Check(failures, DbSavedQueryStore.SuggestName("   \n\n") == "未命名查询", "空 SQL 的默认名不对");
     }
 
     private static void Check(List<string> failures, bool ok, string message)
