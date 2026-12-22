@@ -283,7 +283,7 @@ namespace wxd.files.wpf
             _mapPanel.Children.Clear();
             if (_rows.Count == 0 || _columns.Count == 0)
             {
-                _btnStart.IsEnabled = false;
+                UpdateButtons();
                 ShowPreview();
                 return;
             }
@@ -323,20 +323,19 @@ namespace wxd.files.wpf
                 _mapPanel.Children.Add(row);
             }
 
-            int dataRows = _rows.Count - (header ? 1 : 0);
+            int dataRows = DataRowCount;
             if (dataRows > MaxImportRows)
             {
-                _btnStart.IsEnabled = false;
                 SetStatus($"数据行 {dataRows.ToString("N0", CultureInfo.InvariantCulture)} 超过上限 " +
                           $"{MaxImportRows.ToString("N0", CultureInfo.InvariantCulture)}，请先拆分文件", true);
             }
             else
             {
-                _btnStart.IsEnabled = dataRows > 0;
                 SetStatus(dataRows > 0
                     ? $"共 {dataRows.ToString("N0", CultureInfo.InvariantCulture)} 行待导入，确认映射后点“开始导入”"
                     : "文件里没有数据行", dataRows == 0);
             }
+            UpdateButtons();
             ShowPreview();
         }
 
@@ -404,6 +403,9 @@ namespace wxd.files.wpf
             ToolUi.SetErrorText(_lblStatus, error);
         }
 
+        /// <summary>当前可导入的数据行数（扣掉可选表头行）。</summary>
+        private int DataRowCount => _rows.Count - (_chkHeader.IsChecked == true ? 1 : 0);
+
         private void UpdateButtons()
         {
             _btnBrowse.IsEnabled = !_running;
@@ -412,8 +414,15 @@ namespace wxd.files.wpf
             _mapPanel.IsEnabled = !_running;
             _btnCancel.IsEnabled = _running;
             _btnClose.IsEnabled = !_running;
-            if (_running) _btnStart.IsEnabled = false;
-            else _btnStart.IsEnabled = _rows.Count > 0 && _columns.Count > 0 && _combos.Count > 0;
+            if (_running)
+            {
+                _btnStart.IsEnabled = false;
+                return;
+            }
+            // 行数超上限时必须一直禁用：运行结束后不能因为按钮状态被重算就绕过上限
+            int dataRows = DataRowCount;
+            _btnStart.IsEnabled = _rows.Count > 0 && _columns.Count > 0 && _combos.Count > 0 &&
+                                  dataRows > 0 && dataRows <= MaxImportRows;
         }
 
         private List<(int Source, string Column)> CollectMapping()
