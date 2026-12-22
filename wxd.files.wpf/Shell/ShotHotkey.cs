@@ -29,7 +29,9 @@ namespace wxd.files.wpf
         {
             _hwnd = new System.Windows.Interop.WindowInteropHelper(owner).Handle;
             _fire = fire;
-            _source = System.Windows.Interop.HwndSource.FromHwnd(_hwnd);
+            // 句柄尚未创建或窗口已销毁时 FromHwnd(IntPtr.Zero) 会抛 ArgumentException，
+            // 由 TryRegister 统一按"无句柄返回 null + error"处理。
+            _source = _hwnd == IntPtr.Zero ? null : System.Windows.Interop.HwndSource.FromHwnd(_hwnd);
             _source?.AddHook(WndProc);
         }
 

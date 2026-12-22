@@ -113,6 +113,12 @@ namespace wxd.files.wpf
                 ShotHotkeyStatus = $"热键 {label} 已在设置中关闭";
                 return;
             }
+            // 主窗已关闭/句柄不可用（例如设置窗在关闭时回调这里）时直接跳过，别拿无效 HWND 去注册
+            if (new System.Windows.Interop.WindowInteropHelper(this).Handle == IntPtr.Zero)
+            {
+                ShotHotkeyStatus = $"热键 {label} 未注册：主窗口句柄不可用";
+                return;
+            }
             var hk = ShotHotkey.TryRegister(this, (uint)CsvSettings.ShotHotkeyMods, (uint)CsvSettings.ShotHotkeyVk,
                 () => ShotService.Start(this), out string? err);
             // 远程会话里注入键不走热键派发，所以无论热键成没成都再挂一份按键监听；

@@ -57,6 +57,19 @@ namespace wxd.files.wpf
                 return;
             }
 
+            // UI 总验收：逐个打开主要窗口与对话框，断言、巡查并留存截图，跑完直接退出
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--ui-acceptance", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                await UiAcceptanceSelfTest.RunAsync(dir);
+                Shutdown();
+                return;
+            }
+
             // 所有 Window（含之后新建的对话框）在 Loaded 后统一下发深色标题栏，避免漏调 Theme.ApplyCaption
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                 new RoutedEventHandler((s, _) =>
