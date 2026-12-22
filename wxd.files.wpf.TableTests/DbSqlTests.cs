@@ -302,6 +302,46 @@ internal static class DbSqlTests
         };
         Check(failures, DbOpsCatalog.ExtractDdl(showCreate) == "CREATE TRIGGER trg ...",
             "定义应从 Create 列取：" + (DbOpsCatalog.ExtractDdl(showCreate) ?? "null"));
+        // MariaDB 的 SHOW CREATE TRIGGER 返回 SQL Original Statement 列，没有 Create Trigger 列
+        var mariadbTrigger = new DbQueryResult
+        {
+            Columns = new List<DbResultColumn>
+            {
+                new() { Name = "Trigger" },
+                new() { Name = "sql_mode" },
+                new() { Name = "SQL Original Statement" },
+                new() { Name = "character_set_client" }
+            },
+            Rows = new List<object?[]> { new object?[] { "trg", "STRICT_TRANS_TABLES", "CREATE DEFINER=`root`@`localhost` TRIGGER `trg` ...", "utf8mb4" } }
+        };
+        Check(failures, DbOpsCatalog.ExtractDdl(mariadbTrigger) == "CREATE DEFINER=`root`@`localhost` TRIGGER `trg` ...",
+            "MariaDB 触发器定义应从 SQL Original Statement 列取：" + (DbOpsCatalog.ExtractDdl(mariadbTrigger) ?? "null"));
+        var noDdlColumn = new DbQueryResult
+        {
+            Columns = new List<DbResultColumn> { new() { Name = "Trigger" }, new() { Name = "sql_mode" } },
+            Rows = new List<object?[]> { new object?[] { "trg", "" } }
+        };
+        Check(failures, DbOpsCatalog.ExtractDdl(noDdlColumn) == null, "没有定义列时应返回 null");
+        // Created（创建时间）列不能当成 Create 定义列
+        var mysqlTrigger = new DbQueryResult
+        {
+            Columns = new List<DbResultColumn>
+            {
+                new() { Name = "Trigger" },
+                new() { Name = "sql_mode" },
+                new() { Name = "SQL Original Statement" },
+                new() { Name = "Created" }
+            },
+            Rows = new List<object?[]> { new object?[] { "trg", "", "CREATE TRIGGER trg ...", "2026-12-22 10:00:00" } }
+        };
+        Check(failures, DbOpsCatalog.ExtractDdl(mysqlTrigger) == "CREATE TRIGGER trg ...",
+            "SQL Original Statement 应优先于 Created 列：" + (DbOpsCatalog.ExtractDdl(mysqlTrigger) ?? "null"));
+        var onlyCreated = new DbQueryResult
+        {
+            Columns = new List<DbResultColumn> { new() { Name = "Created" } },
+            Rows = new List<object?[]> { new object?[] { "2026-12-22 10:00:00" } }
+        };
+        Check(failures, DbOpsCatalog.ExtractDdl(onlyCreated) == null, "只有 Created 时间列时不应误返回定义");
         Check(failures, DbOpsCatalog.ExtractDdl(null) == null, "空结果应返回 null");
         var listResult = new DbQueryResult
         {

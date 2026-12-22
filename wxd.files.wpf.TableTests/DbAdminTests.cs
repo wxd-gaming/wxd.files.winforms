@@ -440,6 +440,20 @@ internal static class DbAdminTests
         Check(failures, DbBackupCatalog.TryRewriteUse("USE\tx;", "dst", out string tabUse) && tabUse == "USE `dst`;",
             "USE 后接制表符也应识别");
 
+        // 旧版导出脚本里带库名限定的 INSERT：恢复时去掉库名前缀，交给改写后的 USE 决定目标库
+        string legacyInsert = "INSERT INTO `wxd_accept`.`orders` (`id`, `user_id`) VALUES\n(1, 1);";
+        bool stripped = DbBackupCatalog.TryRewriteQualifiedInsert(legacyInsert, out string unqualified);
+        Check(failures, stripped && unqualified == "INSERT INTO `orders` (`id`, `user_id`) VALUES\n(1, 1);",
+            "带库名限定的 INSERT 应去掉库名前缀：" + unqualified);
+        Check(failures, DbBackupCatalog.TryRewriteQualifiedInsert("  insert into `a-b`.`t``x` VALUES (1)", out string odd) &&
+                        odd == "  insert into `t``x` VALUES (1)",
+            "带连字符的库名与含反引号的表名应正确去掉前缀：" + odd);
+        Check(failures, !DbBackupCatalog.TryRewriteQualifiedInsert("INSERT INTO `orders` (`id`) VALUES (1);", out _),
+            "不带库名限定的 INSERT 不应改写");
+        Check(failures, !DbBackupCatalog.TryRewriteQualifiedInsert("SELECT * FROM `db`.`t`", out _),
+            "非 INSERT 语句不应改写");
+        Check(failures, !DbBackupCatalog.TryRewriteQualifiedInsert(null, out _), "空语句不应改写");
+
         // 体积与摘要边界、目标库名校验边界
         Check(failures, DbBackupCatalog.FormatSize(1023) == "1,023 B" && DbBackupCatalog.FormatSize(1024) == "1 KB" &&
                         DbBackupCatalog.FormatSize(1073741824) == "1 GB", "体积边界格式不对");
