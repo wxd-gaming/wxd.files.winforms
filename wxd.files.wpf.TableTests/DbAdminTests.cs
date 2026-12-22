@@ -11,6 +11,8 @@ internal static class DbAdminTests
         UserCatalogTests(failures);
         OpsCatalogTests(failures);
         ScriptBatchTests(failures);
+        BackupCatalogTests(failures);
+        BackupStoreTests(failures);
     }
 
     private static void ProcessCatalogTests(List<string> failures)
@@ -253,6 +255,95 @@ internal static class DbAdminTests
         // GO 行分隔（SQL Server 风格）
         var goBatches = DbSqlScriptReader.ReadBatchesFromText("SELECT 1\nGO\nSELECT 2\n").ToList();
         Check(failures, goBatches.Count == 2 && goBatches[1].Sql == "SELECT 2", "GO 拆分不对");
+    }
+
+    private static void BackupCatalogTests(List<string> failures)
+    {
+        // 体积与摘要
+        Check(failures, DbBackupCatalog.FormatSize(0) == "0 B", "0 字节格式不对");
+        Check(failures, DbBackupCatalog.FormatSize(512) == "512 B", "字节格式不对：" + DbBackupCatalog.FormatSize(512));
+        Check(failures, DbBackupCatalog.FormatSize(1536) == "1.5 KB", "KB 格式不对：" + DbBackupCatalog.FormatSize(1536));
+        Check(failures, DbBackupCatalog.FormatSize(1048576) == "1 MB", "MB 格式不对：" + DbBackupCatalog.FormatSize(1048576));
+        var entry = new DbBackupEntry
+        {
+            Database = "shop",
+            Connection = "本地",
+            FilePath = @"C:\backup\shop.sql",
+            Content = "结构 + 数据",
+            Tables = 3,
+            Rows = 12345,
+            SizeBytes = 2048,
+            CreatedAt = new DateTime(2026, 12, 22, 9, 30, 0)
+        };
+        Check(failures, DbBackupCatalog.Summary(entry) == "shop · 结构 + 数据 · 3 个对象 · 12,345 行 · 2 KB",
+            "备份摘要不对：" + DbBackupCatalog.Summary(entry));
+        string detail = DbBackupCatalog.Detail(entry);
+        Check(failures, detail.Contains("2026-12-22 09:30:00") && detail.Contains("本地") && detail.Contains(@"C:\backup\shop.sql"),
+            "备份详情不对：" + detail);
+
+        // 目标库校验
+        Check(failures, !DbBackupCatalog.ValidateTargetDatabase("", out _), "空目标库应被拒绝");
+        Check(failures, !DbBackupCatalog.ValidateTargetDatabase("  ", out _), "空白目标库应被拒绝");
+        Check(failures, !DbBackupCatalog.ValidateTargetDatabase("a.b", out _), "带点的目标库应被拒绝");
+        Check(failures, !DbBackupCatalog.ValidateTargetDatabase("a`b", out _), "带反引号的目标库应被拒绝");
+        Check(failures, !DbBackupCatalog.ValidateTargetDatabase(new string('a', 65), out _), "超长目标库应被拒绝");
+        Check(failures, DbBackupCatalog.ValidateTargetDatabase("shop_2", out _), "合法目标库应通过");
+
+        // USE 改写：只改 USE 语句，其余原样；目标库名转义；非法目标库抛异常
+        Check(failures, DbBackupCatalog.UseSql("sh`op") == "USE `sh``op`;", "USE 语句不对");
+        bool rewrittenOk = DbBackupCatalog.TryRewriteUse("  use `other`;", "target_db", out string rewritten);
+        Check(failures, rewrittenOk && rewritten == "USE `target_db`;", "USE 改写不对：" + rewritten);
+        Check(failures, !DbBackupCatalog.TryRewriteUse("SELECT 1", "target_db", out _), "非 USE 语句不应被改写");
+        Check(failures, !DbBackupCatalog.TryRewriteUse("USER", "target_db", out _), "USER 不应被误判为 USE");
+        Check(failures, !DbBackupCatalog.TryRewriteUse("USE", "target_db", out _), "单独的 USE 不应被改写");
+        Check(failures, !DbBackupCatalog.TryRewriteUse(null, "target_db", out _), "空语句不应被改写");
+        bool threw = false;
+        try { DbBackupCatalog.TryRewriteUse("USE x;", "bad.name", out _); }
+        catch (ArgumentException) { threw = true; }
+        Check(failures, threw, "非法目标库时 TryRewriteUse 应抛 ArgumentException");
+    }
+
+    private static void BackupStoreTests(List<string> failures)
+    {
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wxd-db-backup-test-" + Guid.NewGuid().ToString("N"));
+        string file = System.IO.Path.Combine(dir, "db-backups.json");
+        try
+        {
+            var store = new DbBackupStore(file);
+            Check(failures, store.Load().Entries.Count == 0, "不存在的存储应返回空记录");
+
+            Check(failures, store.Append(new DbBackupEntry
+            {
+                Database = "a", FilePath = @"C:\x\a.sql", Content = "仅结构", Tables = 1, Rows = 0, SizeBytes = 10
+            }, out _), "追加第 1 条记录失败");
+            Check(failures, store.Append(new DbBackupEntry
+            {
+                Database = "b", FilePath = @"C:\x\b.sql", Content = "结构 + 数据", Tables = 2, Rows = 5, SizeBytes = 20
+            }, out _), "追加第 2 条记录失败");
+
+            var loaded = store.Load().Entries;
+            Check(failures, loaded.Count == 2, "应读出 2 条记录，实际 " + loaded.Count);
+            if (loaded.Count == 2)
+            {
+                Check(failures, loaded[0].Database == "b" && loaded[1].Database == "a", "最新记录应排在最前");
+                Check(failures, loaded[0].Id.Length > 0 && loaded[0].Id != loaded[1].Id, "记录 Id 不应重复");
+            }
+            Check(failures, store.Remove(loaded[0].Id, out _), "删除记录失败");
+            Check(failures, store.Load().Entries.Count == 1 && store.Load().Entries[0].Database == "a",
+                "删除记录后应只剩 a");
+
+            System.IO.File.WriteAllText(file, "{ not json");
+            Check(failures, store.Load().Entries.Count == 0, "损坏的存储文件应回退为空记录");
+            Check(failures, store.Clear(out _), "清空记录失败");
+        }
+        catch (Exception ex)
+        {
+            failures.Add("备份存储测试异常：" + ex.Message);
+        }
+        finally
+        {
+            try { if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true); } catch { }
+        }
     }
 
     private static void Check(List<string> failures, bool ok, string message)

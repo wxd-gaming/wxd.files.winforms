@@ -61,6 +61,7 @@ namespace wxd.files.wpf
 
         private readonly DbProfileStore _store = new();
         private readonly DbUiStateStore _stateStore = new();
+        private readonly DbBackupStore _backupStore = new();
         private readonly DbUiState _uiState;
         private readonly DbDriverManager _driverManager = new(DbDriverCatalog.Mysql);
         private readonly List<DbConnectionProfile> _profiles;
@@ -1235,6 +1236,7 @@ namespace wxd.files.wpf
                     if (active) menu.Items.Add(ActionItem("新建数据库…", () => _ = CreateDatabaseAsync()));
                     if (active) menu.Items.Add(ActionItem("会话与进程列表", ShowProcessList));
                     if (active) menu.Items.Add(ActionItem("用户与权限…", () => _ = ShowUsersAsync()));
+                    if (active) menu.Items.Add(ActionItem("备份历史与恢复…", () => _ = ShowBackupsAsync()));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("编辑连接…", () => EditConnection(profile)));
                     menu.Items.Add(ActionItem("删除连接…", () => DeleteConnection(profile)));
@@ -1420,6 +1422,42 @@ namespace wxd.files.wpf
             }
             DbUserDialog.Show(this, session, _gate, databases);
             SetStatus("已关闭用户与权限", false, true);
+        }
+
+        /// <summary>备份历史与恢复：先读库列表（恢复目标库下拉用），再打开对话框；恢复过的库在关闭后刷新对象树。</summary>
+        private async Task ShowBackupsAsync()
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            List<string> databases;
+            try
+            {
+                databases = await _gate.RunAsync(c => session.GetDatabasesAsync(c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+            }
+            catch
+            {
+                databases = new List<string>();
+            }
+            string connectionName = _activeProfile?.Name ?? "";
+            IReadOnlyList<string> restored = DbBackupDialog.Show(
+                this, session, _gate, connectionName, databases, _currentDb);
+            if (!ReferenceEquals(_session, session)) return;
+            if (restored.Count > 0)
+            {
+                InvalidateRightPanel();
+                await RebuildTreePreservingExpansionAsync();
+                RefreshWorkspace();
+                SetStatus("恢复结束，已刷新对象树：" + string.Join("、", restored), false, true);
+            }
+            else
+            {
+                SetStatus("已关闭备份历史与恢复", false, true);
+            }
         }
 
         /// <summary>表/视图右键的「生成语句」子菜单：SELECT 走列清单，写操作走占位符，不拼任何真实值。</summary>
@@ -2072,6 +2110,7 @@ namespace wxd.files.wpf
 
         private async Task RunDumpAsync(DbMysqlSession session, DbDumpRequest request)
         {
+            string connectionName = _activeProfile?.Name ?? "";
             var progress = new DbDumpProgressWindow { Owner = this };
             progress.Show();
             try
@@ -2079,6 +2118,28 @@ namespace wxd.files.wpf
                 DbDumpResult result = await _gate.RunAsync(
                     c => DbDump.RunAsync(session, request, progress.Report, c), progress.Token);
                 progress.CloseSafely();
+                if (request.Format == DbDumpFormat.Sql)
+                {
+                    // SQL 导出成功后自动登记备份记录（写记录失败不影响导出结果）
+                    try
+                    {
+                        var info = new FileInfo(request.Target);
+                        if (info.Exists)
+                        {
+                            _backupStore.Append(new DbBackupEntry
+                            {
+                                Connection = connectionName,
+                                Database = request.Database,
+                                FilePath = info.FullName,
+                                Content = DbDump.ContentLabel(request.Content),
+                                Tables = result.Tables,
+                                Rows = result.Rows,
+                                SizeBytes = info.Length
+                            }, out _);
+                        }
+                    }
+                    catch { }
+                }
                 if (!ReferenceEquals(_session, session)) return;
                 SetStatus($"已导出 {result.Tables} 个对象、{result.Rows:N0} 行到 {request.Target}", false, true);
             }

@@ -22,6 +22,8 @@ namespace wxd.files.wpf
         private readonly DbMysqlSession _session;
         private readonly DbSessionGate _gate;
         private readonly string _path;
+        private readonly string _initialDatabase;
+        private readonly string? _restoreTarget;
         private readonly CheckBox _chkStopOnError;
         private readonly Button _btnStart;
         private readonly Button _btnCancel;
@@ -32,13 +34,16 @@ namespace wxd.files.wpf
         private CancellationTokenSource? _cts;
         private bool _running;
 
-        private DbSqlFileRunDialog(DbMysqlSession session, DbSessionGate gate, string path, string database)
+        private DbSqlFileRunDialog(DbMysqlSession session, DbSessionGate gate, string path, string database,
+            string? restoreTarget = null)
         {
             _session = session;
             _gate = gate;
             _path = path;
+            _initialDatabase = database ?? "";
+            _restoreTarget = restoreTarget;
 
-            Title = "执行 SQL 文件";
+            Title = restoreTarget != null ? "恢复备份" : "执行 SQL 文件";
             Width = 820;
             Height = 560;
             MinWidth = 560;
@@ -129,7 +134,9 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(_chkStopOnError, "dbSqlFileStopOnError");
             options.Children.Add(_chkStopOnError);
             var hint = ToolUi.MakeHint(
-                $"当前库：{database}。按分号拆批，支持 DELIMITER 与 GO；MySQL 的 DDL 会隐式提交，不提供整体事务。",
+                restoreTarget != null
+                    ? $"恢复目标库：{restoreTarget}（脚本中的 USE 会改写到目标库）；按分号拆批，支持 DELIMITER 与 GO。脚本里的 DROP … IF EXISTS 会覆盖同名对象，MySQL 的 DDL 会隐式提交。"
+                    : $"当前库：{database}。按分号拆批，支持 DELIMITER 与 GO；MySQL 的 DDL 会隐式提交，不提供整体事务。",
                 new Thickness(12, 0, 0, 0));
             options.Children.Add(hint);
             topPanel.Children.Add(options);
@@ -193,13 +200,24 @@ namespace wxd.files.wpf
             AppendLog("开始执行：" + _path);
             try
             {
+                if (_restoreTarget != null)
+                {
+                    await _gate.RunAsync(c => _session.ExecuteRawAsync(
+                        DbBackupCatalog.UseSql(_restoreTarget), 1, c), ct);
+                    AppendLog("恢复目标库：" + _restoreTarget + "（脚本中的 USE 已改写到目标库）");
+                }
+
                 foreach (var batch in DbSqlScriptReader.ReadBatches(_path))
                 {
                     ct.ThrowIfCancellationRequested();
                     _lblProgress.Text = $"正在执行第 {batch.Line} 行起的语句（成功 {ok}，失败 {failed}）";
                     try
                     {
-                        var exec = await _gate.RunAsync(c => _session.ExecuteRawAsync(batch.Sql, 1, c), ct);
+                        string sql = batch.Sql;
+                        if (_restoreTarget != null &&
+                            DbBackupCatalog.TryRewriteUse(sql, _restoreTarget, out string rewritten))
+                            sql = rewritten;
+                        var exec = await _gate.RunAsync(c => _session.ExecuteRawAsync(sql, 1, c), ct);
                         long affected = exec.Statements
                             .Sum(s => s.Result.HasResultSet ? 0 : Math.Max(0, s.Result.AffectedRows));
                         ok++;
@@ -242,6 +260,16 @@ namespace wxd.files.wpf
             {
                 _running = false;
                 UpdateButtons();
+                // 恢复流程临时切到目标库；结束时切回打开窗口前的当前库，保持主窗口状态一致
+                if (_restoreTarget != null && _initialDatabase.Length > 0)
+                {
+                    try
+                    {
+                        await _gate.RunAsync(c => _session.ExecuteRawAsync(
+                            DbBackupCatalog.UseSql(_initialDatabase), 1, c), CancellationToken.None);
+                    }
+                    catch { }
+                }
             }
         }
 
@@ -252,10 +280,11 @@ namespace wxd.files.wpf
             return idx >= 0 ? text[..idx] : text;
         }
 
-        /// <summary>打开执行窗口并等待结束；owner 为空时居中屏幕。</summary>
-        public static void Show(Window? owner, DbMysqlSession session, DbSessionGate gate, string path, string database)
+        /// <summary>打开执行窗口并等待结束；owner 为空时居中屏幕。restoreTarget 非空时按恢复模式执行（USE 改写到目标库）。</summary>
+        public static void Show(Window? owner, DbMysqlSession session, DbSessionGate gate, string path, string database,
+            string? restoreTarget = null)
         {
-            var dlg = new DbSqlFileRunDialog(session, gate, path, database);
+            var dlg = new DbSqlFileRunDialog(session, gate, path, database, restoreTarget);
             if (owner != null)
             {
                 dlg.Owner = owner;
