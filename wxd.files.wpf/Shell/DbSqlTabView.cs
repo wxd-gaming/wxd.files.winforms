@@ -653,6 +653,9 @@ namespace wxd.files.wpf
 
         internal void FocusEditor() => _editor.Focus();
 
+        /// <summary>编辑器当前全文（页签恢复时落盘用）。</summary>
+        internal string EditorFullText => _editor.EditorText;
+
         internal Task RunAsync() => ExecuteAsync();
 
         /// <summary>打开执行历史，回填（替换）或插入到光标处。</summary>

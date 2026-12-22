@@ -4,6 +4,19 @@ using System.Text.Json;
 
 namespace wxd.files.winforms
 {
+    /// <summary>一个已打开页签的快照：SQL 页签存文本，表/视图/库列表页签存定位信息。</summary>
+    internal sealed class DbTabState
+    {
+        /// <summary>sql / table / view / list。</summary>
+        public string Kind { get; set; } = "sql";
+        public string Sql { get; set; } = "";
+        /// <summary>SQL 文本超过落盘上限时置 true：页签照常恢复成空页签，不写超大文本。</summary>
+        public bool SqlOmitted { get; set; }
+        public string Database { get; set; } = "";
+        public string Table { get; set; } = "";
+        public bool IsView { get; set; }
+    }
+
     /// <summary>数据库窗口界面状态：上次连接的档案、左右栏开关与右栏模式/宽度，下次打开时恢复。</summary>
     internal sealed class DbUiState
     {
@@ -14,6 +27,10 @@ namespace wxd.files.winforms
         public bool RightPanelVisible { get; set; } = true;
         public string RightPanelMode { get; set; } = "info";
         public double RightPanelWidth { get; set; } = 360;
+        /// <summary>上次关闭时的页签快照；为空时按老行为只开一个 SQL 页签。</summary>
+        public List<DbTabState> Tabs { get; set; } = new();
+        /// <summary>上次关闭时的选中页签下标；越界时保持默认选中。</summary>
+        public int ActiveTabIndex { get; set; } = -1;
     }
 
     /// <summary>界面状态存储：.wxd-work/db-ui-state.json，原子写；读失败时回退默认值。</summary>

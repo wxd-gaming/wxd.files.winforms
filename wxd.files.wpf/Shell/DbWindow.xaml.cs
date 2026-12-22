@@ -125,8 +125,7 @@ namespace wxd.files.wpf
             BuildTree();
             UpdateDriverButton();
             UpdateConnInfo();
-            NewSqlTab();
-            RestoreLastSqlFile();
+            RestoreTabs();
             SetStatus(_profiles.Count == 0
                 ? (_driverManager.IsInstalled
                     ? "点击“新建连接”添加 MySQL 连接"
@@ -2055,6 +2054,126 @@ namespace wxd.files.wpf
                 SetStatus("上次保存的 SQL 载入失败：" + error, true, full: error);
         }
 
+        // ==================== 页签恢复 ====================
+
+        /// <summary>落盘的页签数上限：超出的页签不记，下次启动少几个页签比写一个巨大的状态文件划算。</summary>
+        private const int MaxSavedTabs = 30;
+
+        /// <summary>单个 SQL 页签的文本落盘上限：超过就只记页签位置，不记内容。</summary>
+        private const int MaxSavedSqlChars = 200_000;
+
+        private readonly List<DbTabState> _pendingSessionTabs = new();
+        private int _pendingActiveTab = -1;
+
+        /// <summary>
+        /// 恢复上次关闭时的页签：SQL 页签立刻重建；表/视图/库列表页签依赖连接，记进待恢复队列，
+        /// 等启动自动连上库之后补。没有快照时退回老行为（一个空 SQL 页签 + 上次的 SQL 文件）。
+        /// </summary>
+        private void RestoreTabs()
+        {
+            _lastSqlFile = _uiState.LastSqlFile ?? "";
+            List<DbTabState> saved = _uiState.Tabs ?? new List<DbTabState>();
+            if (saved.Count == 0)
+            {
+                NewSqlTab();
+                RestoreLastSqlFile();
+                return;
+            }
+
+            int restored = 0;
+            foreach (var state in saved.Take(MaxSavedTabs))
+            {
+                if (string.Equals(state.Kind, "sql", StringComparison.OrdinalIgnoreCase))
+                {
+                    var view = OpenSqlTab();
+                    if (!state.SqlOmitted && !string.IsNullOrEmpty(state.Sql)) view.SetSql(state.Sql);
+                    restored++;
+                }
+                else if (state.Database.Length > 0)
+                {
+                    _pendingSessionTabs.Add(state);
+                }
+            }
+
+            if (restored == 0) NewSqlTab();
+            _pendingActiveTab = _uiState.ActiveTabIndex;
+            if (_pendingSessionTabs.Count > 0)
+                SetStatus($"已恢复 {restored} 个 SQL 页签，{_pendingSessionTabs.Count} 个数据页签等连接后打开");
+        }
+
+        /// <summary>连接建立后补齐待恢复的数据页签，并把选中页签还原到上次那一个。</summary>
+        private async Task RestorePendingSessionTabsAsync()
+        {
+            if (_pendingSessionTabs.Count == 0 || _session == null) return;
+            var pending = _pendingSessionTabs.ToList();
+            _pendingSessionTabs.Clear();
+            var session = _session;
+            foreach (var state in pending)
+            {
+                if (!ReferenceEquals(_session, session)) break;
+                try
+                {
+                    if (string.Equals(state.Kind, "list", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await SelectDatabaseAsync(state.Database);
+                        if (ReferenceEquals(_session, session)) OpenDatabaseTab(state.Database, session);
+                    }
+                    else
+                    {
+                        await OpenTableTabAsync(state.Database, state.Table, state.IsView);
+                    }
+                }
+                catch
+                {
+                    // 单个页签恢复失败（库表已删、权限不足）不影响其他页签。
+                }
+            }
+            SelectTabByIndex(_pendingActiveTab);
+            _pendingActiveTab = -1;
+        }
+
+        private void SelectTabByIndex(int index)
+        {
+            if (index < 0 || index >= tabsMain.Items.Count) return;
+            if (tabsMain.Items[index] is TabItem tab) tabsMain.SelectedItem = tab;
+        }
+
+        /// <summary>当前打开的页签快照：SQL 存文本，其余存库表定位。</summary>
+        private List<DbTabState> CaptureTabs()
+        {
+            var list = new List<DbTabState>();
+            foreach (var view in AllTabs())
+            {
+                if (list.Count >= MaxSavedTabs) break;
+                if (view is DbSqlTabView sql)
+                {
+                    string text = sql.EditorFullText;
+                    bool omitted = text.Length > MaxSavedSqlChars;
+                    list.Add(new DbTabState
+                    {
+                        Kind = "sql",
+                        Sql = omitted ? "" : text,
+                        SqlOmitted = omitted
+                    });
+                }
+                else if (view is DbTableDataView data)
+                {
+                    list.Add(new DbTabState
+                    {
+                        Kind = data.IsView ? "view" : "table",
+                        Database = data.Database,
+                        Table = data.Table,
+                        IsView = data.IsView
+                    });
+                }
+                else if (view is DbTableListView listView)
+                {
+                    list.Add(new DbTabState { Kind = "list", Database = listView.Database });
+                }
+            }
+            return list;
+        }
+
         private async Task OpenTableTabAsync(string database, string table, bool isView = false)
         {
             var session = _session;
@@ -2316,6 +2435,7 @@ namespace wxd.files.wpf
             }
             if (!await EnsureDriverSilentlyAsync()) return;
             await ConnectProfileCoreAsync(profile, silent: true);
+            if (_session != null) await RestorePendingSessionTabsAsync();
         }
 
         /// <summary>驱动缺失时先用随包/本地缓存的 nupkg 静默安装，避免每次启动都要手动下载。</summary>
@@ -2348,6 +2468,8 @@ namespace wxd.files.wpf
             _uiState.RightPanelVisible = _rightVisible;
             _uiState.RightPanelMode = _rightMode;
             _uiState.LastSqlFile = _lastSqlFile;
+            _uiState.Tabs = CaptureTabs();
+            _uiState.ActiveTabIndex = tabsMain.SelectedIndex;
             if (_rightVisible && colRightPanel.ActualWidth > 200) _uiState.RightPanelWidth = colRightPanel.ActualWidth;
             _stateStore.Save(_uiState, out _);
         }

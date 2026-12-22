@@ -200,6 +200,43 @@ internal static class DbSqlTests
         Check(failures, DbSavedQueryStore.SuggestName("  -- 注释\nSELECT * FROM t") == "SELECT * FROM t",
             "默认名应取第一行有效 SQL：" + DbSavedQueryStore.SuggestName("  -- 注释\nSELECT * FROM t"));
         Check(failures, DbSavedQueryStore.SuggestName("   \n\n") == "未命名查询", "空 SQL 的默认名不对");
+
+        // 页签快照往返：SQL 文本、表/视图定位、超大文本只记位置、选中下标都要原样读回
+        string stateDir = Path.Combine(Path.GetTempPath(), "wxd-db-state-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stateDir);
+        try
+        {
+            var stateStore = new DbUiStateStore(Path.Combine(stateDir, "ui-state.json"));
+            var state = new DbUiState
+            {
+                ActiveTabIndex = 2,
+                Tabs = new List<DbTabState>
+                {
+                    new() { Kind = "sql", Sql = "select 1" },
+                    new() { Kind = "table", Database = "db", Table = "t" },
+                    new() { Kind = "view", Database = "db", Table = "v", IsView = true },
+                    new() { Kind = "sql", Sql = "", SqlOmitted = true },
+                    new() { Kind = "list", Database = "db" }
+                }
+            };
+            Check(failures, stateStore.Save(state, out string saveError), "界面状态保存失败：" + saveError);
+            DbUiState loaded = stateStore.Load();
+            Check(failures, loaded.ActiveTabIndex == 2, $"选中页签下标应读回 2，实际 {loaded.ActiveTabIndex}");
+            Check(failures, loaded.Tabs.Count == 5, $"页签快照应读回 5 条，实际 {loaded.Tabs.Count}");
+            if (loaded.Tabs.Count == 5)
+            {
+                Check(failures, loaded.Tabs[0].Sql == "select 1", "SQL 页签文本未读回");
+                Check(failures, loaded.Tabs[1].Kind == "table" && loaded.Tabs[1].Table == "t", "表页签定位未读回");
+                Check(failures, loaded.Tabs[2].IsView, "视图页签标记未读回");
+                Check(failures, loaded.Tabs[3].SqlOmitted && loaded.Tabs[3].Sql.Length == 0,
+                    "超大文本应只记位置不记内容");
+                Check(failures, loaded.Tabs[4].Kind == "list" && loaded.Tabs[4].Database == "db", "库列表页签未读回");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(stateDir, true); } catch { }
+        }
     }
 
     private static void Check(List<string> failures, bool ok, string message)
