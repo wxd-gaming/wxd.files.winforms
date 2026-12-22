@@ -1124,7 +1124,7 @@ namespace wxd.files.wpf
             var sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                var exec = await _host.Gate.RunAsync(c => session.ExecuteSqlAsync(sql, 500, c), ct);
+                var exec = await _host.Gate.RunAsync(c => session.ExecuteScriptAsync(sql, 500, c), ct);
                 if (_disposed) return;
                 _elapsedMs = exec.Elapsed.TotalMilliseconds;
                 ApplyExecution(exec.Statements, null);

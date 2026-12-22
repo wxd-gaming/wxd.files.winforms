@@ -9,6 +9,8 @@ internal static class DbAdminTests
     {
         ProcessCatalogTests(failures);
         UserCatalogTests(failures);
+        OpsCatalogTests(failures);
+        ScriptBatchTests(failures);
     }
 
     private static void ProcessCatalogTests(List<string> failures)
@@ -157,6 +159,100 @@ internal static class DbAdminTests
         try { DbUserCatalog.GrantSql("app", "%", new[] { "SELECT" }, DbPrivilegeScope.Table, "shop", "", false); }
         catch (ArgumentException) { threw = true; }
         Check(failures, threw, "缺表名时 GrantSql 应抛 ArgumentException");
+    }
+
+    private static void OpsCatalogTests(List<string> failures)
+    {
+        // DROP 语句：四类关键字与库名转义；库名为空时不限定
+        Check(failures, DbOpsCatalog.DropSql(DbOpsKind.Trigger, "shop", "trg") == "DROP TRIGGER IF EXISTS `shop`.`trg`",
+            "DROP TRIGGER 语句不对：" + DbOpsCatalog.DropSql(DbOpsKind.Trigger, "shop", "trg"));
+        Check(failures, DbOpsCatalog.DropSql(DbOpsKind.Procedure, "shop", "p") == "DROP PROCEDURE IF EXISTS `shop`.`p`",
+            "DROP PROCEDURE 语句不对");
+        Check(failures, DbOpsCatalog.DropSql(DbOpsKind.Function, "shop", "f") == "DROP FUNCTION IF EXISTS `shop`.`f`",
+            "DROP FUNCTION 语句不对");
+        Check(failures, DbOpsCatalog.DropSql(DbOpsKind.Event, "sh`op", "e") == "DROP EVENT IF EXISTS `sh``op`.`e`",
+            "DROP EVENT 转义不对：" + DbOpsCatalog.DropSql(DbOpsKind.Event, "sh`op", "e"));
+        Check(failures, DbOpsCatalog.DropSql(DbOpsKind.Procedure, "", "p") == "DROP PROCEDURE IF EXISTS `p`",
+            "库名为空时不应限定库：" + DbOpsCatalog.DropSql(DbOpsKind.Procedure, "", "p"));
+
+        // 定义校验：必须以 CREATE 开头，允许前导空白与三类注释
+        Check(failures, !DbOpsCatalog.ValidateDefinition(null, out _), "空定义应被拒绝");
+        Check(failures, !DbOpsCatalog.ValidateDefinition("   ", out _), "空白定义应被拒绝");
+        Check(failures, !DbOpsCatalog.ValidateDefinition("SELECT 1", out _), "非 CREATE 定义应被拒绝");
+        Check(failures, !DbOpsCatalog.ValidateDefinition("-- only comment\n/* c */", out _), "只有注释应被拒绝");
+        Check(failures, DbOpsCatalog.ValidateDefinition("CREATE PROCEDURE p() BEGIN END", out _), "CREATE 定义应通过");
+        Check(failures, DbOpsCatalog.ValidateDefinition("  -- 说明\n# 注释\n/* 块 */\n  create function f() RETURNS INT RETURN 1", out _),
+            "带注释与小写 create 的定义应通过");
+        Check(failures, !DbOpsCatalog.ValidateDefinition("DROP TABLE t", out _), "DROP 定义应被拒绝");
+
+        // 新建模板：首词为 CREATE，库名/对象名已转义，占位表名存在
+        foreach (DbOpsKind kind in new[] { DbOpsKind.Trigger, DbOpsKind.Procedure, DbOpsKind.Function, DbOpsKind.Event })
+        {
+            string tpl = DbOpsCatalog.NewTemplate(kind, "sh`op", "obj");
+            Check(failures, DbOpsCatalog.ValidateDefinition(tpl, out _), DbOpsCatalog.Label(kind) + " 模板应通过校验");
+            Check(failures, tpl.Contains("`sh``op`") && tpl.Contains("`obj`"),
+                DbOpsCatalog.Label(kind) + " 模板缺少转义后的库名或对象名：" + tpl);
+        }
+        Check(failures, DbOpsCatalog.NewTemplate(DbOpsKind.Procedure, "shop", "p").StartsWith("CREATE PROCEDURE `shop`.`p`()"),
+            "过程模板头不对");
+
+        // 包装 DELIMITER：去掉末尾分号并补 $$ 结束符与还原 ; 指令
+        string wrapped = DbOpsCatalog.WrapForEditor("CREATE PROCEDURE `p`()\nBEGIN\n  SELECT 1;\nEND;");
+        Check(failures, wrapped == "DELIMITER $$\nCREATE PROCEDURE `p`()\nBEGIN\n  SELECT 1;\nEND\n$$\nDELIMITER ;\n",
+            "DELIMITER 包装不对：" + wrapped.Replace("\n", "\\n"));
+        Check(failures, DbOpsCatalog.WrapForEditor("").StartsWith("DELIMITER $$"), "空定义也应包出合法结构");
+
+        // 视图源码：转 CREATE OR REPLACE，已含 OR REPLACE 原样，非 CREATE 返回 null
+        string viewDdl = "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v` AS select 1";
+        Check(failures, DbOpsCatalog.ToCreateOrReplaceView(viewDdl) ==
+                        "CREATE OR REPLACE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v` AS select 1",
+            "视图源码转换不对：" + DbOpsCatalog.ToCreateOrReplaceView(viewDdl));
+        string already = "CREATE OR REPLACE VIEW `v` AS select 1";
+        Check(failures, DbOpsCatalog.ToCreateOrReplaceView(already) == already, "已有 OR REPLACE 应原样返回");
+        Check(failures, DbOpsCatalog.ToCreateOrReplaceView("SELECT 1") == null, "非 CREATE 视图定义应返回 null");
+        Check(failures, DbOpsCatalog.ToCreateOrReplaceView(null) == null, "空视图定义应返回 null");
+        Check(failures, DbOpsCatalog.ToCreateOrReplaceView("  create view `v` as select 1") ==
+                        "CREATE OR REPLACE view `v` as select 1", "小写 create 视图转换不对");
+    }
+
+    private static void ScriptBatchTests(List<string> failures)
+    {
+        // 内存文本拆批：DELIMITER 过程体不被分号切开，DELIMITER 指令行不进批次
+        string script =
+            "SELECT 1;\n" +
+            "DELIMITER $$\n" +
+            "CREATE PROCEDURE `p`()\n" +
+            "BEGIN\n" +
+            "  SELECT 1;\n" +
+            "  SELECT 2;\n" +
+            "END$$\n" +
+            "DELIMITER ;\n" +
+            "SELECT 3;";
+        var batches = DbSqlScriptReader.ReadBatchesFromText(script).ToList();
+        Check(failures, batches.Count == 3, "DELIMITER 脚本应拆出 3 批，实际 " + batches.Count);
+        if (batches.Count == 3)
+        {
+            Check(failures, batches[0].Sql == "SELECT 1", "第 1 批内容不对：" + batches[0].Sql);
+            Check(failures, batches[0].Line == 1, "第 1 批行号应为 1，实际 " + batches[0].Line);
+            Check(failures, batches[1].Sql.StartsWith("CREATE PROCEDURE") && batches[1].Sql.Contains("SELECT 2;") &&
+                            batches[1].Sql.EndsWith("END"),
+                "过程批次内容不对：" + batches[1].Sql.Replace("\n", "\\n"));
+            Check(failures, batches[1].Line == 3, "过程批次行号应为 3，实际 " + batches[1].Line);
+            Check(failures, batches[2].Sql == "SELECT 3", "第 3 批内容不对：" + batches[2].Sql);
+            Check(failures, batches[2].Line == 9, "第 3 批行号应为 9，实际 " + batches[2].Line);
+        }
+
+        // 字符串与注释里的分号不拆；空文本返回空序列
+        var quoted = DbSqlScriptReader.ReadBatchesFromText("SELECT 'a;b'; -- x;y\nSELECT 2").ToList();
+        Check(failures, quoted.Count == 2 && quoted[0].Sql == "SELECT 'a;b'",
+            "字符串内分号不应拆批：" + quoted.Count);
+        Check(failures, DbSqlScriptReader.ReadBatchesFromText(null).ToList().Count == 0, "null 脚本应返回空序列");
+        Check(failures, DbSqlScriptReader.ReadBatchesFromText("  -- 只有注释\n").ToList().Count == 0,
+            "纯注释脚本不应产出批次");
+
+        // GO 行分隔（SQL Server 风格）
+        var goBatches = DbSqlScriptReader.ReadBatchesFromText("SELECT 1\nGO\nSELECT 2\n").ToList();
+        Check(failures, goBatches.Count == 2 && goBatches[1].Sql == "SELECT 2", "GO 拆分不对");
     }
 
     private static void Check(List<string> failures, bool ok, string message)

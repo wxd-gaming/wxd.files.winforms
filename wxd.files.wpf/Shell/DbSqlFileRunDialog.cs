@@ -199,7 +199,7 @@ namespace wxd.files.wpf
                     _lblProgress.Text = $"正在执行第 {batch.Line} 行起的语句（成功 {ok}，失败 {failed}）";
                     try
                     {
-                        var exec = await _gate.RunAsync(c => _session.ExecuteSqlAsync(batch.Sql, 1, c), ct);
+                        var exec = await _gate.RunAsync(c => _session.ExecuteRawAsync(batch.Sql, 1, c), ct);
                         long affected = exec.Statements
                             .Sum(s => s.Result.HasResultSet ? 0 : Math.Max(0, s.Result.AffectedRows));
                         ok++;

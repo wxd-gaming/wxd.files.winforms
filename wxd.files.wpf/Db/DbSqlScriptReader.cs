@@ -21,6 +21,19 @@ namespace wxd.files.winforms
         public static IEnumerable<DbSqlBatch> ReadBatches(string path)
         {
             using var reader = new StreamReader(path, detectEncodingFromByteOrderMarks: true);
+            foreach (DbSqlBatch batch in ReadBatches(reader)) yield return batch;
+        }
+
+        /// <summary>从内存文本拆批（SQL 编辑器执行用）；规则与文件一致，支持 DELIMITER 与 GO。</summary>
+        public static IEnumerable<DbSqlBatch> ReadBatchesFromText(string? sql)
+        {
+            if (string.IsNullOrEmpty(sql)) yield break;
+            using var reader = new StringReader(sql);
+            foreach (DbSqlBatch batch in ReadBatches(reader)) yield return batch;
+        }
+
+        public static IEnumerable<DbSqlBatch> ReadBatches(TextReader reader)
+        {
             var buffer = new StringBuilder();
             string delimiter = ";";
             int lineNo = 0;

@@ -1270,6 +1270,9 @@ namespace wxd.files.wpf
                         menu.Items.Add(ActionItem("设计表…", () => _ = OpenTableStructureAsync(tag.Database, tag.Table)));
                     menu.Items.Add(ActionItem(tag.IsView ? "查看视图 DDL" : "查看建表 DDL",
                         () => _ = ShowTableDdlAsync(tag.Database, tag.Table, tag.IsView)));
+                    if (tag.IsView)
+                        menu.Items.Add(ActionItem("编辑视图源码…",
+                            () => _ = EditViewSourceAsync(tag.Database, tag.Table)));
                     menu.Items.Add(BuildStatementMenu(tag.Database, tag.Table, tag.IsView));
                     menu.Items.Add(new Separator());
                     menu.Items.Add(ActionItem("导出表结构…",
@@ -1320,14 +1323,14 @@ namespace wxd.files.wpf
             return mi;
         }
 
-        /// <summary>库右键的「运维对象」子菜单：触发器 / 存储过程 / 函数 / 事件，全部只读浏览。</summary>
+        /// <summary>库右键的「运维对象」子菜单：触发器 / 存储过程 / 函数 / 事件，支持查看、编辑、新建与删除。</summary>
         private MenuItem BuildOpsMenu(string database)
         {
             var root = new MenuItem { Header = "运维对象" };
             foreach (DbOpsKind kind in new[] { DbOpsKind.Trigger, DbOpsKind.Procedure, DbOpsKind.Function, DbOpsKind.Event })
             {
                 DbOpsKind captured = kind;
-                root.Items.Add(ActionItem(DbOpsCatalog.Label(kind) + "（只读）",
+                root.Items.Add(ActionItem(DbOpsCatalog.Label(kind) + "…",
                     () => ShowOpsDialog(database, captured)));
             }
             return root;
@@ -1348,7 +1351,39 @@ namespace wxd.files.wpf
                 view.FocusEditor();
                 SetStatus("已把对象定义送进新的 SQL 页签，改完自行执行", false, true);
             });
-            SetStatus($"已打开 {database} 的{DbOpsCatalog.Label(kind)}浏览", false, true);
+            SetStatus($"已关闭 {database} 的{DbOpsCatalog.Label(kind)}管理", false, true);
+        }
+
+        /// <summary>编辑视图源码：读 SHOW CREATE VIEW，转为 CREATE OR REPLACE VIEW 送进新的 SQL 页签，执行即生效。</summary>
+        private async Task EditViewSourceAsync(string database, string table)
+        {
+            var session = _session;
+            if (session == null)
+            {
+                SetStatus("请先连接数据库", true);
+                return;
+            }
+            try
+            {
+                string ddl = await _gate.RunAsync(c => session.GetTableDdlAsync(database, table, true, c), CancellationToken.None);
+                if (!ReferenceEquals(_session, session)) return;
+                string? sql = DbOpsCatalog.ToCreateOrReplaceView(ddl);
+                if (string.IsNullOrEmpty(sql))
+                {
+                    SetStatus("未能读取视图定义：" + table, true);
+                    return;
+                }
+                await SelectDatabaseAsync(database);
+                if (!ReferenceEquals(_session, session)) return;
+                var view = OpenSqlTab();
+                view.SetSql("USE " + DbValueFormatter.QuoteIdentifier(database) + ";\n" + sql + ";");
+                view.FocusEditor();
+                SetStatus("已载入视图源码（CREATE OR REPLACE VIEW），修改后点“执行”生效", false, true);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("读取视图源码失败：" + FirstLine(ex.Message), true, full: ex.Message);
+            }
         }
 
         /// <summary>服务器级会话/进程列表：打开独立窗口，可筛选并 KILL 查询或连接（需要 PROCESS / 相应权限）。</summary>

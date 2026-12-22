@@ -648,6 +648,41 @@ namespace wxd.files.winforms
         {
             var parts = SqlScriptSplitter.Split(sql);
             if (parts.Count == 0) throw new InvalidOperationException("请输入要执行的 SQL 语句");
+            return await ExecuteStatementsAsync(parts, maxRows, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// 执行 SQL 脚本：按流式拆批规则（分号 / DELIMITER / GO，字符串与注释里的分隔符不拆）逐批执行，
+        /// 供 SQL 编辑器使用；过程/函数/触发器体里的分号不会再被切开。
+        /// </summary>
+        public async Task<DbExecutionResult> ExecuteScriptAsync(string sql, int maxRows = 500,
+            CancellationToken ct = default)
+        {
+            var parts = new List<string>();
+            foreach (DbSqlBatch batch in DbSqlScriptReader.ReadBatchesFromText(sql))
+            {
+                string text = batch.Sql.Trim();
+                if (text.Length > 0) parts.Add(text);
+            }
+            if (parts.Count == 0) throw new InvalidOperationException("请输入要执行的 SQL 语句");
+            return await ExecuteStatementsAsync(parts, maxRows, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// 整段文本作为一条语句执行（不拆批），供 SQL 文件批次与运维对象定义保存使用；
+        /// 同样经过只读检查。
+        /// </summary>
+        public async Task<DbExecutionResult> ExecuteRawAsync(string sql, int maxRows = 1,
+            CancellationToken ct = default)
+        {
+            string text = (sql ?? "").Trim();
+            if (text.Length == 0) throw new InvalidOperationException("请输入要执行的 SQL 语句");
+            return await ExecuteStatementsAsync(new[] { text }, maxRows, ct).ConfigureAwait(false);
+        }
+
+        private async Task<DbExecutionResult> ExecuteStatementsAsync(IReadOnlyList<string> parts, int maxRows,
+            CancellationToken ct)
+        {
             if (ReadOnly)
             {
                 foreach (string statement in parts)
