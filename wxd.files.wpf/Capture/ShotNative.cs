@@ -65,12 +65,19 @@ namespace wxd.files.wpf
     {
         public IntPtr Hwnd;
         public int X, Y, W, H;
+        /// <summary>GetWindowRect 原始矩形（含 DWM 阴影/透明边）。回填冻结帧原图时用它，范围才够。</summary>
+        public int RawX, RawY, RawW, RawH;
         public string Class = "";
         public string Title = "";
         public int Pid;
         public bool Layered;
         /// <summary>非空 = 这个窗口不做干净抓取，该区域保留原始屏幕内容。</summary>
         public string? Reject;
+        /// <summary>
+        /// 真·剥离：既不干净抓取，也不回填冻结帧原图，让下层窗口的干净像素露出来。
+        /// 只有"疑似水印层"走这条路——回填原图等于把水印又画回去。
+        /// </summary>
+        public bool Strip;
     }
 
     /// <summary>
@@ -116,6 +123,7 @@ namespace wxd.files.wpf
         [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
         [DllImport("user32.dll")] private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);
@@ -213,7 +221,8 @@ namespace wxd.files.wpf
         private static ShotWindowInfo? Describe(IntPtr hwnd, int vl, int vt, int vw, int vh, HashSet<IntPtr> ownHwnds)
         {
             if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || IsCloaked(hwnd)) return null;
-            if (!GetWindowRect(hwnd, out var r)) return null;
+            if (!GetWindowRect(hwnd, out var raw)) return null;
+            var r = raw;
             int w = r.Right - r.Left, h = r.Bottom - r.Top;
             if (w <= 1 || h <= 1) return null;
 
@@ -242,6 +251,7 @@ namespace wxd.files.wpf
             {
                 Hwnd = hwnd,
                 X = r.Left, Y = r.Top, W = w, H = h,
+                RawX = raw.Left, RawY = raw.Top, RawW = raw.Right - raw.Left, RawH = raw.Bottom - raw.Top,
                 Class = cls, Title = title, Pid = pid,
                 Layered = (ex & WS_EX_LAYERED) != 0,
             };
@@ -261,10 +271,21 @@ namespace wxd.files.wpf
             bool coversAll = area >= (long)vw * vh * 82 / 100
                 || (mw > 0 && area >= (long)mw * mh * 82 / 100);
             if (CsvSettings.ShotSkipOverlayLayers && info.Layered && clickThrough && topmost && coversAll)
+            {
                 info.Reject = "疑似水印层";
+                info.Strip = true;
+            }
             ApplySettingsFilters(info, cls, title, pid);
             // 手工"保留"名单优先于启发式，用来救回被误判成水印层的全屏透明窗口
-            if (info.Reject == "疑似水印层" && ForceKept(info)) info.Reject = null;
+            if (info.Reject == "疑似水印层" && ForceKept(info)) { info.Reject = null; info.Strip = false; }
+
+            // 菜单/提示这类弹出层在遮罩窗弹出后必然销毁，合成时 PrintWindow 拿到的是空图，
+            // 甚至可能撞上被复用的 HWND 抓回别的内容，所以一律按"保留冻结帧原图"处理。
+            if (info.Reject == null && PopupClasses.Contains(cls))
+            {
+                info.Reject = "菜单/弹出层";
+                info.Strip = false;
+            }
 
             return info;
         }
@@ -328,6 +349,36 @@ namespace wxd.files.wpf
             "Default IME", "MSCTFIME UI", "IME", "Windows.UI.Input.InputSite.WindowClass",
             "MouseMessageWindowClass", "ToastWindow", "EdgeShadowWnd",
         };
+
+        /// <summary>
+        /// 菜单/提示这类弹出层窗口。遮罩窗一激活它们就销毁，合成时既抓不到也容易撞上被复用的 HWND，
+        /// 所以不参与干净抓取，直接保留冻结帧里那一块原图。
+        /// 只列确定会被销毁的类名；其余靠 <see cref="StillMatches"/> 在合成时兜住。
+        /// </summary>
+        private static readonly HashSet<string> PopupClasses = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "#32768",            // Win32 菜单
+            "tooltips_class32",  // 通用提示
+        };
+
+        /// <summary>
+        /// 合成发生在框选确认之后，这期间窗口可能已销毁、HWND 可能被别的窗口复用。
+        /// 只有"句柄还在 + 类名没变 + 尺寸没变"才允许 PrintWindow，否则必须退回冻结帧原图，
+        /// 否则会把一个毫不相干的新窗口内容贴到截图里。
+        /// </summary>
+        public static bool StillMatches(ShotWindowInfo info)
+        {
+            try
+            {
+                if (info.Hwnd == IntPtr.Zero || !IsWindow(info.Hwnd) || !IsWindowVisible(info.Hwnd)) return false;
+                string cls = Query(info.Hwnd, GetClassName, 256);
+                if (!string.Equals(cls, info.Class, StringComparison.Ordinal)) return false;
+                if (!GetWindowRect(info.Hwnd, out var r)) return false;
+                return Math.Abs((r.Right - r.Left) - info.RawW) <= 2
+                    && Math.Abs((r.Bottom - r.Top) - info.RawH) <= 2;
+            }
+            catch { return false; }
+        }
 
         private static readonly Dictionary<int, string> ProcNames = new();
 

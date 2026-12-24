@@ -48,8 +48,9 @@ namespace wxd.files.wpf
 
     /// <summary>
     /// 区域合成：底图是带水印的原始屏幕抓取，再把每个能干净抓到的窗口自己的位图按 z 序盖回去。
-    /// 水印叠加层永远不参与，所以窗口区域拿到的是无水印像素；抓不到的窗口（GPU 全黑、最小化、
-    /// 桌面层）保留原图像素，效果最多是"那块还有水印"，不会出现黑块或空洞。
+    /// 水印叠加层永远不参与，所以窗口区域拿到的是无水印像素；抓不到的窗口（GPU 全黑、已销毁的
+    /// 菜单弹出层、桌面层）按 z 序把冻结帧里那一块原图补回去——不补的话，下层窗口的干净像素会
+    /// 把这一块顶掉，菜单/弹窗就从结果图里消失了。
     /// </summary>
     internal static class ShotCompositor
     {
@@ -64,9 +65,26 @@ namespace wxd.files.wpf
                 var win = frame.Windows[i];
                 var hit = sel.Intersect(new ShotRect(win.X, win.Y, win.W, win.H));
                 if (hit == null) continue;
+
+                // 水印层：既不抓也不补原图，让下层窗口的干净像素露出来，这是去水印的全部意义
+                if (win.Strip)
+                {
+                    report.KeptRaw.Add(Label(win) + "·" + (win.Reject ?? "剥离"));
+                    continue;
+                }
+
                 if (win.Reject != null)
                 {
+                    RestoreRaw(frame, target, sel, win);
                     report.KeptRaw.Add(Label(win) + "·" + win.Reject);
+                    continue;
+                }
+
+                // 框选期间窗口可能已销毁或 HWND 被复用，此时 PrintWindow 抓回来的是别人的内容
+                if (!ShotNative.StillMatches(win))
+                {
+                    RestoreRaw(frame, target, sel, win);
+                    report.KeptRaw.Add(Label(win) + "·已消失");
                     continue;
                 }
 
@@ -75,6 +93,7 @@ namespace wxd.files.wpf
                 catch { }
                 if (bits == null || bits.IsBlankOutput())
                 {
+                    RestoreRaw(frame, target, sel, win);
                     report.KeptRaw.Add(Label(win) + "·抓不到");
                     continue;
                 }
@@ -84,6 +103,35 @@ namespace wxd.files.wpf
                 report.CleanWindows++;
             }
             return (target, report);
+        }
+
+        /// <summary>
+        /// 把冻结帧里这个窗口所在的那块原图按当前 z 序位置补回目标。
+        /// 用 GetWindowRect 的原始矩形（含阴影/透明边），范围比扩展边界大，才不会漏掉菜单阴影。
+        /// </summary>
+        private static void RestoreRaw(ShotFrame frame, ShotBits dst, ShotRect sel, ShotWindowInfo win)
+        {
+            var hit = sel.Intersect(new ShotRect(win.RawX, win.RawY, win.RawW, win.RawH));
+            if (hit == null) return;
+            int dx = hit.Value.X - sel.X, dy = hit.Value.Y - sel.Y;
+            int cols = Math.Min(hit.Value.W, dst.Width - dx);
+            int rows = Math.Min(hit.Value.H, dst.Height - dy);
+            if (cols <= 0 || rows <= 0) return;
+
+            for (int y = 0; y < rows; y++)
+            {
+                int sy = hit.Value.Y + y - frame.Bounds.Y;
+                if (sy < 0 || sy >= frame.Bounds.H) continue;
+                int sx = hit.Value.X - frame.Bounds.X;
+                if (sx < 0) continue;
+                int n = Math.Min(cols, frame.Bounds.W - sx);
+                if (n <= 0) continue;
+                int s = sy * frame.Bits.Stride + sx * 4;
+                int d = (dy + y) * dst.Stride + dx * 4;
+                if (s < 0 || s + n * 4 > frame.Bits.Pixels.Length) continue;
+                if (d < 0 || d + n * 4 > dst.Pixels.Length) continue;
+                System.Buffer.BlockCopy(frame.Bits.Pixels, s, dst.Pixels, d, n * 4);
+            }
         }
 
         private static string Label(ShotWindowInfo win)
