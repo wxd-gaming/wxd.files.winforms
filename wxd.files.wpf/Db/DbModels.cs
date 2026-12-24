@@ -110,6 +110,10 @@ namespace wxd.files.winforms
         public string DefaultValue { get; set; } = "";
         public string Extra { get; set; } = "";
         public string Comment { get; set; } = "";
+        /// <summary>SQL Server 默认值约束名；其它数据库为空。</summary>
+        public string DefaultConstraintName { get; set; } = "";
+        /// <summary>SQLite 建表 SQL 中显式写了 AUTOINCREMENT（区别于 INTEGER PRIMARY KEY 的隐式自增）。</summary>
+        public bool AutoIncrementExplicit { get; set; }
 
         public bool IsPrimaryKey => string.Equals(Key, "PRI", StringComparison.OrdinalIgnoreCase);
         public bool IsAutoIncrement => (Extra ?? "").IndexOf("auto_increment", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -123,6 +127,18 @@ namespace wxd.files.winforms
         public string IndexType { get; set; } = "";
         public List<string> Columns { get; set; } = new();
         public string ColumnsText => string.Join(", ", Columns);
+        /// <summary>由约束生成的索引对应的约束名（PostgreSQL / SQL Server）；普通索引为空。</summary>
+        public string ConstraintName { get; set; } = "";
+        /// <summary>SQLite 自动索引（UNIQUE 约束对应的 sqlite_autoindex_*），不可直接 DROP/CREATE。</summary>
+        public bool AutoCreated { get; set; }
+    }
+
+    /// <summary>sqlite_master 里与某张表关联的建表/索引/触发器 SQL。</summary>
+    internal sealed class DbSchemaSqlItem
+    {
+        public string Type { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Sql { get; set; } = "";
     }
 
     /// <summary>表的一个外键：本表列 → 引用库.引用表(引用列)，含级联动作。</summary>

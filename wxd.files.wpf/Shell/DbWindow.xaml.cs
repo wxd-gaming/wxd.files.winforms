@@ -13,6 +13,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using wxd.files.winforms;
 
 namespace wxd.files.wpf
@@ -97,6 +98,7 @@ namespace wxd.files.wpf
         {
             InitializeComponent();
             AppBackground.AttachWindow(this);
+            tabsMain.SizeChanged += (_, _) => EnsureSelectedTabVisible();
 
             _uiState = _stateStore.Load();
             _sidebarVisible = _uiState.SidebarVisible;
@@ -1328,7 +1330,7 @@ namespace wxd.files.wpf
                         menu.Items.Add(ActionItem("设计表…", () => _ = OpenTableStructureAsync(tag.Database, tag.Table)));
                     menu.Items.Add(ActionItem(tag.IsView ? "查看视图 DDL" : "查看建表 DDL",
                         () => _ = ShowTableDdlAsync(tag.Database, tag.Table, tag.IsView)));
-                    if (tag.IsView && tableSession != null && tableSession.SupportsTableDesign)
+                    if (tag.IsView && tableSession != null && tableSession.SupportsViewSourceEdit)
                         menu.Items.Add(ActionItem("编辑视图源码…",
                             () => _ = EditViewSourceAsync(tag.Database, tag.Table)));
                     if (tableSession != null && tableSession.SupportsSql)
@@ -1434,7 +1436,7 @@ namespace wxd.files.wpf
                 SetStatus("请先连接数据库", true);
                 return;
             }
-            if (!session.SupportsTableDesign)
+            if (!session.SupportsViewSourceEdit)
             {
                 SetStatus("当前数据库类型不支持在界面里编辑视图源码", true);
                 return;
@@ -2668,6 +2670,7 @@ namespace wxd.files.wpf
                 if (tab.Header is StackPanel sp && sp.Children.Count >= 2 && sp.Children[1] is TextBlock title)
                     title.Text = view.TabTitle;
             }
+            EnsureSelectedTabVisible();
         }
 
         private void CloseTab(TabItem tab)
@@ -2777,6 +2780,33 @@ namespace wxd.files.wpf
             if (CurrentTab() is DbTableDataView or DbTableListView) _rightOverride = null;
             RefreshStatusBar();
             RefreshRightPanel();
+            EnsureSelectedTabVisible();
+        }
+
+        /// <summary>
+        /// 页签条空间不足（或右上角留了叠加按钮位）时，水平滚动让当前选中页签完整露出，
+        /// 避免激活页签被裁掉或压在「▾ / +」按钮下面。
+        /// </summary>
+        private void EnsureSelectedTabVisible()
+        {
+            if (tabsMain.SelectedItem is not TabItem tab) return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try
+                {
+                    tabsMain.ApplyTemplate();
+                    if (tabsMain.Template?.FindName("PART_HeaderScroll", tabsMain) is not ScrollViewer sv) return;
+                    if (!tab.IsLoaded || tab.ActualWidth <= 0 || sv.ViewportWidth <= 0) return;
+                    Point p = tab.TranslatePoint(new Point(0, 0), sv);
+                    double left = sv.HorizontalOffset + p.X;
+                    double right = left + tab.ActualWidth;
+                    if (left < sv.HorizontalOffset)
+                        sv.ScrollToHorizontalOffset(Math.Max(0, left));
+                    else if (right > sv.HorizontalOffset + sv.ViewportWidth)
+                        sv.ScrollToHorizontalOffset(Math.Min(sv.ScrollableWidth, right - sv.ViewportWidth));
+                }
+                catch { }
+            }), DispatcherPriority.Loaded);
         }
 
         private void OnTabListClick(object sender, RoutedEventArgs e)

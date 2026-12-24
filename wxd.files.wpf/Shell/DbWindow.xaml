@@ -199,6 +199,7 @@
             <!-- 右：多页签工作区（右上角叠加页签列表与新建按钮） -->
             <Grid Grid.Column="2">
                 <TabControl x:Name="tabsMain" Style="{StaticResource TkToolTabs}"
+                            Padding="0,0,62,0"
                             Background="{DynamicResource Tk.Window}"
                             SelectionChanged="OnTabSelectionChanged"
                             AutomationProperties.AutomationId="dbMainTabs" />

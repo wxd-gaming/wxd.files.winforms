@@ -53,6 +53,8 @@ namespace wxd.files.winforms
         public bool SupportsSql { get; init; } = true;
         public bool SupportsTableEditing { get; init; } = true;
         public bool SupportsTableDesign { get; init; }
+        /// <summary>能否在界面里把视图定义改写为 CREATE OR REPLACE VIEW（目前仅 MySQL/MariaDB 语法可用）。</summary>
+        public bool SupportsViewSourceEdit { get; init; }
         public bool SupportsUsers { get; init; }
         public bool SupportsProcessList { get; init; }
         public bool SupportsBackup { get; init; }
@@ -96,6 +98,7 @@ namespace wxd.files.winforms
             QuoteStyle = DbIdentifierQuoteStyle.Backtick,
             Dialect = DbSqlDialect.MySql,
             SupportsTableDesign = true,
+            SupportsViewSourceEdit = true,
             SupportsUsers = true,
             SupportsProcessList = true,
             SupportsBackup = true,
@@ -132,7 +135,7 @@ namespace wxd.files.winforms
             QuoteStyle = DbIdentifierQuoteStyle.DoubleQuote,
             Dialect = DbSqlDialect.Sqlite,
             SupportsTableEditing = true,
-            SupportsTableDesign = false,
+            SupportsTableDesign = true,
             SupportsCreateNamespace = false,
             SupportsDropNamespace = false,
             SupportsCharsetOptions = false,
@@ -163,7 +166,7 @@ namespace wxd.files.winforms
             QuoteStyle = DbIdentifierQuoteStyle.DoubleQuote,
             Dialect = DbSqlDialect.PostgreSql,
             SupportsTableEditing = true,
-            SupportsTableDesign = false,
+            SupportsTableDesign = true,
             SupportsCreateNamespace = true,
             SupportsDropNamespace = true,
             SupportsCharsetOptions = false,
@@ -194,7 +197,7 @@ namespace wxd.files.winforms
             QuoteStyle = DbIdentifierQuoteStyle.Bracket,
             Dialect = DbSqlDialect.SqlServer,
             SupportsTableEditing = true,
-            SupportsTableDesign = false,
+            SupportsTableDesign = true,
             SupportsCreateNamespace = true,
             SupportsDropNamespace = true,
             SupportsCharsetOptions = false,

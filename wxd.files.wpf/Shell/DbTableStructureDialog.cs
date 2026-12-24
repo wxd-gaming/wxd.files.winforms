@@ -66,17 +66,7 @@ namespace wxd.files.wpf
         private static readonly string[] ReferentialActionValues =
             { "RESTRICT", "CASCADE", "SET NULL", "NO ACTION" };
 
-        /// <summary>列类型候选：整数 → 数值 → 字符串 → 二进制 → 日期时间 → 其他（MySQL/MariaDB 常用类型）。</summary>
-        private static readonly string[] ColumnTypes =
-        {
-            "int", "bigint", "smallint", "tinyint", "mediumint", "bit", "bool",
-            "decimal", "float", "double",
-            "varchar", "char", "text", "tinytext", "mediumtext", "longtext",
-            "varbinary", "binary", "blob", "tinyblob", "mediumblob", "longblob",
-            "enum", "set", "json", "uuid",
-            "date", "datetime", "timestamp", "time", "year"
-        };
-
+        private readonly IReadOnlyList<string> _columnTypes;
         private readonly DbSession _session;
         private readonly string _database;
         private readonly string _table;
@@ -88,6 +78,7 @@ namespace wxd.files.wpf
         private readonly List<ColumnEditRow> _columnRows = new();
         private readonly List<IndexEditRow> _indexRows = new();
         private readonly List<ForeignKeyEditRow> _fkRows = new();
+        private List<DbSchemaSqlItem> _schemaObjects = new();
 
         private readonly TabControl _tabs = new();
         private readonly StackPanel _colsPanel = new() { Orientation = Orientation.Vertical };
@@ -122,6 +113,7 @@ namespace wxd.files.wpf
             _database = database;
             _table = table;
             _setStatus = setStatus;
+            _columnTypes = DbTableDdlBuilder.GetColumnTypes(session.Kind);
 
             Title = $"表结构 - {database}.{table}";
             Width = 1120;
@@ -463,7 +455,7 @@ namespace wxd.files.wpf
         }
 
         /// <summary>类型输入框：可下拉候选，输入即过滤；候选里只放基础类型名，长度/精度由用户补在括号里。</summary>
-        private static ComboBox MakeTypeCombo(string text, string tooltip)
+        private ComboBox MakeTypeCombo(string text, string tooltip)
         {
             var cb = new ComboBox
             {
@@ -479,13 +471,13 @@ namespace wxd.files.wpf
             cb.SetResourceReference(FrameworkElement.StyleProperty, "TkCombo");
             cb.SetResourceReference(Control.FontFamilyProperty, "Tk.Font");
             cb.SetResourceReference(Control.FontSizeProperty, "Tk.FontSize");
-            cb.ItemsSource = ColumnTypes.ToList();
+            cb.ItemsSource = _columnTypes.ToList();
             cb.Text = text ?? "";
-            AttachTypeFilter(cb, text ?? "");
+            AttachTypeFilter(cb, text ?? "", _columnTypes);
             return cb;
         }
 
-        private static void AttachTypeFilter(ComboBox cb, string initialText)
+        private static void AttachTypeFilter(ComboBox cb, string initialText, IReadOnlyList<string> allTypes)
         {
             bool updating = false;
             bool scheduled = false;
@@ -539,7 +531,7 @@ namespace wxd.files.wpf
                     int caret = edit.CaretIndex;
                     lastWasSelection = false;
                     keepText = typed;
-                    SetItems(MatchColumnTypes(typed));
+                    SetItems(MatchColumnTypes(typed, allTypes));
                     RestoreText(typed, caret);
                     if (cb.IsKeyboardFocusWithin) cb.IsDropDownOpen = true;
                 }));
@@ -557,7 +549,7 @@ namespace wxd.files.wpf
             void RestoreAllTypes()
             {
                 if (updating || !lastWasSelection) return;
-                SetItems(ColumnTypes);
+                SetItems(allTypes);
                 RestoreText(keepText, keepText.Length);
             }
 
@@ -604,25 +596,25 @@ namespace wxd.files.wpf
             };
         }
 
-        private static List<string> MatchColumnTypes(string keyword)
+        private static List<string> MatchColumnTypes(string keyword, IReadOnlyList<string> allTypes)
         {
-            if (string.IsNullOrWhiteSpace(keyword)) return ColumnTypes.ToList();
+            if (string.IsNullOrWhiteSpace(keyword)) return allTypes.ToList();
             string kw = keyword.Trim();
-            var hit = RankTypes(kw);
+            var hit = RankTypes(kw, allTypes);
             if (hit.Count == 0)
             {
                 int p = kw.IndexOf('(');
-                if (p > 0) hit = RankTypes(kw[..p].Trim());
+                if (p > 0) hit = RankTypes(kw[..p].Trim(), allTypes);
             }
             // 没有命中时回退全量，避免下拉一片空白
-            return hit.Count > 0 ? hit : ColumnTypes.ToList();
+            return hit.Count > 0 ? hit : allTypes.ToList();
         }
 
-        private static List<string> RankTypes(string keyword)
+        private static List<string> RankTypes(string keyword, IReadOnlyList<string> allTypes)
         {
             var starts = new List<string>();
             var contains = new List<string>();
-            foreach (string t in ColumnTypes)
+            foreach (string t in allTypes)
             {
                 if (t.StartsWith(keyword, StringComparison.OrdinalIgnoreCase)) starts.Add(t);
                 else if (t.Contains(keyword, StringComparison.OrdinalIgnoreCase)) contains.Add(t);
@@ -677,18 +669,34 @@ namespace wxd.files.wpf
         private ColumnEditRow CreateColumnRow(DbColumnInfo? original)
         {
             var row = new ColumnEditRow { Original = original };
+            bool isSqlite = _session.Kind == DbProviderKind.Sqlite;
+            string autoTip = _session.Kind switch
+            {
+                DbProviderKind.Sqlite => "AUTOINCREMENT（仅单列 INTEGER 主键）",
+                DbProviderKind.PostgreSql => "自增（GENERATED BY DEFAULT AS IDENTITY，仅整数类型）",
+                DbProviderKind.SqlServer => "自增（IDENTITY，仅整数类型且不允许 NULL）",
+                _ => "AUTO_INCREMENT"
+            };
             row.NameEdit = MakeCellEdit(original?.Name ?? "", "列名");
-            row.TypeEdit = MakeTypeCombo(original?.ColumnType ?? "varchar(100)",
+            string defaultType = _session.Kind == DbProviderKind.Sqlite ? "text" : "varchar(100)";
+            row.TypeEdit = MakeTypeCombo(original?.ColumnType ?? defaultType,
                 "类型：可下拉选择，输入即过滤；如 int、bigint、varchar(100)、decimal(10,2)、datetime、text");
             row.NullCheck = MakeCellCheck(original?.AllowNull ?? true, "允许 NULL");
             row.PkCheck = MakeCellCheck(original?.IsPrimaryKey ?? false, "主键");
-            row.AutoCheck = MakeCellCheck(original?.IsAutoIncrement ?? false, "AUTO_INCREMENT");
+            row.AutoCheck = MakeCellCheck(original?.IsAutoIncrement ?? false, autoTip);
             string defText = original != null && original.HasDefault
                 ? (original.DefaultValue.Length == 0 ? "''" : original.DefaultValue)
                 : "";
             row.DefaultEdit = MakeCellEdit(defText,
                 "默认值：留空=无默认；字符串自动加引号；CURRENT_TIMESTAMP 等函数原样；可用 '' 表示空字符串");
             row.CommentEdit = MakeCellEdit(original?.Comment ?? "", "列注释");
+            if (isSqlite)
+            {
+                // SQLite 没有列注释，禁用输入并忽略该字段，避免误以为会保存
+                row.CommentEdit.IsEnabled = false;
+                row.CommentEdit.Text = "";
+                row.CommentEdit.ToolTip = "SQLite 不支持列注释";
+            }
 
             row.IndexText = new TextBlock
             {
@@ -966,7 +974,7 @@ namespace wxd.files.wpf
             if (row.Original != null)
             {
                 if (Alert.ShowConfirm(this,
-                        $"从设计中移除已有列“{row.Original.Name}”？\n点击“应用修改”后将执行 DROP COLUMN，并删除该列数据。",
+                        $"从设计中移除已有列“{row.Original.Name}”？\n点击“应用修改”后会删除该列及其数据，此操作不可撤销。",
                         "删除列") != MessageBoxResult.Yes)
                     return;
             }
@@ -1000,7 +1008,7 @@ namespace wxd.files.wpf
             if (row.Original != null)
             {
                 if (Alert.ShowConfirm(this,
-                        $"从设计中移除索引“{row.Original.Name}”？\n点击“应用修改”后将执行 DROP INDEX。",
+                        $"从设计中移除索引“{row.Original.Name}”？\n点击“应用修改”后将删除该索引（若为约束索引会同时删除对应约束）。",
                         "删除索引") != MessageBoxResult.Yes)
                     return;
             }
@@ -1073,7 +1081,7 @@ namespace wxd.files.wpf
             if (row.Original != null)
             {
                 if (Alert.ShowConfirm(this,
-                        $"从设计中移除外键“{row.Original.Name}”？\n点击“应用修改”后将执行 DROP FOREIGN KEY。",
+                        $"从设计中移除外键“{row.Original.Name}”？\n点击“应用修改”后将删除该外键约束。",
                         "删除外键") != MessageBoxResult.Yes)
                     return;
             }
@@ -1143,8 +1151,19 @@ namespace wxd.files.wpf
             _originalIndexes.AddRange(indexes);
             _originalForeignKeys.Clear();
             _originalForeignKeys.AddRange(fks);
+            try
+            {
+                _schemaObjects = await _session.GetTableSchemaObjectsAsync(_database, _table);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch
+            {
+                // 仅 SQLite 重建表需要建表/索引/触发器 SQL，读取失败不阻断基本编辑
+                _schemaObjects = new List<DbSchemaSqlItem>();
+            }
             RebuildColumnRows(cols);
-            RebuildIndexRows(indexes.Where(i => !i.Primary));
+            // SQLite 的自动索引（UNIQUE 约束）与主键单独维护，不在索引页签里直接编辑
+            RebuildIndexRows(indexes.Where(i => !i.Primary && !i.AutoCreated));
             RebuildForeignKeyRows(fks);
         }
 
@@ -1198,7 +1217,12 @@ namespace wxd.files.wpf
                 ColumnsText = r.ColumnsEdit.Text
             }).ToList();
             return DbTableDdlBuilder.BuildAlterTable(_database, _table, _originalColumns, cols,
-                _originalIndexes, idxs, _originalForeignKeys, FkEdits());
+                _originalIndexes, idxs, _originalForeignKeys, FkEdits(), new DbTableDesignContext
+                {
+                    Kind = _session.Kind,
+                    ServerVersion = _session.ServerVersion ?? "",
+                    SchemaObjects = _schemaObjects
+                });
         }
 
         private List<DbForeignKeyEdit> FkEdits()
@@ -1237,7 +1261,8 @@ namespace wxd.files.wpf
                 SetDialogStatus("没有需要应用的修改", false);
                 return;
             }
-            if (!DbDdlDialog.Confirm(this, $"确认执行表结构修改 - {_database}.{_table}", build.Sql, "执行修改"))
+            if (!DbDdlDialog.Confirm(this, $"确认执行表结构修改 - {_database}.{_table}", build.Sql, "执行修改",
+                    string.IsNullOrWhiteSpace(build.Note) ? null : build.Note))
                 return;
 
             _busy = true;
@@ -1245,7 +1270,7 @@ namespace wxd.files.wpf
             SetDialogStatus("正在执行 DDL…", false);
             try
             {
-                await _session.ExecuteSqlAsync(build.Sql, 10);
+                await _session.ExecuteTableDdlAsync(build);
                 Modified = true;
                 _setStatus?.Invoke($"表结构已更新：{_database}.{_table}", false);
                 try

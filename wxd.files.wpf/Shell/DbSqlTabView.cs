@@ -143,6 +143,8 @@ namespace wxd.files.wpf
             toolbarBorder.SetResourceReference(Border.BackgroundProperty, "Tk.Chrome");
             toolbarBorder.SetResourceReference(Border.BorderBrushProperty, "Tk.Divider");
             var toolbarGrid = new Grid();
+            toolbarGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            toolbarGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             toolbarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             toolbarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var leftScroll = new ScrollViewer
@@ -244,19 +246,30 @@ namespace wxd.files.wpf
             btnMore.Click += (_, e) => ShowMoreMenu(btnMore);
             left.Children.Add(btnMore);
             leftScroll.Content = left;
+            Grid.SetRow(leftScroll, 0);
             Grid.SetColumn(leftScroll, 0);
+            Grid.SetColumnSpan(leftScroll, 2);
             toolbarGrid.Children.Add(leftScroll);
 
-            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _cboConnection = ToolUi.MakeCombo(150, new Thickness(0, 0, 6, 0));
+            // 连接/数据库选择器独占第二行，避免与左侧工具按钮互相遮挡
+            var right = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            _cboConnection = ToolUi.MakeCombo(170, new Thickness(0, 0, 6, 0));
             AutomationProperties.SetAutomationId(_cboConnection, "dbSqlConnection");
             _cboConnection.SelectionChanged += OnConnectionChanged;
             right.Children.Add(_cboConnection);
-            _cboDatabase = ToolUi.MakeCombo(150, new Thickness(0));
+            _cboDatabase = ToolUi.MakeCombo(170, new Thickness(0));
             AutomationProperties.SetAutomationId(_cboDatabase, "dbSqlDatabase");
             _cboDatabase.SelectionChanged += OnDatabaseChanged;
             right.Children.Add(_cboDatabase);
-            Grid.SetColumn(right, 1);
+            Grid.SetRow(right, 1);
+            Grid.SetColumn(right, 0);
+            Grid.SetColumnSpan(right, 2);
             toolbarGrid.Children.Add(right);
             toolbarBorder.Child = toolbarGrid;
             Grid.SetRow(toolbarBorder, 0);

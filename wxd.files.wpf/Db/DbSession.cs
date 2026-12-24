@@ -37,6 +37,7 @@ namespace wxd.files.winforms
         public bool SupportsSql => Provider.SupportsSql;
         public bool SupportsTableEditing => Provider.SupportsTableEditing;
         public bool SupportsTableDesign => Provider.SupportsTableDesign;
+        public bool SupportsViewSourceEdit => Provider.SupportsViewSourceEdit;
         public bool SupportsUsers => Provider.SupportsUsers;
         public bool SupportsProcessList => Provider.SupportsProcessList;
         public bool SupportsBackup => Provider.SupportsBackup;
@@ -92,6 +93,10 @@ namespace wxd.files.winforms
             CancellationToken ct = default);
         public abstract Task<string> GetTableDdlAsync(string database, string table, bool isView,
             CancellationToken ct = default);
+        /// <summary>与表关联的建表 / 索引 / 触发器 SQL（SQLite 重建表时用于保留索引与触发器）；其它数据库返回空表。</summary>
+        public virtual Task<List<DbSchemaSqlItem>> GetTableSchemaObjectsAsync(string database, string table,
+            CancellationToken ct = default)
+            => Task.FromResult(new List<DbSchemaSqlItem>());
         public abstract Task<string> GetDatabaseDdlAsync(string database, CancellationToken ct = default);
         public abstract Task<DbQueryResult> QueryTableAsync(string database, string table,
             IReadOnlyList<string>? columns, string? where, string? orderBy, int page, int pageSize,
@@ -141,6 +146,23 @@ namespace wxd.files.winforms
             string text = (sql ?? "").Trim();
             if (text.Length == 0) throw new InvalidOperationException("请输入要执行的 SQL 语句");
             return await ExecuteStatementsAsync(new[] { text }, maxRows, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// 执行表结构设计器生成的 DDL：默认按语句拆分执行；SQLite 重建表由 DbAdoSession 覆盖，
+        /// 负责关闭/恢复外键检查、事务包裹、自增值保留与外键一致性校验。
+        /// </summary>
+        public virtual async Task ExecuteTableDdlAsync(DbDdlBuildResult build, CancellationToken ct = default)
+        {
+            if (!build.Success) throw new InvalidOperationException(build.Error);
+            if (build.Statements.Count == 0)
+            {
+                await ExecuteSqlAsync(build.Sql, 10, ct).ConfigureAwait(false);
+                return;
+            }
+            // 结构化语句（如触发器内部含分号）必须整条执行，不能再按分号拆分
+            foreach (string statement in build.Statements)
+                await ExecuteRawAsync(statement, 10, ct).ConfigureAwait(false);
         }
 
         private async Task<DbExecutionResult> ExecuteStatementsAsync(IReadOnlyList<string> parts, int maxRows,

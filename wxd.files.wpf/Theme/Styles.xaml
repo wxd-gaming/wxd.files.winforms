@@ -1196,8 +1196,15 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <Border Grid.Row="0" Background="{DynamicResource Tk.Window}"
+                                Padding="{TemplateBinding Padding}"
+                                ClipToBounds="True"
                                 Panel.ZIndex="1">
-                            <StackPanel Orientation="Horizontal" IsItemsHost="True" />
+                            <ScrollViewer x:Name="PART_HeaderScroll"
+                                          HorizontalScrollBarVisibility="Hidden"
+                                          VerticalScrollBarVisibility="Disabled"
+                                          Focusable="False">
+                                <StackPanel Orientation="Horizontal" IsItemsHost="True" />
+                            </ScrollViewer>
                         </Border>
                         <ContentPresenter Grid.Row="1" x:Name="PART_SelectedContentHost"
                                           HorizontalAlignment="Stretch" VerticalAlignment="Stretch"

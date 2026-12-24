@@ -45,15 +45,40 @@ namespace wxd.files.winforms
     {
         public string Sql { get; set; } = "";
         public string Error { get; set; } = "";
+        /// <summary>确认框提示（备份提醒、重建表说明等）；为空时由确认框使用默认提示。</summary>
+        public string Note { get; set; } = "";
+        /// <summary>结构化语句列表；非空时由会话层逐条执行（SQLite 重建表会走事务 + 外键开关 + 自增值保留），不能按分号拆分。</summary>
+        public List<string> Statements { get; } = new();
+        public DbDdlExecutionMode Mode { get; set; } = DbDdlExecutionMode.SplitSql;
+        public string SqliteDatabase { get; set; } = "";
+        public string SqliteTable { get; set; } = "";
+        public bool SqliteAutoIncrement { get; set; }
         public bool Success => Error.Length == 0;
         public bool HasChanges => Sql.Length > 0;
     }
 
+    internal enum DbDdlExecutionMode
+    {
+        /// <summary>按分号拆分后逐条执行（MySQL / PostgreSQL / SQL Server / SQLite 简单 ALTER）。</summary>
+        SplitSql,
+        /// <summary>SQLite 整表重建：结构化语句 + 事务 + 外键检查开关 + 序列保留。</summary>
+        SqliteRebuild
+    }
+
+    /// <summary>表结构设计器的方言与附加元数据。</summary>
+    internal sealed class DbTableDesignContext
+    {
+        public DbProviderKind Kind { get; set; } = DbProviderKind.MySql;
+        public string ServerVersion { get; set; } = "";
+        public IReadOnlyList<DbSchemaSqlItem> SchemaObjects { get; set; } = Array.Empty<DbSchemaSqlItem>();
+    }
+
     /// <summary>
-    /// 由原始元数据与编辑结果生成 MySQL ALTER TABLE DDL（列增删改 / 主键 / 普通索引 / 外键）。
-    /// 除重建外键外，其余子句合并为一条 ALTER TABLE；外键的 DROP 与 ADD 分两条语句，保证预览与实际执行一致。
+    /// 由原始元数据与编辑结果生成各数据库方言的表结构修改 DDL（列 / 主键 / 索引 / 外键）。
+    /// MySQL 沿用合并 ALTER + 外键分条；PostgreSQL / SQL Server 逐条生成；SQLite 简单变更直接 ALTER，
+    /// 复杂变更生成官方推荐的重建表流程（由 DbSession.ExecuteTableDdlAsync 在事务中执行）。
     /// </summary>
-    internal static class DbTableDdlBuilder
+    internal static partial class DbTableDdlBuilder
     {
         private static readonly Regex NumericDefaultRegex =
             new(@"^[+-]?\d+(\.\d+)?$", RegexOptions.CultureInvariant);
@@ -65,7 +90,79 @@ namespace wxd.files.winforms
         private static readonly string[] ReferentialAction =
             { "RESTRICT", "CASCADE", "SET NULL", "NO ACTION" };
 
+        /// <summary>函数/表达式默认值：如 getdate()、now()、nextval('seq'::regclass)。</summary>
+        private static readonly Regex FunctionDefaultRegex =
+            new(@"^[A-Za-z_][A-Za-z0-9_]*\s*\([^;]*\)$", RegexOptions.CultureInvariant);
+
+        private static readonly string[] MySqlColumnTypes =
+        {
+            "int", "bigint", "smallint", "tinyint", "mediumint", "bit", "bool",
+            "decimal", "float", "double",
+            "varchar", "char", "text", "tinytext", "mediumtext", "longtext",
+            "varbinary", "binary", "blob", "tinyblob", "mediumblob", "longblob",
+            "enum", "set", "json", "uuid",
+            "date", "datetime", "timestamp", "time", "year"
+        };
+
+        private static readonly string[] SqliteColumnTypes =
+        {
+            "integer", "bigint", "smallint", "tinyint", "int",
+            "text", "varchar(100)", "char(10)", "clob",
+            "real", "double", "float", "numeric", "decimal(10,2)",
+            "blob", "boolean", "date", "datetime", "timestamp", "json"
+        };
+
+        private static readonly string[] PostgreSqlColumnTypes =
+        {
+            "integer", "bigint", "smallint", "boolean",
+            "numeric(10,2)", "real", "double precision",
+            "character varying(100)", "varchar(100)", "character(10)", "char(10)", "text",
+            "bytea", "uuid", "json", "jsonb",
+            "date", "time", "timestamp", "timestamp with time zone", "interval"
+        };
+
+        private static readonly string[] SqlServerColumnTypes =
+        {
+            "int", "bigint", "smallint", "tinyint", "bit",
+            "decimal(10,2)", "numeric(10,2)", "float", "real", "money",
+            "varchar(100)", "nvarchar(100)", "char(10)", "nchar(10)", "text",
+            "varbinary(100)", "binary(10)", "image", "uniqueidentifier",
+            "date", "datetime", "datetime2", "smalldatetime", "time", "xml"
+        };
+
+        public static IReadOnlyList<string> GetColumnTypes(DbProviderKind kind) => kind switch
+        {
+            DbProviderKind.Sqlite => SqliteColumnTypes,
+            DbProviderKind.PostgreSql => PostgreSqlColumnTypes,
+            DbProviderKind.SqlServer => SqlServerColumnTypes,
+            _ => MySqlColumnTypes
+        };
+
         public static DbDdlBuildResult BuildAlterTable(
+            string database, string table,
+            IReadOnlyList<DbColumnInfo> originalColumns,
+            IReadOnlyList<DbColumnEdit> editedColumns,
+            IReadOnlyList<DbIndexInfo> originalIndexes,
+            IReadOnlyList<DbIndexEdit> editedIndexes,
+            IReadOnlyList<DbForeignKeyInfo> originalForeignKeys,
+            IReadOnlyList<DbForeignKeyEdit> editedForeignKeys,
+            DbTableDesignContext? context = null)
+        {
+            var ctx = context ?? new DbTableDesignContext();
+            return ctx.Kind switch
+            {
+                DbProviderKind.Sqlite => BuildSqliteAlterTable(database, table, originalColumns, editedColumns,
+                    originalIndexes, editedIndexes, originalForeignKeys, editedForeignKeys, ctx),
+                DbProviderKind.PostgreSql => BuildPostgreSqlAlterTable(database, table, originalColumns, editedColumns,
+                    originalIndexes, editedIndexes, originalForeignKeys, editedForeignKeys),
+                DbProviderKind.SqlServer => BuildSqlServerAlterTable(database, table, originalColumns, editedColumns,
+                    originalIndexes, editedIndexes, originalForeignKeys, editedForeignKeys),
+                _ => BuildMySqlAlterTable(database, table, originalColumns, editedColumns,
+                    originalIndexes, editedIndexes, originalForeignKeys, editedForeignKeys)
+            };
+        }
+
+        private static DbDdlBuildResult BuildMySqlAlterTable(
             string database, string table,
             IReadOnlyList<DbColumnInfo> originalColumns,
             IReadOnlyList<DbColumnEdit> editedColumns,
@@ -483,6 +580,17 @@ namespace wxd.files.winforms
         }
 
         private static string? FormatIndexColumns(string columnsText, out string error)
+            => FormatIndexColumnsCore(columnsText, Quote, null, out error);
+
+        private static string? FormatIndexColumns(string columnsText, DbProviderKind kind, out string error)
+            => FormatIndexColumnsCore(columnsText, id => QuoteFor(kind, id), null, out error);
+
+        private static string? FormatIndexColumns(string columnsText, DbProviderKind kind,
+            IReadOnlyDictionary<string, string>? renameMap, out string error)
+            => FormatIndexColumnsCore(columnsText, id => QuoteFor(kind, id), renameMap, out error);
+
+        private static string? FormatIndexColumnsCore(string columnsText, Func<string, string> quote,
+            IReadOnlyDictionary<string, string>? renameMap, out string error)
         {
             error = "";
             var parts = columnsText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -519,7 +627,9 @@ namespace wxd.files.winforms
                     error = "索引列后缀包含非法字符";
                     return null;
                 }
-                formatted.Add(Quote(name) + suffix);
+                if (renameMap != null && renameMap.TryGetValue(name, out string? mapped) && mapped.Length > 0)
+                    name = mapped;
+                formatted.Add(quote(name) + suffix);
             }
             if (formatted.Count == 0)
             {
@@ -527,6 +637,358 @@ namespace wxd.files.winforms
                 return null;
             }
             return string.Join(", ", formatted);
+        }
+
+        // ==================== 多方言共享辅助 ====================
+
+        private static string QuoteFor(DbProviderKind kind, string identifier)
+            => DbIdentifierQuoting.Quote(identifier, DbProviderCatalog.ByKind(kind).QuoteStyle);
+
+        private static string EscapeFor(DbProviderKind kind, string text)
+            => DbIdentifierQuoting.EscapeString(text, kind);
+
+        private static int MaxIdentifierLength(DbProviderKind kind) => kind switch
+        {
+            DbProviderKind.PostgreSql => 63,
+            DbProviderKind.SqlServer => 128,
+            _ => 64
+        };
+
+        private static bool HasIllegalTypeChars(string text)
+            => text.Contains(';') || text.Contains('\n') || text.Contains('\r');
+
+        /// <summary>新方言共用的列校验与规范化；MySQL 保持原有校验逻辑不动。</summary>
+        private static bool PrepareColumnsForDialect(IReadOnlyList<DbColumnEdit> editedColumns,
+            DbDdlBuildResult result, DbProviderKind kind)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int autoCount = 0;
+            int maxLen = MaxIdentifierLength(kind);
+            foreach (var col in editedColumns)
+            {
+                col.Name = (col.Name ?? "").Trim();
+                col.ColumnType = (col.ColumnType ?? "").Trim();
+                col.DefaultValue = (col.DefaultValue ?? "").Trim();
+                col.Comment = (col.Comment ?? "").Trim();
+                if (col.Name.Length == 0)
+                {
+                    result.Error = "存在未填写列名的列";
+                    return false;
+                }
+                if (col.Name.Length > maxLen)
+                {
+                    result.Error = $"列名过长（最多 {maxLen} 字符）：{col.Name}";
+                    return false;
+                }
+                if (col.ColumnType.Length == 0)
+                {
+                    result.Error = $"列“{col.Name}”未填写类型";
+                    return false;
+                }
+                if (HasIllegalTypeChars(col.ColumnType))
+                {
+                    result.Error = $"列“{col.Name}”的类型包含非法字符（分号/换行）";
+                    return false;
+                }
+                if (col.ColumnType.Contains("--") || col.ColumnType.Contains("/*") || col.ColumnType.Contains("*/"))
+                {
+                    result.Error = $"列“{col.Name}”的类型包含非法注释符号";
+                    return false;
+                }
+                if (!seen.Add(col.Name))
+                {
+                    result.Error = $"列名重复：{col.Name}";
+                    return false;
+                }
+                if (col.AutoIncrement) autoCount++;
+            }
+            if (autoCount > 1)
+            {
+                result.Error = "一张表只能有一列自增/标识列";
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>新方言共用的索引编辑校验与规范化。</summary>
+        private static bool PrepareIndexEdits(IReadOnlyList<DbIndexEdit> editedIndexes, DbDdlBuildResult result,
+            DbProviderKind kind)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var idx in editedIndexes)
+            {
+                idx.Name = (idx.Name ?? "").Trim();
+                idx.ColumnsText = (idx.ColumnsText ?? "").Trim();
+                if (idx.Name.Length == 0)
+                {
+                    result.Error = "存在未填写索引名的索引";
+                    return false;
+                }
+                if (idx.Name.Length > MaxIdentifierLength(kind))
+                {
+                    result.Error = $"索引名过长（最多 {MaxIdentifierLength(kind)} 字符）：{idx.Name}";
+                    return false;
+                }
+                if (string.Equals(idx.Name, "PRIMARY", StringComparison.OrdinalIgnoreCase))
+                {
+                    result.Error = "索引名 PRIMARY 由主键管理，请在“列”页签勾选主键";
+                    return false;
+                }
+                if (kind == DbProviderKind.Sqlite &&
+                    idx.Name.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase))
+                {
+                    result.Error = $"索引名“{idx.Name}”使用了 SQLite 保留前缀 sqlite_";
+                    return false;
+                }
+                if (idx.ColumnsText.Length == 0)
+                {
+                    result.Error = $"索引“{idx.Name}”未填写列";
+                    return false;
+                }
+                if (idx.ColumnsText.Contains(';') || idx.ColumnsText.Contains('\n') || idx.ColumnsText.Contains('\r'))
+                {
+                    result.Error = $"索引“{idx.Name}”的列包含非法字符（分号/换行）";
+                    return false;
+                }
+                if (!seen.Add(idx.Name))
+                {
+                    result.Error = $"索引名重复：{idx.Name}";
+                    return false;
+                }
+                string? formatted = FormatIndexColumns(idx.ColumnsText, kind, out string colErr);
+                if (formatted == null)
+                {
+                    result.Error = $"索引“{idx.Name}”：{colErr}";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>新方言共用的外键编辑校验与规范化。</summary>
+        private static bool PrepareForeignKeyEdits(IReadOnlyList<DbForeignKeyEdit> editedForeignKeys,
+            IReadOnlyList<DbColumnEdit> editedColumns, string database, DbDdlBuildResult result,
+            DbProviderKind kind, bool allowEmptyReferencedColumns = false)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var fk in editedForeignKeys)
+            {
+                fk.Name = (fk.Name ?? "").Trim();
+                fk.ColumnsText = (fk.ColumnsText ?? "").Trim();
+                fk.ReferencedDatabase = (fk.ReferencedDatabase ?? "").Trim();
+                fk.ReferencedTable = (fk.ReferencedTable ?? "").Trim();
+                fk.ReferencedColumnsText = (fk.ReferencedColumnsText ?? "").Trim();
+                fk.OnDelete = NormalizeReferAction(fk.OnDelete);
+                fk.OnUpdate = NormalizeReferAction(fk.OnUpdate);
+                if (fk.Name.Length == 0)
+                {
+                    result.Error = "存在未填写名的外键";
+                    return false;
+                }
+                if (fk.Name.Length > MaxIdentifierLength(kind))
+                {
+                    result.Error = $"外键名过长（最多 {MaxIdentifierLength(kind)} 字符）：{fk.Name}";
+                    return false;
+                }
+                if (fk.ColumnsText.Length == 0)
+                {
+                    result.Error = $"外键“{fk.Name}”未填写本表列";
+                    return false;
+                }
+                if (fk.ReferencedTable.Length == 0)
+                {
+                    result.Error = $"外键“{fk.Name}”未填写引用表";
+                    return false;
+                }
+                if (!allowEmptyReferencedColumns && fk.ReferencedColumnsText.Length == 0)
+                {
+                    result.Error = $"外键“{fk.Name}”未填写引用列";
+                    return false;
+                }
+                if (fk.OnDelete.Length == 0 || fk.OnUpdate.Length == 0)
+                {
+                    result.Error = $"外键“{fk.Name}”的级联动作只支持 {string.Join(" / ", ReferentialAction)}";
+                    return false;
+                }
+                if (!seen.Add(fk.Name))
+                {
+                    result.Error = $"外键名重复：{fk.Name}";
+                    return false;
+                }
+                if (string.Equals(fk.ReferencedDatabase, database, StringComparison.OrdinalIgnoreCase))
+                    fk.ReferencedDatabase = "";
+                if (kind == DbProviderKind.Sqlite && fk.ReferencedDatabase.Length > 0)
+                {
+                    result.Error = $"SQLite 外键“{fk.Name}”只能引用当前数据库内的表";
+                    return false;
+                }
+                if (fk.ReferencedDatabase.Length > 0 && !IsPlainIdentifier(fk.ReferencedDatabase))
+                {
+                    result.Error = $"外键“{fk.Name}”的引用库名不合法：{fk.ReferencedDatabase}";
+                    return false;
+                }
+                string? localCols = FormatIndexColumns(fk.ColumnsText, kind, out string fkErr);
+                if (localCols == null)
+                {
+                    result.Error = $"外键“{fk.Name}”本表列：{fkErr}";
+                    return false;
+                }
+                if (fk.ReferencedColumnsText.Length > 0)
+                {
+                    string? refCols = FormatIndexColumns(fk.ReferencedColumnsText, kind, out fkErr);
+                    if (refCols == null)
+                    {
+                        result.Error = $"外键“{fk.Name}”引用列：{fkErr}";
+                        return false;
+                    }
+                    if (SplitColumns(fk.ColumnsText).Count != SplitColumns(fk.ReferencedColumnsText).Count)
+                    {
+                        result.Error = $"外键“{fk.Name}”的本表列数与引用列数不一致";
+                        return false;
+                    }
+                }
+                foreach (string part in SplitColumns(fk.ColumnsText))
+                {
+                    if (!editedColumns.Any(c => string.Equals(c.Name, part, StringComparison.OrdinalIgnoreCase) ||
+                                                (c.Original != null && string.Equals(c.Original.Name, part, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        result.Error = $"外键“{fk.Name}”引用了不存在的列：{part}";
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        /// <summary>校验新增或已改动的索引列在编辑后的表中存在；未改动的索引交给数据库在列重命名时自动维护。</summary>
+        private static bool ValidateChangedIndexColumns(IReadOnlyList<DbIndexEdit> editedIndexes,
+            IReadOnlyList<DbColumnEdit> editedColumns, DbDdlBuildResult result)
+        {
+            foreach (var idx in editedIndexes)
+            {
+                bool unchanged = idx.Original != null &&
+                                 string.Equals(idx.Original.Name, idx.Name, StringComparison.OrdinalIgnoreCase) &&
+                                 idx.Original.Unique == idx.Unique &&
+                                 string.Equals(NormalizeIndexColumns(idx.Original.ColumnsText),
+                                     NormalizeIndexColumns(idx.ColumnsText), StringComparison.OrdinalIgnoreCase);
+                if (unchanged) continue;
+                foreach (string part in SplitColumns(idx.ColumnsText))
+                {
+                    if (!editedColumns.Any(c => string.Equals(c.Name, part, StringComparison.OrdinalIgnoreCase) ||
+                                                (c.Original != null && string.Equals(c.Original.Name, part, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        result.Error = $"索引“{idx.Name}”引用了不存在的列：{part}";
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        /// <summary>把列清单里的旧列名按重命名映射换新名（保留 (前缀长度) / DESC 等后缀）。</summary>
+        private static string MapColumnNames(string columnsText, IReadOnlyDictionary<string, string>? renameMap)
+        {
+            if (renameMap == null || renameMap.Count == 0 || string.IsNullOrWhiteSpace(columnsText))
+                return columnsText;
+            var parts = columnsText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i].Trim();
+                int cut = part.IndexOfAny(new[] { '(', ' ' });
+                string name = cut > 0 ? part[..cut].Trim() : part;
+                string suffix = cut > 0 ? part[cut..].Trim() : "";
+                if (renameMap.TryGetValue(name, out string? mapped) && mapped.Length > 0)
+                    name = mapped;
+                parts[i] = suffix.Length > 0 ? name + suffix : name;
+            }
+            return string.Join(", ", parts);
+        }
+
+        private static Dictionary<string, string> BuildRenameMap(IReadOnlyList<DbColumnEdit> editedColumns)
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var col in editedColumns)
+            {
+                if (col.Original == null) continue;
+                if (!string.Equals(col.Original.Name, col.Name, StringComparison.Ordinal))
+                    map[col.Original.Name] = col.Name;
+            }
+            return map;
+        }
+
+        /// <summary>新方言默认值格式化：按方言处理字符串转义与常用函数/关键字表达式。</summary>
+        private static string? FormatDefaultFor(DbProviderKind kind, string? raw, out string error)
+        {
+            error = "";
+            string s = (raw ?? "").Trim();
+            if (s.Length == 0) return null;
+            if (s.Contains(';') || s.Contains('\n') || s.Contains('\r'))
+            {
+                error = "默认值包含非法字符（分号/换行）";
+                return null;
+            }
+            if (s.Equals("NULL", StringComparison.OrdinalIgnoreCase)) return "NULL";
+            if (IsQuotedLiteral(s, kind)) return s;
+            if (NumericDefaultRegex.IsMatch(s)) return s;
+            string upper = s.ToUpperInvariant();
+            if (upper is "TRUE" or "FALSE")
+                return s;
+            if (upper is "CURRENT_TIMESTAMP" or "CURRENT_DATE" or "CURRENT_TIME" or
+                "LOCALTIME" or "LOCALTIMESTAMP")
+                return kind == DbProviderKind.SqlServer ? "CURRENT_TIMESTAMP" : s;
+            if (kind == DbProviderKind.PostgreSql &&
+                upper is "CURRENT_USER" or "SESSION_USER" or "USER")
+                return s;
+            if (FunctionDefaultRegex.IsMatch(s)) return s;
+            if (s.StartsWith("(", StringComparison.Ordinal) && s.EndsWith(")", StringComparison.Ordinal))
+                return s;
+            if (kind == DbProviderKind.PostgreSql && s.Contains("::", StringComparison.Ordinal) &&
+                s.StartsWith("'", StringComparison.Ordinal))
+                return s;
+            return "'" + EscapeFor(kind, s) + "'";
+        }
+
+        private static bool IsQuotedLiteral(string s, DbProviderKind kind)
+        {
+            if (s.Length < 2) return false;
+            int start = 0;
+            if (kind == DbProviderKind.SqlServer && (s[0] == 'N' || s[0] == 'n') && s.Length >= 3 && s[1] == '\'')
+                start = 1;
+            if (s[start] != '\'' || s[^1] != '\'') return false;
+            for (int i = start + 1; i < s.Length - 1; i++)
+            {
+                if (s[i] != '\'') continue;
+                if (i + 1 < s.Length - 1 && s[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
+                return false; // 字符串内部出现未转义的单引号，说明不是单一字符串字面量
+            }
+            return true;
+        }
+
+        private static string ColumnDefaultForOutput(DbColumnEdit col, DbProviderKind kind, out string error)
+        {
+            error = "";
+            if (col.Original != null)
+            {
+                string origRaw = col.Original.HasDefault ? (col.Original.DefaultValue ?? "").Trim() : "";
+                string newRaw = (col.DefaultValue ?? "").Trim();
+                if (string.Equals(origRaw, newRaw, StringComparison.Ordinal))
+                {
+                    if (!col.Original.HasDefault) return "";
+                    // 原默认值直接沿用服务端返回文本，避免改变已有表达式语义
+                    return string.Equals(origRaw, "NULL", StringComparison.OrdinalIgnoreCase) ? "" : origRaw;
+                }
+            }
+            string? formatted = FormatDefaultFor(kind, col.DefaultValue, out string fmtErr);
+            if (fmtErr.Length > 0)
+            {
+                error = $"列“{col.Name}”：{fmtErr}";
+                return "";
+            }
+            return formatted ?? "";
         }
     }
 }

@@ -87,8 +87,9 @@ internal static class DbProviderLiveTests
             Check(failures, session.ServerVersion.Length > 0, "SQLite 版本号为空");
             Check(failures, string.Equals(session.CurrentDatabase, "main", StringComparison.OrdinalIgnoreCase),
                 "SQLite 初始库应为 main：" + session.CurrentDatabase);
-            Check(failures, session.SupportsSql && session.SupportsTableEditing && !session.SupportsTableDesign &&
-                            !session.SupportsUsers && !session.SupportsProcessList && !session.SupportsDump,
+            Check(failures, session.SupportsSql && session.SupportsTableEditing && session.SupportsTableDesign &&
+                            !session.SupportsViewSourceEdit && !session.SupportsUsers && !session.SupportsProcessList &&
+                            !session.SupportsDump,
                 "SQLite 能力开关不对");
 
             var ddl = await session.ExecuteSqlAsync(
@@ -199,6 +200,144 @@ internal static class DbProviderLiveTests
             }
             Check(failures, badMessage.Contains("第 1 条语句执行失败"),
                 "SQLite 错误语句应包装为中文失败信息：" + badMessage);
+
+            // ===== SQLite 表结构设计：原生 ALTER 与重建表 =====
+            await session.ExecuteRawAsync("DROP TABLE IF EXISTS audit", 1).ConfigureAwait(false);
+            await session.ExecuteSqlAsync(
+                "CREATE TABLE customers2 (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);" +
+                "CREATE TABLE audit (msg TEXT);" +
+                "CREATE TABLE design_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, " +
+                "amount REAL DEFAULT 0, customer_id INTEGER REFERENCES customers2(id) ON DELETE CASCADE);" +
+                "CREATE INDEX idx_design_orders_name ON design_orders(name);" +
+                "INSERT INTO customers2 (id, name) VALUES (1, '甲');" +
+                "INSERT INTO design_orders (name, amount, customer_id) VALUES ('alpha', 10.5, 1), ('beta', 20, 1), ('gamma', 30, 1);" +
+                "DELETE FROM design_orders WHERE id = 3;", 500).ConfigureAwait(false);
+            await session.ExecuteRawAsync(
+                "CREATE TRIGGER trg_design_orders_ai AFTER INSERT ON design_orders " +
+                "BEGIN INSERT INTO audit(msg) VALUES ('inserted'); END", 1).ConfigureAwait(false);
+
+            var dcols = await session.GetColumnsAsync("main", "design_orders").ConfigureAwait(false);
+            var didx = await session.GetIndexesAsync("main", "design_orders").ConfigureAwait(false);
+            var dfk = await session.GetForeignKeysAsync("main", "design_orders").ConfigureAwait(false);
+            var dschema = await session.GetTableSchemaObjectsAsync("main", "design_orders").ConfigureAwait(false);
+            var dedits = dcols.Select(c =>
+            {
+                var e = new DbColumnEdit
+                {
+                    Original = c,
+                    Name = c.Name,
+                    ColumnType = c.ColumnType,
+                    AllowNull = c.AllowNull,
+                    PrimaryKey = c.IsPrimaryKey,
+                    AutoIncrement = c.IsAutoIncrement,
+                    DefaultValue = c.HasDefault ? c.DefaultValue : "",
+                    Comment = ""
+                };
+                if (c.Name == "name") e.Name = "title";
+                if (c.Name == "amount")
+                {
+                    e.ColumnType = "NUMERIC";
+                    e.DefaultValue = "1.5";
+                }
+                return e;
+            }).ToList();
+            dedits.Add(new DbColumnEdit { Name = "note", ColumnType = "TEXT", AllowNull = true, DefaultValue = "" });
+            var didxEdits = didx.Where(i => !i.Primary && !i.AutoCreated).Select(i => new DbIndexEdit
+            {
+                Original = i, Name = i.Name, Unique = i.Unique, ColumnsText = i.ColumnsText
+            }).ToList();
+            var dfkEdits = dfk.Select(f => new DbForeignKeyEdit
+            {
+                Original = f, Name = f.Name, ColumnsText = f.ColumnsText,
+                ReferencedDatabase = f.ReferencedDatabase, ReferencedTable = f.ReferencedTable,
+                ReferencedColumnsText = f.ReferencedColumnsText, OnDelete = f.OnDelete, OnUpdate = f.OnUpdate
+            }).ToList();
+            var rebuild = DbTableDdlBuilder.BuildAlterTable("main", "design_orders", dcols, dedits,
+                didx, didxEdits, dfk, dfkEdits, new DbTableDesignContext
+                {
+                    Kind = DbProviderKind.Sqlite, ServerVersion = session.ServerVersion, SchemaObjects = dschema
+                });
+            Check(failures, rebuild.Success && rebuild.Mode == DbDdlExecutionMode.SqliteRebuild,
+                "SQLite 联调生成重建 DDL 失败：" + rebuild.Error);
+            if (rebuild.Success)
+            {
+                await session.ExecuteTableDdlAsync(rebuild).ConfigureAwait(false);
+                var afterCols = await session.GetColumnsAsync("main", "design_orders").ConfigureAwait(false);
+                Check(failures, afterCols.Any(c => c.Name == "title") && !afterCols.Any(c => c.Name == "name") &&
+                                afterCols.Any(c => c.Name == "note") && afterCols.Count == 5,
+                    "SQLite 重建后列不对：" + string.Join(",", afterCols.Select(c => c.Name + ":" + c.ColumnType)));
+                var amountCol = afterCols.FirstOrDefault(c => c.Name == "amount");
+                Check(failures, amountCol != null &&
+                                string.Equals(amountCol.ColumnType, "NUMERIC", StringComparison.OrdinalIgnoreCase) &&
+                                amountCol.HasDefault && amountCol.DefaultValue == "1.5",
+                    "SQLite 重建后 amount 定义不对：" +
+                    (amountCol == null ? "null" : amountCol.ColumnType + "/" + amountCol.DefaultValue));
+                var afterIdx = await session.GetIndexesAsync("main", "design_orders").ConfigureAwait(false);
+                Check(failures, afterIdx.Any(i => i.Name == "idx_design_orders_name" && i.Columns.Contains("title")),
+                    "SQLite 重建后索引未映射到新列名：" +
+                    string.Join(";", afterIdx.Select(i => i.Name + "(" + i.ColumnsText + ")")));
+                var afterFk = await session.GetForeignKeysAsync("main", "design_orders").ConfigureAwait(false);
+                Check(failures, afterFk.Any(f => f.Columns.Contains("customer_id") && f.ReferencedTable == "customers2"),
+                    "SQLite 重建后外键丢失：" + string.Join(";", afterFk.Select(f => f.Name + ":" + f.ColumnsText)));
+                var afterSchema = await session.GetTableSchemaObjectsAsync("main", "design_orders").ConfigureAwait(false);
+                Check(failures, afterSchema.Any(o => o.Type == "trigger" && o.Name == "trg_design_orders_ai"),
+                    "SQLite 重建后触发器丢失");
+                var rows = await session.ExecuteSqlAsync(
+                    "SELECT id, title, amount FROM design_orders ORDER BY id", 10).ConfigureAwait(false);
+                Check(failures, rows.Statements[0].Result.Rows.Count == 2 &&
+                                Convert.ToString(rows.Statements[0].Result.Rows[0][1]) == "alpha" &&
+                                Convert.ToInt64(rows.Statements[0].Result.Rows[1][0]) == 2,
+                    "SQLite 重建后数据丢失或列映射不对");
+
+                // 自增序列保留：原最大 id=3 已删除，重建后新插入应为 4
+                await session.ExecuteRawAsync(
+                    "INSERT INTO design_orders (title, amount, customer_id) VALUES ('delta', 1, 1)", 1).ConfigureAwait(false);
+                var newId = await session.ExecuteSqlAsync("SELECT MAX(id) FROM design_orders", 1).ConfigureAwait(false);
+                Check(failures, Convert.ToInt64(newId.Statements[0].Result.Rows[0][0]) == 4,
+                    "SQLite 重建后 sqlite_sequence 未保留，新 id=" + newId.Statements[0].Result.Rows[0][0]);
+
+                // 唯一约束保留
+                bool uniqueKept = false;
+                try
+                {
+                    await session.ExecuteRawAsync("INSERT INTO design_orders (title) VALUES ('alpha')", 1).ConfigureAwait(false);
+                }
+                catch
+                {
+                    uniqueKept = true;
+                }
+                Check(failures, uniqueKept, "SQLite 重建后 UNIQUE 约束应保留（重复 title 应失败）");
+
+                // 触发器保留且可用：delta 插入后 audit 应有记录
+                var auditCount = await session.ExecuteSqlAsync("SELECT COUNT(*) FROM audit", 1).ConfigureAwait(false);
+                Check(failures, Convert.ToInt64(auditCount.Statements[0].Result.Rows[0][0]) >= 1,
+                    "SQLite 重建后触发器未生效");
+
+                // 原生简单加列
+                var simpleCols = await session.GetColumnsAsync("main", "customers2").ConfigureAwait(false);
+                var simpleEdits = simpleCols.Select(c => new DbColumnEdit
+                {
+                    Original = c, Name = c.Name, ColumnType = c.ColumnType, AllowNull = c.AllowNull,
+                    PrimaryKey = c.IsPrimaryKey, AutoIncrement = c.IsAutoIncrement,
+                    DefaultValue = c.HasDefault ? c.DefaultValue : ""
+                }).ToList();
+                simpleEdits.Add(new DbColumnEdit { Name = "memo", ColumnType = "TEXT", AllowNull = true });
+                var simple = DbTableDdlBuilder.BuildAlterTable("main", "customers2", simpleCols, simpleEdits,
+                    new List<DbIndexInfo>(), new List<DbIndexEdit>(), new List<DbForeignKeyInfo>(),
+                    new List<DbForeignKeyEdit>(), new DbTableDesignContext
+                    {
+                        Kind = DbProviderKind.Sqlite, ServerVersion = session.ServerVersion
+                    });
+                Check(failures, simple.Success && simple.Mode == DbDdlExecutionMode.SplitSql &&
+                                simple.Sql.Contains("ADD COLUMN"),
+                    "SQLite 联调简单加列应走原生 ALTER：" + simple.Error + " / " + simple.Sql);
+                if (simple.Success)
+                {
+                    await session.ExecuteTableDdlAsync(simple).ConfigureAwait(false);
+                    var simpleAfter = await session.GetColumnsAsync("main", "customers2").ConfigureAwait(false);
+                    Check(failures, simpleAfter.Any(c => c.Name == "memo"), "SQLite 原生加列未生效");
+                }
+            }
         }
         catch (Exception ex)
         {

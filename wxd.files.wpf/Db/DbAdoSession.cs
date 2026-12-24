@@ -839,6 +839,7 @@ namespace wxd.files.winforms
                         catch { /* 读取建表 SQL 失败时按类型推断 */ }
                     }
                     if (explicitAuto || integerPk) pkColumn.Extra = "auto_increment";
+                    pkColumn.AutoIncrementExplicit = explicitAuto;
                 }
                 return list;
             }
@@ -880,7 +881,7 @@ namespace wxd.files.winforms
                     "THEN 'PRI' ELSE '' END, " +
                     "CASE WHEN c.default_object_id <> 0 THEN dc.definition ELSE NULL END, " +
                     "CASE WHEN c.is_identity = 1 THEN 'auto_increment' ELSE '' END, " +
-                    "ISNULL(CAST(ep.value AS nvarchar(4000)), '') " +
+                    "ISNULL(CAST(ep.value AS nvarchar(4000)), ''), ISNULL(dc.name, '') " +
                     "FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id " +
                     "JOIN sys.schemas s ON s.schema_id = o.schema_id " +
                     "LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id " +
@@ -909,6 +910,8 @@ namespace wxd.files.winforms
                         Extra = reader.IsDBNull(5) ? "" : Convert.ToString(reader.GetValue(5), CultureInfo.InvariantCulture) ?? "",
                         Comment = reader.IsDBNull(6) ? "" : Convert.ToString(reader.GetValue(6), CultureInfo.InvariantCulture) ?? ""
                     };
+                    if (reader.FieldCount > 7 && !reader.IsDBNull(7))
+                        info.DefaultConstraintName = Convert.ToString(reader.GetValue(7), CultureInfo.InvariantCulture) ?? "";
                     if (info.Name.Length > 0) list.Add(info);
                 }
             }
@@ -944,7 +947,7 @@ namespace wxd.files.winforms
                     map["PRIMARY"] = primary;
                     order.Add("PRIMARY");
                 }
-                var indexEntries = new List<(string Name, bool Unique)>();
+                var indexEntries = new List<(string Name, bool Unique, bool AutoCreated)>();
                 using (var cmd = CreateCommand("PRAGMA " + Quote(database) + ".index_list(" + Quote(table) + ")"))
                 using (var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
                 {
@@ -958,12 +961,17 @@ namespace wxd.files.winforms
                         if (name.Length == 0 || string.Equals(origin, "pk", StringComparison.OrdinalIgnoreCase)) continue;
                         bool unique = reader.FieldCount > 2 && !reader.IsDBNull(2) &&
                                       Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture) != 0;
-                        indexEntries.Add((name, unique));
+                        // origin = 'c' 由 CREATE INDEX 创建；'u' 是 UNIQUE 约束产生的自动索引，不能直接 DROP/CREATE
+                        bool autoCreated = !string.Equals(origin, "c", StringComparison.OrdinalIgnoreCase);
+                        indexEntries.Add((name, unique, autoCreated));
                     }
                 }
-                foreach (var (name, unique) in indexEntries)
+                foreach (var (name, unique, autoCreated) in indexEntries)
                 {
-                    var info = new DbIndexInfo { Name = name, Unique = unique, Primary = false, IndexType = "" };
+                    var info = new DbIndexInfo
+                    {
+                        Name = name, Unique = unique, Primary = false, IndexType = "", AutoCreated = autoCreated
+                    };
                     using var cmd = CreateCommand("PRAGMA " + Quote(database) + ".index_info(" + Quote(name) + ")");
                     using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -985,17 +993,20 @@ namespace wxd.files.winforms
                     "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = @db AND TABLE_NAME = @table " +
                     "AND COLUMN_NAME IS NOT NULL ORDER BY INDEX_NAME, SEQ_IN_INDEX",
                 DbProviderKind.PostgreSql =>
-                    "SELECT i.relname, NOT ix.indisunique, COALESCE(a.attname, ''), am.amname, ix.indisprimary " +
+                    "SELECT i.relname, NOT ix.indisunique, COALESCE(a.attname, ''), am.amname, ix.indisprimary, " +
+                    "COALESCE(con.conname, '') " +
                     "FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid " +
                     "JOIN pg_namespace n ON n.oid = t.relnamespace " +
                     "JOIN pg_class i ON i.oid = ix.indexrelid JOIN pg_am am ON am.oid = i.relam " +
+                    "LEFT JOIN pg_constraint con ON con.conindid = ix.indexrelid AND con.contype IN ('p','u') " +
                     "JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true " +
                     "LEFT JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum " +
                     "WHERE n.nspname = @db AND t.relname = @table ORDER BY i.relname, k.ord",
                 _ =>
-                    "SELECT i.name, i.is_unique, c.name, i.type_desc, i.is_primary_key " +
+                    "SELECT i.name, i.is_unique, c.name, i.type_desc, i.is_primary_key, ISNULL(kc.name, '') " +
                     "FROM sys.indexes i JOIN sys.objects o ON o.object_id = i.object_id " +
                     "JOIN sys.schemas s ON s.schema_id = o.schema_id " +
+                    "LEFT JOIN sys.key_constraints kc ON kc.parent_object_id = i.object_id AND kc.unique_index_id = i.index_id " +
                     "JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0 " +
                     "JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id " +
                     "WHERE s.name = @db AND o.name = @table AND i.name IS NOT NULL ORDER BY i.name, ic.key_ordinal"
@@ -1022,6 +1033,8 @@ namespace wxd.files.winforms
                             Unique = !nonUnique || primary,
                             IndexType = reader.IsDBNull(3) ? "" : Convert.ToString(reader.GetValue(3), CultureInfo.InvariantCulture) ?? ""
                         };
+                        if (reader.FieldCount > 5 && !reader.IsDBNull(5))
+                            info.ConstraintName = Convert.ToString(reader.GetValue(5), CultureInfo.InvariantCulture) ?? "";
                         map[name] = info;
                         order.Add(name);
                     }
@@ -1051,30 +1064,62 @@ namespace wxd.files.winforms
             var order = new List<string>();
             if (Kind == DbProviderKind.Sqlite)
             {
-                using var cmd = CreateCommand("PRAGMA " + Quote(database) + ".foreign_key_list(" + Quote(table) + ")");
-                using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                var missingRef = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using (var cmd = CreateCommand("PRAGMA " + Quote(database) + ".foreign_key_list(" + Quote(table) + ")"))
+                using (var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
                 {
-                    // id, seq, table, from, to, on_update, on_delete, match
-                    string id = reader.IsDBNull(0) ? "0" : Convert.ToString(reader.GetValue(0), CultureInfo.InvariantCulture) ?? "0";
-                    string name = "fk_" + id;
-                    if (!map.TryGetValue(name, out var info))
+                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
-                        info = new DbForeignKeyInfo
+                        // id, seq, table, from, to, on_update, on_delete, match
+                        string id = reader.IsDBNull(0) ? "0" : Convert.ToString(reader.GetValue(0), CultureInfo.InvariantCulture) ?? "0";
+                        string name = "fk_" + id;
+                        if (!map.TryGetValue(name, out var info))
                         {
-                            Name = name,
-                            ReferencedDatabase = database,
-                            ReferencedTable = reader.IsDBNull(2) ? "" : Convert.ToString(reader.GetValue(2), CultureInfo.InvariantCulture) ?? "",
-                            OnUpdate = reader.FieldCount > 5 && !reader.IsDBNull(5) ? Convert.ToString(reader.GetValue(5), CultureInfo.InvariantCulture) ?? "" : "",
-                            OnDelete = reader.FieldCount > 6 && !reader.IsDBNull(6) ? Convert.ToString(reader.GetValue(6), CultureInfo.InvariantCulture) ?? "" : ""
-                        };
-                        map[name] = info;
-                        order.Add(name);
+                            info = new DbForeignKeyInfo
+                            {
+                                Name = name,
+                                ReferencedDatabase = database,
+                                ReferencedTable = reader.IsDBNull(2) ? "" : Convert.ToString(reader.GetValue(2), CultureInfo.InvariantCulture) ?? "",
+                                OnUpdate = reader.FieldCount > 5 && !reader.IsDBNull(5) ? Convert.ToString(reader.GetValue(5), CultureInfo.InvariantCulture) ?? "" : "",
+                                OnDelete = reader.FieldCount > 6 && !reader.IsDBNull(6) ? Convert.ToString(reader.GetValue(6), CultureInfo.InvariantCulture) ?? "" : ""
+                            };
+                            map[name] = info;
+                            order.Add(name);
+                        }
+                        if (!reader.IsDBNull(3))
+                            info.Columns.Add(Convert.ToString(reader.GetValue(3), CultureInfo.InvariantCulture) ?? "");
+                        if (reader.FieldCount > 4 && !reader.IsDBNull(4))
+                            info.ReferencedColumns.Add(Convert.ToString(reader.GetValue(4), CultureInfo.InvariantCulture) ?? "");
+                        else
+                            missingRef.Add(name);
                     }
-                    if (!reader.IsDBNull(3))
-                        info.Columns.Add(Convert.ToString(reader.GetValue(3), CultureInfo.InvariantCulture) ?? "");
-                    if (reader.FieldCount > 4 && !reader.IsDBNull(4))
-                        info.ReferencedColumns.Add(Convert.ToString(reader.GetValue(4), CultureInfo.InvariantCulture) ?? "");
+                }
+                // 外键省略引用列（REFERENCES 父表）时 PRAGMA 的 to 为 NULL，用父表主键列补齐，便于设计器展示与校验
+                foreach (var name in missingRef)
+                {
+                    if (!map.TryGetValue(name, out var info) || info.ReferencedColumns.Count > 0) continue;
+                    if (string.IsNullOrWhiteSpace(info.ReferencedTable)) continue;
+                    var pkCols = new List<(int Ord, string Name)>();
+                    try
+                    {
+                        using var pkCmd = CreateCommand(
+                            "PRAGMA " + Quote(database) + ".table_info(" + Quote(info.ReferencedTable) + ")");
+                        using var pkReader = await pkCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                        while (await pkReader.ReadAsync(ct).ConfigureAwait(false))
+                        {
+                            int pkOrd = pkReader.FieldCount > 5 && !pkReader.IsDBNull(5)
+                                ? Convert.ToInt32(pkReader.GetValue(5), CultureInfo.InvariantCulture)
+                                : 0;
+                            if (pkOrd > 0)
+                                pkCols.Add((pkOrd, pkReader.IsDBNull(1)
+                                    ? ""
+                                    : Convert.ToString(pkReader.GetValue(1), CultureInfo.InvariantCulture) ?? ""));
+                        }
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch { }
+                    foreach (var col in pkCols.OrderBy(p => p.Ord))
+                        if (col.Name.Length > 0) info.ReferencedColumns.Add(col.Name);
                 }
                 return order.Select(n => map[n]).ToList();
             }
@@ -1174,6 +1219,29 @@ namespace wxd.files.winforms
                 default:
                     return await BuildGenericTableDdlAsync(database, table, isView, ct).ConfigureAwait(false);
             }
+        }
+
+        public override async Task<List<DbSchemaSqlItem>> GetTableSchemaObjectsAsync(string database, string table,
+            CancellationToken ct = default)
+        {
+            var list = new List<DbSchemaSqlItem>();
+            if (Kind != DbProviderKind.Sqlite) return list;
+            using var cmd = CreateCommand(
+                "SELECT type, name, sql FROM " + Quote(database) +
+                ".sqlite_master WHERE tbl_name = @table AND type IN ('table','index','trigger') " +
+                "AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name");
+            AddParameter(cmd, "@table", table);
+            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                list.Add(new DbSchemaSqlItem
+                {
+                    Type = reader.IsDBNull(0) ? "" : Convert.ToString(reader.GetValue(0), CultureInfo.InvariantCulture) ?? "",
+                    Name = reader.IsDBNull(1) ? "" : Convert.ToString(reader.GetValue(1), CultureInfo.InvariantCulture) ?? "",
+                    Sql = reader.IsDBNull(2) ? "" : Convert.ToString(reader.GetValue(2), CultureInfo.InvariantCulture) ?? ""
+                });
+            }
+            return list;
         }
 
         public override async Task<string> GetDatabaseDdlAsync(string database, CancellationToken ct = default)
@@ -1428,6 +1496,150 @@ namespace wxd.files.winforms
                 throw;
             }
             return affected;
+        }
+
+        /// <summary>
+        /// SQLite 重建表：在事务内执行全部语句，并在事务外关闭/恢复外键检查（PRAGMA foreign_keys 不能在事务中生效），
+        /// 同时保留 sqlite_sequence 自增值并在提交前做外键一致性校验。
+        /// </summary>
+        public override async Task ExecuteTableDdlAsync(DbDdlBuildResult build, CancellationToken ct = default)
+        {
+            if (Kind != DbProviderKind.Sqlite || build.Statements.Count == 0)
+            {
+                await base.ExecuteTableDdlAsync(build, ct).ConfigureAwait(false);
+                return;
+            }
+            if (!build.Success) throw new InvalidOperationException(build.Error);
+            if (Disposed) throw new ObjectDisposedException(nameof(DbAdoSession));
+            if (ReadOnly) throw new InvalidOperationException("当前连接为只读连接，禁止修改表结构");
+            if (!IsOpen) throw new InvalidOperationException("连接已断开，无法修改表结构");
+            if (_manualTx != null) throw new InvalidOperationException("请先提交或回滚当前手动事务");
+
+            string db = string.IsNullOrWhiteSpace(build.SqliteDatabase) ? "main" : build.SqliteDatabase;
+            string table = build.SqliteTable;
+
+            bool fkWasOn = false;
+            try
+            {
+                using var fkCmd = CreateCommand("PRAGMA foreign_keys");
+                object? fkValue = await fkCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                fkWasOn = fkValue != null && fkValue is not DBNull &&
+                          Convert.ToInt64(fkValue, CultureInfo.InvariantCulture) != 0;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { /* 读取失败按关闭处理，不阻断重建 */ }
+
+            long? oldSeq = null;
+            if (build.SqliteAutoIncrement)
+            {
+                try
+                {
+                    using var seqCmd = CreateCommand(
+                        "SELECT seq FROM " + Quote(db) + ".sqlite_sequence WHERE name = @t");
+                    AddParameter(seqCmd, "@t", table);
+                    object? value = await seqCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                    if (value != null && value is not DBNull &&
+                        long.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture),
+                            System.Globalization.NumberStyles.Integer, CultureInfo.InvariantCulture, out long seq))
+                        oldSeq = seq;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { /* 旧表没有 sqlite_sequence 记录 */ }
+            }
+
+            try
+            {
+                if (fkWasOn)
+                {
+                    using var offCmd = CreateCommand("PRAGMA foreign_keys = OFF");
+                    await offCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+                using DbTransaction tx = Connection.BeginTransaction();
+                try
+                {
+                    foreach (string statement in build.Statements)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        using var cmd = CreateCommand(statement);
+                        cmd.Transaction = tx;
+                        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
+
+                    if (oldSeq.HasValue && build.SqliteAutoIncrement)
+                    {
+                        long? currentSeq = null;
+                        using (var checkCmd = CreateCommand(
+                                   "SELECT seq FROM " + Quote(db) + ".sqlite_sequence WHERE name = @t"))
+                        {
+                            checkCmd.Transaction = tx;
+                            AddParameter(checkCmd, "@t", table);
+                            object? value = await checkCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                            if (value != null && value is not DBNull &&
+                                long.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture),
+                                    System.Globalization.NumberStyles.Integer, CultureInfo.InvariantCulture, out long cur))
+                                currentSeq = cur;
+                        }
+                        if (!currentSeq.HasValue)
+                        {
+                            using var ins = CreateCommand(
+                                "INSERT INTO " + Quote(db) + ".sqlite_sequence (name, seq) VALUES (@t, @s)");
+                            ins.Transaction = tx;
+                            AddParameter(ins, "@t", table);
+                            AddParameter(ins, "@s", oldSeq.Value);
+                            await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                        }
+                        else if (currentSeq.Value < oldSeq.Value)
+                        {
+                            using var upd = CreateCommand(
+                                "UPDATE " + Quote(db) + ".sqlite_sequence SET seq = @s WHERE name = @t");
+                            upd.Transaction = tx;
+                            AddParameter(upd, "@t", table);
+                            AddParameter(upd, "@s", oldSeq.Value);
+                            await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                        }
+                    }
+
+                    bool fkViolation = false;
+                    string badTable = table;
+                    string badRow = "";
+                    using (var chkCmd = CreateCommand(
+                               "PRAGMA " + Quote(db) + ".foreign_key_check(" + Quote(table) + ")"))
+                    {
+                        chkCmd.Transaction = tx;
+                        using var reader = await chkCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                        if (await reader.ReadAsync(ct).ConfigureAwait(false))
+                        {
+                            fkViolation = true;
+                            if (reader.FieldCount > 0 && !reader.IsDBNull(0))
+                                badTable = Convert.ToString(reader.GetValue(0), CultureInfo.InvariantCulture) ?? table;
+                            if (reader.FieldCount > 2 && !reader.IsDBNull(2))
+                                badRow = Convert.ToString(reader.GetValue(2), CultureInfo.InvariantCulture) ?? "";
+                        }
+                    }
+                    if (fkViolation)
+                        throw new InvalidOperationException(
+                            $"重建后外键一致性检查未通过（表 {badTable}，rowid={badRow}），已回滚本次修改");
+
+                    await tx.CommitAsync(ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                    throw;
+                }
+            }
+            finally
+            {
+                if (fkWasOn)
+                {
+                    try
+                    {
+                        using var onCmd = CreateCommand("PRAGMA foreign_keys = ON");
+                        await onCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch { /* 恢复失败不影响本次已提交结果 */ }
+                }
+            }
         }
 
         // ==================== 释放 ====================

@@ -136,6 +136,7 @@ internal static class Program
         HttpBodySwitchTests.Run(failures);
         DbSqlTests.Run(failures);
         DbAdminTests.Run(failures);
+        DbTableDdlTests.Run(failures);
         DbGridVirtualTests.Run(failures);
         DbConnectionDialogTests.Run(failures);
         TablePaneScrollTests.Run(failures);

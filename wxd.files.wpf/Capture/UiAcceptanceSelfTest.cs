@@ -508,6 +508,23 @@ namespace wxd.files.wpf
                     r.Check(FindById(win, "dbSqlDialect") != null, "SQL 页签工具栏存在「方言翻译」");
                     await PumpAsync(250);
                     await CaptureAsync(r, win, "11-db-sql-tab");
+                    var tabs = FindById(win, "dbMainTabs") as TabControl;
+                    var tabListBtn = FindById(win, "dbTabList") as Button;
+                    if (tabs != null && tabListBtn != null && newQuery != null)
+                    {
+                        for (int i = 0; i < 4; i++) ClickButton(newQuery);
+                        await WaitUntilAsync(() => tabs.Items.Count >= 5, 4000);
+                        await PumpAsync(350);
+                        if (tabs.SelectedItem is TabItem selectedTab && selectedTab.IsLoaded)
+                        {
+                            Point tabRight = selectedTab.TranslatePoint(new Point(selectedTab.ActualWidth, 0), win);
+                            Point btnLeft = tabListBtn.TranslatePoint(new Point(0, 0), win);
+                            r.Check(tabRight.X <= btnLeft.X + 0.5,
+                                $"页签拥挤时激活页签不压住右上角页签按钮（tabRight={tabRight.X:F0}, btnLeft={btnLeft.X:F0}）");
+                        }
+                        r.Check(FindById(win, "dbSqlConnection") is ComboBox && FindById(win, "dbSqlExecute") is Button,
+                            "SQL 工具栏连接选择器与执行按钮各自可见");
+                    }
                 }
             }
             catch (Exception ex)
@@ -539,6 +556,19 @@ namespace wxd.files.wpf
                 () => new DbDriverDialog(), (w, rep) =>
                 {
                     rep.Check(w.Title == "MySQL 驱动管理", "标题为「MySQL 驱动管理」");
+                    var list = FindById(w, "dbDriverList") as ListBox;
+                    rep.Check(list != null && list.Items.Count == 4, "驱动管理以列表展示 4 种数据库驱动");
+                    rep.Check(list?.SelectedIndex == 0, "默认选中当前连接的 MySQL 驱动");
+                    var summary = FindById(w, "dbDriverSummary") as TextBlock;
+                    rep.Check(summary?.Text.StartsWith("已安装 ") == true, "列表右上角显示已安装数量汇总");
+                    if (list != null && list.Items.Count >= 2)
+                    {
+                        list.SelectedIndex = 1;
+                        rep.Check(w.Title == "SQLite 驱动管理", "列表切换到 SQLite 后详情与标题同步");
+                        var state = FindById(w, "dbDriverState") as TextBlock;
+                        rep.Check(state?.Text.Contains("8.0.10") == true, "SQLite 详情显示所需驱动版本");
+                        list.SelectedIndex = 0;
+                    }
                 });
 
             await RunWindowCaseAsync<DbDatabaseDialog>(r, "新建数据库对话框", "14-db-database",

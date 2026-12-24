@@ -12,7 +12,8 @@ using wxd.files.winforms;
 namespace wxd.files.wpf
 {
     /// <summary>
-    /// 数据库驱动管理：按数据库类型切换（MySQL / SQLite / PostgreSQL / SQL Server），
+    /// 数据库驱动管理：列表展示所有可管理的数据库类型（MySQL / SQLite / PostgreSQL / SQL Server），
+    /// 行内显示安装状态；选中某行后在下方查看详情并执行下载/导入/移除。
     /// 固定版本从 NuGet 按需下载/校验/解压，或离线导入 nupkg；HBase 不需要下载驱动。
     /// </summary>
     internal sealed class DbDriverDialog : Window
@@ -23,8 +24,11 @@ namespace wxd.files.wpf
 
         private DbProviderDefinition _provider;
         private DbDriverManager _manager;
-        private readonly ComboBox _providerCombo;
+        private readonly ListBox _driverList;
+        private readonly Dictionary<DbProviderKind, ListBoxItem> _listItems = new();
+        private readonly Dictionary<DbProviderKind, TextBlock> _statusTexts = new();
         private readonly TextBlock _titleText = new();
+        private readonly TextBlock _summaryText = new();
         private readonly TextBlock _infoText = new();
         private readonly TextBlock _hintText = new();
         private readonly TextBlock _lblState = new();
@@ -38,14 +42,14 @@ namespace wxd.files.wpf
         private CancellationTokenSource? _cts;
         private bool _busy;
         private bool _closing;
-        private bool _suppressProviderChange;
+        private bool _suppressSelectionChange;
 
         public DbDriverDialog(DbProviderDefinition? provider = null)
         {
             _provider = ResolveDriverProvider(provider ?? DbProviderCatalog.MySql);
             _manager = new DbDriverManager(RequireDefinition(_provider));
             Title = _provider.ShortName + " 驱动管理";
-            Width = 620;
+            Width = 700;
             SizeToContent = SizeToContent.Height;
             ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;
@@ -56,10 +60,10 @@ namespace wxd.files.wpf
             var root = new DockPanel { LastChildFill = true };
             var body = new StackPanel { Margin = new Thickness(16, 14, 16, 12) };
 
-            var headRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
-            headRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var headRow = new Grid { Margin = new Thickness(0, 0, 0, 6) };
             headRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            _titleText.Text = "驱动（按需下载，不随主程序发布）";
+            headRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _titleText.Text = "驱动管理（按需下载，不随主程序发布）";
             _titleText.FontWeight = FontWeights.SemiBold;
             _titleText.VerticalAlignment = VerticalAlignment.Center;
             _titleText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
@@ -68,42 +72,78 @@ namespace wxd.files.wpf
             Grid.SetColumn(_titleText, 0);
             headRow.Children.Add(_titleText);
 
-            _providerCombo = ToolUi.MakeCombo(220, new Thickness(12, 0, 0, 0),
-                DriverProviders.Select(p => (object)(p.ShortName + "（" + p.DisplayName + "）")).ToArray());
-            _providerCombo.HorizontalAlignment = HorizontalAlignment.Right;
-            AutomationProperties.SetAutomationId(_providerCombo, "dbDriverType");
-            _providerCombo.SelectionChanged += OnProviderChanged;
-            Grid.SetColumn(_providerCombo, 1);
-            headRow.Children.Add(_providerCombo);
+            _summaryText.VerticalAlignment = VerticalAlignment.Center;
+            _summaryText.Margin = new Thickness(12, 0, 0, 0);
+            _summaryText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            _summaryText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            _summaryText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            AutomationProperties.SetAutomationId(_summaryText, "dbDriverSummary");
+            Grid.SetColumn(_summaryText, 1);
+            headRow.Children.Add(_summaryText);
             body.Children.Add(headRow);
 
-            _infoText.TextWrapping = TextWrapping.Wrap;
-            _infoText.Margin = new Thickness(0, 2, 0, 10);
-            _infoText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
-            _infoText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
-            _infoText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
-            body.Children.Add(_infoText);
+            var subtitle = new TextBlock
+            {
+                Text = "主程序不内置数据库驱动；首次连接相应数据库时按需下载固定版本，或离线导入 nupkg。",
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            subtitle.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            subtitle.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            subtitle.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            body.Children.Add(subtitle);
 
-            var stateBox = new Border
+            _driverList = new ListBox
+            {
+                Height = 216,
+                BorderThickness = new Thickness(1),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            _driverList.SetResourceReference(FrameworkElement.StyleProperty, "TkList");
+            ScrollViewer.SetHorizontalScrollBarVisibility(_driverList, ScrollBarVisibility.Disabled);
+            ScrollViewer.SetVerticalScrollBarVisibility(_driverList, ScrollBarVisibility.Auto);
+            AutomationProperties.SetAutomationId(_driverList, "dbDriverList");
+            _driverList.SelectionChanged += OnSelectionChanged;
+            foreach (var p in DriverProviders)
+            {
+                var def = RequireDefinition(p);
+                var item = BuildDriverItem(p, def);
+                _listItems[p.Kind] = item;
+                _driverList.Items.Add(item);
+            }
+            body.Children.Add(_driverList);
+
+            var detailBox = new Border
             {
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(Theme.P.Radius),
                 Padding = new Thickness(12, 10, 12, 10)
             };
-            stateBox.SetResourceReference(Border.BackgroundProperty, "Tk.Surface");
-            stateBox.SetResourceReference(Border.BorderBrushProperty, "Tk.Border");
-            var stateStack = new StackPanel();
-            stateStack.Children.Add(_lblState);
-            AutomationProperties.SetAutomationId(_lblState, "dbDriverState");
+            detailBox.SetResourceReference(Border.BackgroundProperty, "Tk.Surface");
+            detailBox.SetResourceReference(Border.BorderBrushProperty, "Tk.Border");
+            var detailStack = new StackPanel();
+
             _lblState.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
             _lblState.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
             _lblState.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+            AutomationProperties.SetAutomationId(_lblState, "dbDriverState");
+            detailStack.Children.Add(_lblState);
+
+            _infoText.TextWrapping = TextWrapping.Wrap;
+            _infoText.Margin = new Thickness(0, 4, 0, 0);
+            _infoText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            _infoText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            _infoText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            detailStack.Children.Add(_infoText);
+
             _lblPath.TextWrapping = TextWrapping.Wrap;
             _lblPath.Margin = new Thickness(0, 4, 0, 0);
             _lblPath.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
             _lblPath.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontMono");
             _lblPath.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
-            stateStack.Children.Add(_lblPath);
+            detailStack.Children.Add(_lblPath);
+
             _lblStatus.Text = "";
             AutomationProperties.SetAutomationId(_lblStatus, "dbDriverStatus");
             _lblStatus.Margin = new Thickness(0, 8, 0, 0);
@@ -111,12 +151,13 @@ namespace wxd.files.wpf
             _lblStatus.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
             _lblStatus.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
             _lblStatus.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
-            stateStack.Children.Add(_lblStatus);
+            detailStack.Children.Add(_lblStatus);
+
             _progress.Height = 10;
             _progress.Margin = new Thickness(0, 8, 0, 0);
-            stateStack.Children.Add(_progress);
-            stateBox.Child = stateStack;
-            body.Children.Add(stateBox);
+            detailStack.Children.Add(_progress);
+            detailBox.Child = detailStack;
+            body.Children.Add(detailBox);
 
             _hintText.TextWrapping = TextWrapping.Wrap;
             _hintText.Margin = new Thickness(0, 10, 0, 0);
@@ -165,10 +206,7 @@ namespace wxd.files.wpf
             root.Children.Add(body);
 
             Content = root;
-            _suppressProviderChange = true;
-            int index = Array.FindIndex(DriverProviders, p => p.Kind == _provider.Kind);
-            _providerCombo.SelectedIndex = index >= 0 ? index : 0;
-            _suppressProviderChange = false;
+            SelectProvider(_provider);
             ApplyProviderTexts();
             Loaded += (_, _) => RefreshState();
             Closing += (_, _) =>
@@ -183,6 +221,84 @@ namespace wxd.files.wpf
             RefreshState();
         }
 
+        private ListBoxItem BuildDriverItem(DbProviderDefinition provider, DbDriverDefinition def)
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var name = new TextBlock
+            {
+                Text = provider.DisplayName,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            name.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+            name.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
+            name.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeList");
+            left.Children.Add(name);
+
+            string detail = $"{def.Description} · 许可：{def.LicenseName}";
+            var desc = new TextBlock
+            {
+                Text = detail,
+                Margin = new Thickness(0, 2, 0, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            desc.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            desc.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            desc.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+            left.Children.Add(desc);
+            Grid.SetColumn(left, 0);
+            grid.Children.Add(left);
+
+            var status = new TextBlock
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(12, 0, 0, 0)
+            };
+            status.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            status.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            status.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+            Grid.SetColumn(status, 1);
+            grid.Children.Add(status);
+            _statusTexts[provider.Kind] = status;
+
+            var content = new Border
+            {
+                BorderBrush = null,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(0, 0, 0, 8),
+                Child = grid
+            };
+            content.SetResourceReference(Border.BorderBrushProperty, "Tk.Divider");
+
+            return new ListBoxItem
+            {
+                Content = content,
+                Tag = provider,
+                Padding = new Thickness(10, 8, 10, 0),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                ToolTip = $"{provider.DisplayName}\n驱动：{def.Description}\n许可：{def.LicenseName}"
+            };
+        }
+
+        private void SelectProvider(DbProviderDefinition provider)
+        {
+            if (!_listItems.TryGetValue(provider.Kind, out var item)) return;
+            _suppressSelectionChange = true;
+            try
+            {
+                _driverList.SelectedItem = item;
+            }
+            finally
+            {
+                _suppressSelectionChange = false;
+            }
+        }
+
         private static DbProviderDefinition ResolveDriverProvider(DbProviderDefinition provider)
         {
             foreach (var p in DriverProviders)
@@ -194,22 +310,18 @@ namespace wxd.files.wpf
             => DbDriverCatalog.Find(provider.DriverId)
                ?? throw new InvalidOperationException("未知的数据库驱动类型：" + provider.ProviderId);
 
-        private void OnProviderChanged(object sender, SelectionChangedEventArgs e)
+        private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (_suppressProviderChange) return;
-            int index = _providerCombo.SelectedIndex;
-            if (index < 0 || index >= DriverProviders.Length) return;
-            if (DriverProviders[index].Kind == _provider.Kind) return;
+            if (_suppressSelectionChange) return;
+            if (_driverList.SelectedItem is not ListBoxItem { Tag: DbProviderDefinition provider }) return;
+            if (provider.Kind == _provider.Kind) return;
             if (_busy)
             {
                 // 安装/移除过程中不允许切类型
-                _suppressProviderChange = true;
-                int current = Array.FindIndex(DriverProviders, p => p.Kind == _provider.Kind);
-                _providerCombo.SelectedIndex = current >= 0 ? current : 0;
-                _suppressProviderChange = false;
+                SelectProvider(_provider);
                 return;
             }
-            _provider = DriverProviders[index];
+            _provider = provider;
             _manager = new DbDriverManager(RequireDefinition(_provider));
             Title = _provider.ShortName + " 驱动管理";
             _lblStatus.Text = "";
@@ -220,7 +332,6 @@ namespace wxd.files.wpf
         private void ApplyProviderTexts()
         {
             var def = RequireDefinition(_provider);
-            _titleText.Text = $"{_provider.ShortName} 驱动（按需下载，不随主程序发布）";
             _infoText.Text = $"驱动：{def.Description}\n许可：{def.LicenseName} · 安装目录独立于主程序，按需由可回收加载上下文加载";
             _hintText.Text = "下载源：NuGet 官方源，失败时自动回退国内镜像（华为云）。\n离线安装需同时选择：" +
                              string.Join("、", def.Packages.Select(p => $"{p.Id}.{p.Version}.nupkg"));
@@ -247,7 +358,24 @@ namespace wxd.files.wpf
 
         private void RefreshState()
         {
-            var st = _manager.GetStatus();
+            int installedCount = 0;
+            DbDriverStatus? currentStatus = null;
+            foreach (var provider in DriverProviders)
+            {
+                var rowStatus = provider.Kind == _provider.Kind
+                    ? _manager.GetStatus()
+                    : new DbDriverManager(RequireDefinition(provider)).GetStatus();
+                if (rowStatus.Installed) installedCount++;
+                if (provider.Kind == _provider.Kind) currentStatus = rowStatus;
+                if (_statusTexts.TryGetValue(provider.Kind, out var statusText))
+                {
+                    statusText.Text = rowStatus.Installed ? $"已安装  v{rowStatus.Version}" : "未安装";
+                    statusText.SetResourceReference(TextBlock.ForegroundProperty, rowStatus.Installed ? "Tk.SuccessFg" : "Tk.Muted");
+                }
+            }
+            _summaryText.Text = $"已安装 {installedCount} / {DriverProviders.Length}";
+
+            var st = currentStatus ?? _manager.GetStatus();
             string name = _provider.ShortName;
             _lblState.Text = st.Installed
                 ? $"状态：已安装  v{st.Version}"
@@ -259,7 +387,7 @@ namespace wxd.files.wpf
             _btnDownload.IsEnabled = !_busy;
             _btnImport.IsEnabled = !_busy;
             _btnRemove.IsEnabled = !_busy && st.Installed;
-            _providerCombo.IsEnabled = !_busy;
+            _driverList.IsEnabled = !_busy;
             if (!_busy)
             {
                 _progress.Marquee = false;
