@@ -47,10 +47,9 @@ namespace wxd.files.wpf
     }
 
     /// <summary>
-    /// 区域合成：底图是带水印的原始屏幕抓取，再把每个能干净抓到的窗口自己的位图按 z 序盖回去。
-    /// 水印叠加层永远不参与，所以窗口区域拿到的是无水印像素；抓不到的窗口（GPU 全黑、已销毁的
-    /// 菜单弹出层、桌面层）按 z 序把冻结帧里那一块原图补回去——不补的话，下层窗口的干净像素会
-    /// 把这一块顶掉，菜单/弹窗就从结果图里消失了。
+    /// 区域合成：底图是带水印的原始屏幕抓取，再把每个窗口在按键瞬间（T0）抓好的干净位图按 z 序盖回去。
+    /// 合成是纯函数——只读 T0 快照，不调用任何窗口 API。否则合成发生在框选确认之后（T1），
+    /// 视频已播到下一帧、飘字已消失，结果必然和遮罩里看到的冻结帧对不上。
     /// </summary>
     internal static class ShotCompositor
     {
@@ -80,25 +79,16 @@ namespace wxd.files.wpf
                     continue;
                 }
 
-                // 框选期间窗口可能已销毁或 HWND 被复用，此时 PrintWindow 抓回来的是别人的内容
-                if (!ShotNative.StillMatches(win))
+                // T0 没抓到（当时就已销毁/抓不到）：退回冻结帧原图。
+                // 合成阶段不再重试——重试拿到的是 T1 的内容，正是这次要修的问题。
+                if (win.Clean == null)
                 {
                     RestoreRaw(frame, target, sel, win);
-                    report.KeptRaw.Add(Label(win) + "·已消失");
+                    report.KeptRaw.Add(Label(win) + "·" + (win.CleanNote ?? "抓不到"));
                     continue;
                 }
 
-                ShotBits? bits = null;
-                try { bits = ShotNative.GrabWindow(win.Hwnd, win.W, win.H); }
-                catch { }
-                if (bits == null || bits.IsBlankOutput())
-                {
-                    RestoreRaw(frame, target, sel, win);
-                    report.KeptRaw.Add(Label(win) + "·抓不到");
-                    continue;
-                }
-
-                BlendInto(target, hit.Value.X - sel.X, hit.Value.Y - sel.Y, bits,
+                BlendInto(target, hit.Value.X - sel.X, hit.Value.Y - sel.Y, win.Clean,
                     hit.Value.X - win.X, hit.Value.Y - win.Y, win.Layered);
                 report.CleanWindows++;
             }

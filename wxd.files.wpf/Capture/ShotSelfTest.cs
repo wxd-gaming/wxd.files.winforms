@@ -38,6 +38,8 @@ namespace wxd.files.wpf
             log.AppendLine("已存 00-raw-full.png（原始屏幕整帧，含一切叠加层）");
 
             var wins = ShotNative.EnumerateWindows(bx, by, bw, bh, new HashSet<IntPtr>());
+            // 干净位图必须紧跟枚举抓完：合成是纯函数，只读快照，不会再抓
+            ShotNative.SnapshotClean(wins);
             log.AppendLine($"可见顶层窗口 {wins.Count} 个（z 序自上而下）：");
             for (int i = 0; i < wins.Count; i++)
             {
@@ -45,7 +47,8 @@ namespace wxd.files.wpf
                 log.AppendLine($"  [{i}] {w.X},{w.Y} {w.W}x{w.H}  layered={(w.Layered ? 1 : 0)}"
                     + $"  pid={w.Pid}/{ShotNative.ProcessNameOf(w.Pid)}"
                     + $"  class=\"{w.Class}\"  title=\"{Truncate(w.Title, 40)}\""
-                    + (w.Reject == null ? "" : $"  → 跳过:{w.Reject}"));
+                    + (w.Reject == null ? "" : $"  → 跳过:{w.Reject}")
+                    + (w.Clean != null ? "  干净图=有" : $"  干净图=无({w.CleanNote ?? "未抓"})"));
             }
 
             int probed = 0;

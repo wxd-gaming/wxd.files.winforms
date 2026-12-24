@@ -78,6 +78,14 @@ namespace wxd.files.wpf
         /// 只有"疑似水印层"走这条路——回填原图等于把水印又画回去。
         /// </summary>
         public bool Strip;
+        /// <summary>
+        /// 按键瞬间（T0）抓下的干净位图。合成阶段只用它，不再重新 PrintWindow——
+        /// 合成发生在框选确认之后（T1，可能隔了几秒），那时视频已播到下一帧、飘字已消失，
+        /// 重新抓必然和遮罩里看到的冻结帧对不上。
+        /// </summary>
+        public ShotBits? Clean;
+        /// <summary>Clean 为空的原因，进合成报告。</summary>
+        public string? CleanNote;
     }
 
     /// <summary>
@@ -457,6 +465,38 @@ namespace wxd.files.wpf
                 return bits;
             }
         }
+
+        /// <summary>
+        /// 按键瞬间（T0）把所有候选窗口的干净位图一次抓完存进 info.Clean。
+        /// 合成发生在框选确认之后（T1，可能隔了几秒），那时视频已播到下一帧、飘字已消失——
+        /// 合成阶段再抓一次必然和遮罩里看到的冻结帧对不上。所以抓取必须全部前置到 T0，
+        /// 合成阶段退化成纯函数，只读快照，不再碰任何窗口 API。
+        /// </summary>
+        public static void SnapshotClean(List<ShotWindowInfo> windows)
+        {
+            // 快照要一直留到合成，内存峰值随窗口数线性增长。超预算后停止抓取，
+            // 剩下的窗口退回冻结帧原图——那本来就是 T0 的画面，不会引入时序错位，只是去不了水印。
+            long budget = SnapshotBudgetBytes;
+            long used = 0;
+
+            foreach (var win in windows)
+            {
+                if (win.Strip || win.Reject != null) continue;   // 本来就不要干净图
+                long need = (long)win.W * win.H * 4;
+                if (used + need > budget) { win.CleanNote = "超内存预算"; continue; }
+                if (!StillMatches(win)) { win.CleanNote = "已消失"; continue; }
+
+                ShotBits? bits = null;
+                try { bits = GrabWindow(win.Hwnd, win.W, win.H); }
+                catch { }
+                if (bits == null || bits.IsBlankOutput()) { win.CleanNote = "抓不到"; continue; }
+                win.Clean = bits;
+                used += need;
+            }
+        }
+
+        /// <summary>T0 快照的内存预算：够覆盖常见的全屏窗口组合，又不至于把大屏多窗场景撑爆。</summary>
+        private const long SnapshotBudgetBytes = 768L * 1024 * 1024;
 
         public static bool Intersects(ShotWindowInfo w, int x, int y, int ww, int hh)
             => w.X < x + ww && w.X + w.W > x && w.Y < y + hh && w.Y + w.H > y;
