@@ -1,0 +1,845 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using wxd.files.winforms;
+
+namespace wxd.files.wpf.Plugins.Store;
+
+/// <summary>
+/// 插件商店服务：仓库源、索引拉取、安装/更新/卸载、待生效操作与静默更新检查。
+///
+/// 三条硬规则（口径对齐主程序更新）：
+/// 1. 没有有效 MD5 就不安装——无法确认下载内容时宁可放弃。
+/// 2. 包地址与校验值必须同源：拉索引命中哪个源，就用哪个源解析下载地址并校验。
+/// 3. 已加载的插件不在运行期替换或删除（程序集被进程占用），改为登记待生效，下次启动应用。
+/// </summary>
+internal sealed class PluginStoreService
+{
+    public static readonly PluginStoreService Instance = new();
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+        WriteIndented = true,
+    };
+
+    private readonly object _lock = new();
+
+    private readonly StoreConfig _config;
+    private readonly InstallRecords _records;
+    private readonly PendingOps _pending;
+
+    private PluginStoreService()
+    {
+        _config = LoadJson(ConfigPath, () => new StoreConfig());
+        _config.Sources ??= new List<string>();
+        _config.SkippedVersions ??= new Dictionary<string, List<string>>();
+
+        _records = LoadJson(RecordsPath, () => new InstallRecords());
+        _records.Installed ??= new Dictionary<string, InstallRecord>();
+
+        _pending = LoadJson(PendingPath, () => new PendingOps());
+        _pending.Items ??= new List<PendingOp>();
+    }
+
+    // ==================== 路径 ====================
+
+    private static string WorkDir => Path.Combine(AppContext.BaseDirectory, ".wxd-work");
+
+    private static string ConfigPath => Path.Combine(WorkDir, "plugin-store.json");
+
+    private static string RecordsPath => Path.Combine(WorkDir, "plugin-installs.json");
+
+    private static string PendingPath => Path.Combine(WorkDir, "plugin-pending.json");
+
+    /// <summary>暂存根目录：下载包、解压结果都先落在这里，校验通过才搬进 plugins/。</summary>
+    public static string StagingRoot => Path.Combine(WorkDir, "plugin-stage");
+
+    /// <summary>备份根目录：更新前把旧版本整目录挪到这里，出了问题能回滚。</summary>
+    public static string BackupRoot => Path.Combine(WorkDir, "plugin-backup");
+
+    private static string Now => DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+
+    // ==================== 仓库源 ====================
+
+    /// <summary>
+    /// 默认仓库源，按顺序尝试，第一个能拉到索引的胜出（口径同主程序的双镜像）。
+    /// 本地目录在前：断网时商店照样能用；Gitee/GitHub 的 raw 地址需要仓库里发布 plugin-repo/ 才会命中。
+    /// </summary>
+    public static IReadOnlyList<string> DefaultSources { get; } = new[]
+    {
+        PluginStoreClient.DefaultCatalogSource,
+        "https://gitee.com/wxd-gaming/wxd.files.winforms/raw/master/plugin-repo/catalog.json",
+        "https://raw.githubusercontent.com/wxd-gaming/wxd.files.winforms/master/plugin-repo/catalog.json",
+    };
+
+    public StoreConfig Config => _config;
+
+    /// <summary>实际生效的源列表：配置里没写就用默认。</summary>
+    public IReadOnlyList<string> EffectiveSources => _config.Sources.Count > 0 ? _config.Sources : DefaultSources;
+
+    public IReadOnlyList<PendingOp> Pending => _pending.Items;
+
+    public void SetSources(IEnumerable<string> sources)
+    {
+        lock (_lock)
+        {
+            _config.Sources = sources
+                .Select(s => s?.Trim() ?? "")
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            SaveConfig();
+        }
+    }
+
+    public void SetCheckOnStartup(bool enabled)
+    {
+        lock (_lock)
+        {
+            _config.CheckOnStartup = enabled;
+            SaveConfig();
+        }
+    }
+
+    /// <summary>按顺序尝试各源，返回第一个成功的。全部失败时 Ok 为 false，Errors 里带原因。</summary>
+    public async Task<CatalogFetchResult> FetchCatalogAsync(CancellationToken ct = default)
+    {
+        var errors = new List<string>();
+        foreach (string source in EffectiveSources)
+        {
+            var client = new PluginStoreClient(source);
+            try
+            {
+                var index = await client.FetchCatalogAsync(ct).ConfigureAwait(false);
+                PluginLog.Write($"仓库索引命中 {client.SourceName}（{index.Plugins.Count} 条）：{source}");
+                return new CatalogFetchResult
+                {
+                    Index = index,
+                    Client = client,
+                    SourceName = client.SourceName,
+                    Errors = errors,
+                };
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{client.SourceName}：{ex.Message}");
+                PluginLog.Write($"仓库源不可用 {source}：{ex.Message}");
+            }
+        }
+
+        return new CatalogFetchResult { Errors = errors };
+    }
+
+    // ==================== 更新判定 ====================
+
+    /// <summary>仓库版本是否新于本机版本。版本号不可比较但不相同时，保守当作有更新。</summary>
+    public static bool IsNewer(string? remote, string? local)
+    {
+        if (string.IsNullOrWhiteSpace(remote)) return false;
+        if (string.Equals(remote.Trim(), local?.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+
+        if (Version.TryParse(Clean(remote), out var r) && Version.TryParse(Clean(local ?? ""), out var l))
+            return r > l;
+
+        return true;
+    }
+
+    private static string Clean(string version) => version.Trim().TrimStart('v', 'V');
+
+    /// <summary>同 Id 出现多条时取版本最高的一条（索引通常只放最新版，这里只是兜底）。</summary>
+    public static CatalogEntry? PickEntry(CatalogIndex index, string id)
+    {
+        CatalogEntry? best = null;
+        foreach (var entry in index.Plugins)
+        {
+            if (entry == null || string.IsNullOrWhiteSpace(entry.Id)) continue;
+            if (!string.Equals(entry.Id, id, StringComparison.OrdinalIgnoreCase)) continue;
+            if (best == null || IsNewer(entry.Version, best.Version)) best = entry;
+        }
+        return best;
+    }
+
+    /// <summary>本机已装插件里，仓库有更新版本的那些。已登记待生效更新的不再重复提示。</summary>
+    public List<PluginUpdateInfo> FindUpdates(CatalogFetchResult fetched)
+    {
+        var list = new List<PluginUpdateInfo>();
+        if (!fetched.Ok) return list;
+
+        foreach (var result in PluginHost.Instance.Snapshot())
+        {
+            var manifest = result.Manifest;
+            if (manifest == null || string.IsNullOrWhiteSpace(manifest.Id)) continue;
+            if (HasPending(manifest.Id, "update")) continue;
+
+            var entry = PickEntry(fetched.Index!, manifest.Id);
+            if (entry == null || !IsNewer(entry.Version, manifest.Version)) continue;
+
+            list.Add(new PluginUpdateInfo
+            {
+                Entry = entry,
+                InstalledVersion = manifest.Version,
+                Client = fetched.Client!,
+                SourceName = fetched.SourceName,
+            });
+        }
+
+        return list;
+    }
+
+    public bool IsSkipped(string id, string version)
+        => _config.SkippedVersions.TryGetValue(id, out var list)
+           && list.Any(v => string.Equals(v, version, StringComparison.OrdinalIgnoreCase));
+
+    public void SkipVersion(string id, string version)
+    {
+        lock (_lock)
+        {
+            if (!_config.SkippedVersions.TryGetValue(id, out var list))
+                _config.SkippedVersions[id] = list = new List<string>();
+            if (!list.Any(v => string.Equals(v, version, StringComparison.OrdinalIgnoreCase)))
+                list.Add(version);
+            SaveConfig();
+        }
+    }
+
+    // ==================== 安装 / 更新 ====================
+
+    /// <summary>
+    /// 从仓库安装或更新一个插件。
+    /// 已加载的插件不会在运行期替换，而是把校验通过的新版本留在暂存目录并登记待生效。
+    /// </summary>
+    public async Task<StoreOperationResult> InstallAsync(
+        CatalogEntry entry,
+        PluginStoreClient client,
+        Action<int>? onProgress = null,
+        CancellationToken ct = default)
+    {
+        if (entry == null) return StoreOperationResult.Fail("没有选中插件");
+        if (!IsSafeId(entry.Id)) return StoreOperationResult.Fail($"插件 Id 不合法：{entry.Id}");
+        if (entry.ApiVersion > PluginApi.Version)
+            return StoreOperationResult.Fail(
+                $"「{entry.Name}」要求契约 v{entry.ApiVersion}，当前主程序只支持到 v{PluginApi.Version}，请先升级主程序");
+        if (!IsValidMd5(entry.Md5))
+            return StoreOperationResult.Fail(
+                $"「{entry.Name}」在仓库里缺少有效的 MD5 校验值，已取消安装（没有校验值就无法确认下载内容）");
+
+        string tempDir = Path.Combine(StagingRoot, "tmp-" + Guid.NewGuid().ToString("N"));
+        string package = Path.Combine(tempDir, entry.Id + ".zip");
+        string? stage = null;
+        bool keepStaging = false;
+
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            onProgress?.Invoke(0);
+
+            long size = await client.DownloadPackageAsync(entry, package, onProgress, ct).ConfigureAwait(false);
+
+            // 校验：MD5 必须一致；填了 SHA256 就再校验一遍
+            string md5 = await PluginStoreClient.ComputeMd5Async(package).ConfigureAwait(false);
+            if (!string.Equals(md5, entry.Md5, StringComparison.OrdinalIgnoreCase))
+                return StoreOperationResult.Fail("插件包校验失败（MD5 与仓库记录不一致），文件可能已损坏或被改动。");
+
+            if (!string.IsNullOrWhiteSpace(entry.Sha256))
+            {
+                string sha = PluginStoreClient.ComputeSha256(package);
+                if (!string.Equals(sha, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                    return StoreOperationResult.Fail("插件包校验失败（SHA256 与仓库记录不一致）。");
+            }
+
+            // 解压到暂存目录，逐条挡住越界路径（zip slip）
+            stage = Path.Combine(StagingRoot, entry.Id + "-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stage);
+            ExtractZipSafely(package, stage);
+            string contentRoot = LocateManifestRoot(stage);
+
+            var manifest = ReadManifest(contentRoot);
+            if (manifest == null) return StoreOperationResult.Fail("插件包里的 plugin.json 解析失败");
+            if (!string.Equals(manifest.Id, entry.Id, StringComparison.OrdinalIgnoreCase))
+                return StoreOperationResult.Fail($"插件包里的 Id（{manifest.Id}）与仓库记录（{entry.Id}）不一致，已取消安装");
+            if (manifest.ApiVersion > PluginApi.Version)
+                return StoreOperationResult.Fail($"插件包要求契约 v{manifest.ApiVersion}，当前主程序只支持到 v{PluginApi.Version}");
+            if (string.IsNullOrWhiteSpace(manifest.EntryAssembly)
+                || !File.Exists(Path.Combine(contentRoot, manifest.EntryAssembly)))
+                return StoreOperationResult.Fail($"插件包里的入口程序集不存在：{manifest.EntryAssembly}");
+
+            string targetDir = ResolveTargetDir(entry.Id);
+            string dirName = Path.GetFileName(targetDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+            if (IsLoadedThisSession(entry.Id))
+            {
+                // 程序集被进程占用，删不掉也换不掉：登记待生效，下次启动、加载插件之前应用
+                keepStaging = true;
+                AddPending(new PendingOp
+                {
+                    Id = entry.Id,
+                    Op = "update",
+                    StagingDir = contentRoot,
+                    DirName = dirName,
+                    Version = entry.Version,
+                    Source = client.SourceName,
+                    Sha256 = entry.Sha256,
+                    CreatedAt = Now,
+                });
+                PluginLog.Write($"已下载 {entry.Id} v{entry.Version}（{size} 字节），登记为待生效更新");
+                return StoreOperationResult.Success(
+                    $"「{entry.Name}」v{entry.Version} 已下载并校验通过，重启后生效（插件本次启动已加载，不能运行期替换）");
+            }
+
+            Directory.CreateDirectory(PluginHost.PluginsRoot);
+            if (Directory.Exists(targetDir)) BackupDirectory(targetDir, entry.Id);
+            Directory.Move(contentRoot, targetDir);
+
+            SaveRecord(entry.Id, new InstallRecord
+            {
+                Version = entry.Version,
+                Source = client.SourceName,
+                Sha256 = entry.Sha256,
+                InstalledAt = Now,
+            });
+
+            PluginLog.Write($"已安装 {entry.Id} v{entry.Version}（{client.SourceName}，{size} 字节）");
+            return StoreOperationResult.Success($"「{entry.Name}」v{entry.Version} 安装完成，重启后生效");
+        }
+        catch (OperationCanceledException)
+        {
+            return StoreOperationResult.Fail("安装已取消");
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"安装 {entry.Id} 失败：{ex}");
+            return StoreOperationResult.Fail("安装失败：" + ex.Message);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempDir);
+            // 待生效的暂存目录要留着；其余情况（成功搬走或中途失败）一律清掉
+            if (stage != null && !keepStaging) TryDeleteDirectory(stage);
+        }
+    }
+
+    /// <summary>卸载插件。已加载的插件登记为待生效，重启后删除。</summary>
+    public StoreOperationResult Uninstall(string id)
+    {
+        if (!IsSafeId(id)) return StoreOperationResult.Fail($"插件 Id 不合法：{id}");
+
+        var existing = PluginHost.Instance.Snapshot()
+            .FirstOrDefault(r => string.Equals(r.Manifest?.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (existing == null) return StoreOperationResult.Fail("这个插件没有安装");
+
+        string dir = Path.GetFullPath(existing.Directory);
+        string root = Path.GetFullPath(PluginHost.PluginsRoot);
+        if (!dir.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            return StoreOperationResult.Fail("只能卸载 plugins/ 目录内的插件");
+
+        string dirName = Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+        if (IsLoadedThisSession(id))
+        {
+            AddPending(new PendingOp { Id = id, Op = "uninstall", DirName = dirName, CreatedAt = Now });
+            PluginLog.Write($"已登记卸载 {id}（本次启动已加载）");
+            return StoreOperationResult.Success($"已登记卸载「{existing.DisplayName}」，重启后生效（插件本次启动已加载）");
+        }
+
+        try
+        {
+            Directory.Delete(dir, recursive: true);
+            RemoveRecord(id);
+            PluginStateStore.SetEnabled(id, true);
+            PluginLog.Write($"已卸载 {id}");
+            return StoreOperationResult.Success($"已卸载「{existing.DisplayName}」");
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"卸载 {id} 失败：{ex.Message}");
+            return StoreOperationResult.Fail("卸载失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>导入本地插件目录：整目录复制进 plugins/，重启后生效。</summary>
+    public StoreOperationResult ImportLocal(string sourceDir)
+    {
+        try
+        {
+            if (!File.Exists(Path.Combine(sourceDir, "plugin.json")))
+                return StoreOperationResult.Fail("所选目录里没有 plugin.json，不是有效的插件目录");
+
+            var manifest = ReadManifest(sourceDir);
+            if (manifest == null || string.IsNullOrWhiteSpace(manifest.Id))
+                return StoreOperationResult.Fail("plugin.json 解析失败或缺少 id");
+            if (manifest.ApiVersion > PluginApi.Version)
+                return StoreOperationResult.Fail(
+                    $"插件要求契约 v{manifest.ApiVersion}，当前主程序只支持到 v{PluginApi.Version}，请先升级主程序");
+
+            string name = Path.GetFileName(sourceDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (!IsSafeDirName(name)) return StoreOperationResult.Fail($"插件目录名不合法：{name}");
+
+            string target = Path.Combine(PluginHost.PluginsRoot, name);
+            if (Directory.Exists(target)) return StoreOperationResult.Fail($"插件目录已存在：{target}");
+
+            Directory.CreateDirectory(PluginHost.PluginsRoot);
+            CopyDirectory(sourceDir, target);
+            PluginLog.Write($"已导入本地插件 {manifest.Id}（{target}）");
+            return StoreOperationResult.Success($"已导入「{manifest.Name}」，重启后生效");
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"导入本地插件失败：{ex}");
+            return StoreOperationResult.Fail("导入失败：" + ex.Message);
+        }
+    }
+
+    // ==================== 待生效操作 ====================
+
+    /// <summary>
+    /// 启动时、插件加载之前调用：把上次登记的更新与卸载落到磁盘。
+    /// 此刻插件程序集还没被加载，目录可以自由替换与删除。
+    /// </summary>
+    public void ApplyPending()
+    {
+        if (_pending.Items.Count == 0) return;
+
+        var remaining = new List<PendingOp>();
+        foreach (var op in _pending.Items.ToList())
+        {
+            bool ok;
+            try
+            {
+                ok = op.Op switch
+                {
+                    "update" => ApplyPendingUpdate(op),
+                    "uninstall" => ApplyPendingUninstall(op),
+                    _ => true,
+                };
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write($"应用待生效操作失败 {op.Id}/{op.Op}：{ex}");
+                ok = false;
+            }
+
+            if (!ok) remaining.Add(op);
+        }
+
+        lock (_lock)
+        {
+            _pending.Items = remaining;
+            SavePending();
+        }
+
+        CleanStagingRoot(remaining);
+    }
+
+    private bool ApplyPendingUpdate(PendingOp op)
+    {
+        if (!IsSafeId(op.Id) || !IsSafeDirName(op.DirName))
+        {
+            PluginLog.Write($"待生效更新的 Id 或目录名不合法，已跳过：{op.Id}/{op.DirName}");
+            return true; // 永远修不好的记录直接丢掉，别每次启动都重试
+        }
+
+        string stage = op.StagingDir;
+        if (string.IsNullOrWhiteSpace(stage) || !Directory.Exists(stage) || !File.Exists(Path.Combine(stage, "plugin.json")))
+        {
+            PluginLog.Write($"待生效更新缺少暂存目录，已跳过：{op.Id}");
+            return true;
+        }
+
+        string target = Path.Combine(PluginHost.PluginsRoot, op.DirName);
+        Directory.CreateDirectory(PluginHost.PluginsRoot);
+        if (Directory.Exists(target)) BackupDirectory(target, op.Id);
+        Directory.Move(stage, target);
+
+        SaveRecord(op.Id, new InstallRecord
+        {
+            Version = op.Version,
+            Source = op.Source,
+            Sha256 = op.Sha256,
+            InstalledAt = Now,
+        });
+
+        PluginLog.Write($"已应用更新 {op.Id} v{op.Version}");
+        return true;
+    }
+
+    private bool ApplyPendingUninstall(PendingOp op)
+    {
+        if (!IsSafeDirName(op.DirName))
+        {
+            PluginLog.Write($"待生效卸载的目录名不合法，已跳过：{op.DirName}");
+            return true;
+        }
+
+        string target = Path.Combine(PluginHost.PluginsRoot, op.DirName);
+        if (Directory.Exists(target))
+        {
+            try { Directory.Delete(target, recursive: true); }
+            catch (Exception ex)
+            {
+                PluginLog.Write($"删除插件目录失败 {target}：{ex.Message}");
+                return false;
+            }
+        }
+
+        RemoveRecord(op.Id);
+        PluginStateStore.SetEnabled(op.Id, true);
+        PluginLog.Write($"已应用卸载 {op.Id}");
+        return true;
+    }
+
+    private bool HasPending(string id, string op)
+        => _pending.Items.Any(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)
+                                   && string.Equals(p.Op, op, StringComparison.OrdinalIgnoreCase));
+
+    public PendingOp? FindPending(string id)
+        => _pending.Items.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>自检用：丢弃全部待生效记录并清掉暂存目录。</summary>
+    internal void ResetPendingForSelfTest()
+    {
+        lock (_lock)
+        {
+            _pending.Items.Clear();
+            SavePending();
+        }
+        CleanStagingRoot(Array.Empty<PendingOp>());
+    }
+
+    private void AddPending(PendingOp op)
+    {
+        lock (_lock)
+        {
+            _pending.Items.RemoveAll(p => string.Equals(p.Id, op.Id, StringComparison.OrdinalIgnoreCase));
+            _pending.Items.Add(op);
+            SavePending();
+        }
+    }
+
+    // ==================== 静默更新检查 ====================
+
+    /// <summary>
+    /// 启动后延迟触发一次：跨天只查一次，查到更新弹三按钮提示窗（立即更新 / 跳过此版本 / 取消）。
+    /// 必须在 UI 线程调用；任何失败都静默，不阻塞启动。
+    /// </summary>
+    public async Task CheckSilentAsync()
+    {
+        try
+        {
+            if (!_config.CheckOnStartup) return;
+            if (DateTime.TryParse(_config.LastCheckTime, out var last) && last.Date == DateTime.Now.Date) return;
+
+            // 检查时间放在拉取之前：拉不到也不至于每次启动都重试一整轮
+            lock (_lock)
+            {
+                _config.LastCheckTime = Now;
+                SaveConfig();
+            }
+
+            var fetched = await FetchCatalogAsync().ConfigureAwait(true);
+            if (!fetched.Ok) return;
+
+            var updates = FindUpdates(fetched)
+                .Where(u => !IsSkipped(u.Entry.Id, u.Entry.Version))
+                .ToList();
+            if (updates.Count == 0) return;
+
+            var window = new PluginUpdateNotifyWindow(updates);
+            window.ShowDialog();
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write("静默检查插件更新失败：" + ex.Message);
+        }
+    }
+
+    // ==================== 重启 ====================
+
+    /// <summary>
+    /// 待生效的更新/卸载要重启才生效：写一个先等后启动的批处理，再走正常退出流程让插件落盘。
+    /// 批处理里先等几秒——单实例锁是 .wxd-work/app.lock 上的独占句柄，旧进程没退出新实例会被挡住。
+    /// </summary>
+    public void RestartApp()
+    {
+        try
+        {
+            string exe = Environment.ProcessPath ?? "";
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return;
+
+            string bat = Path.Combine(Path.GetTempPath(), $"wxd_plugin_restart_{Guid.NewGuid():N}.bat");
+            var content = new StringBuilder();
+            content.AppendLine("@echo off");
+            content.AppendLine("chcp 65001 > nul");
+            content.AppendLine("ping 127.0.0.1 -n 4 > nul");
+            content.AppendLine($"start \"\" \"{exe.Replace("%", "%%")}\"");
+            content.AppendLine("del /f /q \"%~f0\" > nul 2>&1");
+            File.WriteAllText(bat, content.ToString(), Encoding.UTF8);
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = bat,
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            });
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write("重启失败：" + ex.Message);
+            return;
+        }
+
+        if (Application.Current?.MainWindow is MainWindow main) main.AllowExit();
+        Application.Current?.Shutdown();
+
+        // 兜底：窗口没能在几秒内收干净就强退，否则新实例会撞上单实例锁
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(6000).ConfigureAwait(false);
+            Environment.Exit(0);
+        });
+    }
+
+    // ==================== 记录读写 ====================
+
+    public InstallRecord? FindRecord(string id)
+        => _records.Installed.TryGetValue(KeyOf(id), out var record) ? record : null;
+
+    private void SaveRecord(string id, InstallRecord record)
+    {
+        lock (_lock)
+        {
+            _records.Installed[KeyOf(id)] = record;
+            SaveRecords();
+        }
+    }
+
+    private void RemoveRecord(string id)
+    {
+        lock (_lock)
+        {
+            if (_records.Installed.Remove(KeyOf(id))) SaveRecords();
+        }
+    }
+
+    private static string KeyOf(string id) => id.ToLowerInvariant();
+
+    private void SaveConfig() => SaveJson(ConfigPath, _config);
+
+    private void SaveRecords() => SaveJson(RecordsPath, _records);
+
+    private void SavePending() => SaveJson(PendingPath, _pending);
+
+    private static T LoadJson<T>(string path, Func<T> fallback) where T : class
+    {
+        try
+        {
+            if (!File.Exists(path)) return fallback();
+            var value = JsonSerializer.Deserialize<T>(File.ReadAllText(path), JsonOptions);
+            return value ?? fallback();
+        }
+        catch (Exception ex)
+        {
+            // 读失败按"没有配置"处理：商店不能被一份坏文件挡住
+            PluginLog.Write($"读 {Path.GetFileName(path)} 失败：{ex.Message}");
+            return fallback();
+        }
+    }
+
+    private static void SaveJson<T>(string path, T value)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string json = JsonSerializer.Serialize(value, JsonOptions);
+            if (!AtomicFileWriter.TryWriteAllText(path, json, out string error))
+                PluginLog.Write($"写 {Path.GetFileName(path)} 失败：{error}");
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"写 {Path.GetFileName(path)} 异常：{ex.Message}");
+        }
+    }
+
+    // ==================== 磁盘工具 ====================
+
+    private static bool IsLoadedThisSession(string id)
+        => PluginHost.Instance.Results.Any(r => r.IsLoaded
+                                               && string.Equals(r.Manifest?.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>已装插件的目录：沿用磁盘上已有的目录名（导入的插件目录名未必等于 Id），否则用 Id。</summary>
+    private static string ResolveTargetDir(string id)
+    {
+        var existing = PluginHost.Instance.Snapshot()
+            .FirstOrDefault(r => string.Equals(r.Manifest?.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            string full = Path.GetFullPath(existing.Directory);
+            string root = Path.GetFullPath(PluginHost.PluginsRoot);
+            if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return full;
+        }
+        return Path.Combine(PluginHost.PluginsRoot, id);
+    }
+
+    private static void BackupDirectory(string dir, string id)
+    {
+        try
+        {
+            Directory.CreateDirectory(BackupRoot);
+            string dest = Path.Combine(BackupRoot, $"{id}.{DateTime.Now:yyyyMMdd_HHmmss}");
+            Directory.Move(dir, dest);
+            PruneBackups(id);
+        }
+        catch (Exception ex)
+        {
+            PluginLog.Write($"备份 {dir} 失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>每个插件只留最近 3 份备份，别让 .wxd-work 无限膨胀。</summary>
+    private static void PruneBackups(string id)
+    {
+        try
+        {
+            var old = Directory.GetDirectories(BackupRoot, id + ".*")
+                .OrderByDescending(d => d, StringComparer.Ordinal)
+                .Skip(3)
+                .ToList();
+            foreach (string dir in old) TryDeleteDirectory(dir);
+        }
+        catch { }
+    }
+
+    /// <summary>解压到目标目录，逐条挡住越界路径（zip slip）。</summary>
+    private static void ExtractZipSafely(string zipPath, string destDir)
+    {
+        string root = Path.GetFullPath(destDir);
+        if (!root.EndsWith(Path.DirectorySeparatorChar)) root += Path.DirectorySeparatorChar;
+
+        using var archive = ZipFile.OpenRead(zipPath);
+        foreach (var entry in archive.Entries)
+        {
+            if (string.IsNullOrEmpty(entry.Name))
+            {
+                // 纯目录条目
+                string dirPath = Path.GetFullPath(Path.Combine(destDir, entry.FullName));
+                if (!dirPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"插件包内含越界路径：{entry.FullName}");
+                Directory.CreateDirectory(dirPath);
+                continue;
+            }
+
+            string target = Path.GetFullPath(Path.Combine(destDir, entry.FullName));
+            if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"插件包内含越界路径：{entry.FullName}");
+
+            string? parent = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+            entry.ExtractToFile(target, overwrite: true);
+        }
+    }
+
+    /// <summary>插件包有两种常见形状：根目录直接放 plugin.json，或套一层同名目录。两种都认。</summary>
+    private static string LocateManifestRoot(string stage)
+    {
+        if (File.Exists(Path.Combine(stage, "plugin.json"))) return stage;
+
+        var dirs = Directory.GetDirectories(stage);
+        if (dirs.Length == 1 && File.Exists(Path.Combine(dirs[0], "plugin.json"))) return dirs[0];
+
+        throw new InvalidDataException("插件包里找不到 plugin.json");
+    }
+
+    private static PluginManifest? ReadManifest(string dir)
+    {
+        try
+        {
+            string path = Path.Combine(dir, "plugin.json");
+            if (!File.Exists(path)) return null;
+            return JsonSerializer.Deserialize<PluginManifest>(File.ReadAllText(path), JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void CopyDirectory(string source, string target)
+    {
+        Directory.CreateDirectory(target);
+        foreach (string file in Directory.GetFiles(source))
+            File.Copy(file, Path.Combine(target, Path.GetFileName(file)), overwrite: true);
+        foreach (string dir in Directory.GetDirectories(source))
+            CopyDirectory(dir, Path.Combine(target, Path.GetFileName(dir)));
+    }
+
+    private static void TryDeleteDirectory(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+        catch { }
+    }
+
+    /// <summary>清掉暂存根目录里没被待生效操作引用的残渣。</summary>
+    private static void CleanStagingRoot(IEnumerable<PendingOp> remaining)
+    {
+        try
+        {
+            if (!Directory.Exists(StagingRoot)) return;
+
+            var keep = remaining
+                .Where(p => !string.IsNullOrWhiteSpace(p.StagingDir))
+                .Select(p => Path.GetFullPath(p.StagingDir))
+                .ToList();
+
+            foreach (string dir in Directory.GetDirectories(StagingRoot))
+            {
+                string full = Path.GetFullPath(dir);
+                bool referenced = keep.Any(k =>
+                    k.StartsWith(full, StringComparison.OrdinalIgnoreCase));
+                if (!referenced) TryDeleteDirectory(dir);
+            }
+        }
+        catch { }
+    }
+
+    private static bool IsSafeId(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        if (id.Contains('\\') || id.Contains('/') || id.Contains("..")) return false;
+        foreach (char c in Path.GetInvalidFileNameChars())
+            if (id.Contains(c)) return false;
+        return true;
+    }
+
+    private static bool IsSafeDirName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        if (name.Contains('\\') || name.Contains('/') || name.Contains("..")) return false;
+        if (name == "." || name == "..") return false;
+        foreach (char c in Path.GetInvalidFileNameChars())
+            if (name.Contains(c)) return false;
+        return true;
+    }
+
+    /// <summary>与主程序更新同一口径：32 位十六进制才算有效 MD5。</summary>
+    private static bool IsValidMd5(string? md5)
+    {
+        if (string.IsNullOrEmpty(md5) || md5.Length != 32) return false;
+        foreach (char ch in md5)
+            if (!Uri.IsHexDigit(ch)) return false;
+        return true;
+    }
+}

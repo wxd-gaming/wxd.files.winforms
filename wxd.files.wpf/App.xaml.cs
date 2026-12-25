@@ -66,8 +66,23 @@ namespace wxd.files.wpf
                 Theme.Initialize();
                 AppBackground.Initialize();
                 // 自检分支在主流程之前就返回，这里得自己把插件加载起来
+                Plugins.Store.PluginStoreService.Instance.ApplyPending();
                 Plugins.PluginHost.Instance.LoadAll();
                 await UiAcceptanceSelfTest.RunAsync(dir);
+                Shutdown();
+                return;
+            }
+
+            // 插件商店端到端自检：会临时改动 plugins/ 与 plugin-repo/，必须在构建输出的临时副本里跑
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--plugin-store-selftest", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                bool applyOnly = argv.Any(a => a.Equals("--apply-pending", StringComparison.OrdinalIgnoreCase));
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                Environment.ExitCode = await Plugins.Store.PluginStoreSelfTest.RunAsync(dir, applyOnly);
                 Shutdown();
                 return;
             }
@@ -128,6 +143,8 @@ namespace wxd.files.wpf
 
             // 插件在主窗创建前加载完：窗格与顶栏构造时就要拿到全部 UI 贡献。
             // 单个插件加载失败只记诊断（见 PluginHost），不会中断启动。
+            // 先把上次登记的更新/卸载落到磁盘——此刻插件程序集还没加载，目录可以自由替换。
+            Plugins.Store.PluginStoreService.Instance.ApplyPending();
             Plugins.PluginHost.Instance.LoadAll();
 
             // 先显示启动加载动画窗（独立顶层半透明窗），再创建主窗与异步初始化窗格，避免首屏白屏卡顿
@@ -178,6 +195,10 @@ namespace wxd.files.wpf
             {
                 updateTimer.Stop();
                 try { await UpdateHelper.CheckSilentAsync(); }
+                catch { /* 静默 */ }
+
+                // 主程序更新提示窗是模态的：它关掉之后再查插件，两边不会同时弹两个框
+                try { await Plugins.Store.PluginStoreService.Instance.CheckSilentAsync(); }
                 catch { /* 静默 */ }
             };
             updateTimer.Start();

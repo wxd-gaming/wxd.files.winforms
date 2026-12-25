@@ -162,7 +162,7 @@ namespace wxd.files.wpf
                 await RunDbWindowAsync(r);
                 await RunDbDialogsAsync(r);
                 await RunNotesAsync(r);
-                await RunPluginCenterAsync(r);
+                await RunPluginStoreAsync(r);
                 await RunSettingsAsync(r);
                 await RunCustomCommandsAsync(r);
                 await RunHelpAndAboutAsync(r);
@@ -772,13 +772,14 @@ namespace wxd.files.wpf
             }
         }
 
-        private static async Task RunPluginCenterAsync(Report r)
+        private static async Task RunPluginStoreAsync(Report r)
         {
-            r.Section("插件中心 PluginCenterWindow");
-            PluginCenterWindow? win = null;
+            r.Section("插件商店 PluginStoreWindow");
+            PluginStoreWindow? win = null;
             try
             {
-                win = new PluginCenterWindow { ShowActivated = false };
+                // 自检不联网：商店拉不到索引时仍要能列出并管理本机已装插件
+                win = new PluginStoreWindow(autoFetch: false) { ShowActivated = false };
                 win.Show();
                 await WaitUntilAsync(() => win.IsLoaded);
                 await PumpAsync(220);
@@ -788,11 +789,11 @@ namespace wxd.files.wpf
                 r.Check(list != null, "插件列表存在");
                 r.Check(list != null && list.Items.Count >= 1, "插件列表至少有一项（默认插件）");
                 r.Check(Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded), "存在已成功加载的插件");
-                await CaptureAsync(r, win, "24-plugin-center");
+                await CaptureAsync(r, win, "24-plugin-store");
             }
             catch (Exception ex)
             {
-                r.Check(false, "插件中心异常：" + ex.Message);
+                r.Check(false, "插件商店异常：" + ex.Message);
             }
             finally
             {

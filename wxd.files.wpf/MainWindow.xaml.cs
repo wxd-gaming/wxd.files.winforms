@@ -515,12 +515,15 @@ namespace wxd.files.wpf
             RebuildCmdActionButtons();
         }
 
-        private void OnOpenPluginCenter(object sender, RoutedEventArgs e)
+        private void OnOpenPluginStore(object sender, RoutedEventArgs e)
         {
-            var dlg = new PluginCenterWindow { Owner = this };
+            var dlg = new PluginStoreWindow { Owner = this };
             dlg.ShowDialog();
-            // 启用状态与导入都只写磁盘，运行期不卸载；这里无需重建任何 UI
+            // 启用状态、导入与商店安装都只写磁盘，运行期不卸载；这里无需重建任何 UI
         }
+
+        /// <summary>插件更新/卸载需要重启才生效：允许真正退出（跳过"收起到托盘"）。</summary>
+        internal void AllowExit() => _allowExit = true;
 
         // ==================== 顶栏插件按钮（Global 作用域，无参数注入） ====================
 
