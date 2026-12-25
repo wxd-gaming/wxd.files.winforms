@@ -6,6 +6,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using wxd.files.winforms;
+using wxd.files.wpf.Plugins;
 
 namespace wxd.files.wpf
 {
@@ -199,13 +200,17 @@ namespace wxd.files.wpf
 
     /// <summary>
     /// 圆角输入框（对齐 WinForms ThemeField）：TkInput 模板 + 占位文案，Edit 直接供调用方挂事件/读写。
+    /// 同时实现插件契约的 IPluginField，插件经 IUiFactory 拿到的是这个接口而不是宿主内部类型。
     /// </summary>
-    internal sealed class ToolField : Grid
+    internal sealed class ToolField : Grid, IPluginField
     {
         private readonly TextBlock _placeholder;
         private string _placeholderText = "";
 
         public TextBox Edit { get; }
+
+        /// <summary>契约要求：承载输入框与占位文字的容器（就是自身）。</summary>
+        public Grid Host => this;
 
         public string Placeholder
         {

@@ -43,6 +43,11 @@
     <EmbeddedResource Include="app.ico" />
   </ItemGroup>
 
+  <!-- 插件契约：宿主只通过这层接口向插件暴露能力，插件不引用宿主程序集 -->
+  <ItemGroup>
+    <ProjectReference Include="..\wxd.files.wpf.Plugins.Abstractions\wxd.files.wpf.Plugins.Abstractions.csproj" />
+  </ItemGroup>
+
   <!-- 表格层测试工程访问 internal 纯逻辑 helper（HttpToolEngine 的参数换算、编码、存档字段） -->
   <ItemGroup>
     <InternalsVisibleTo Include="wxd.files.wpf.TableTests" />
