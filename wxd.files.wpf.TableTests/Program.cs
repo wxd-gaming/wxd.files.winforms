@@ -139,6 +139,7 @@ internal static class Program
         DbTableDdlTests.Run(failures);
         DbGridVirtualTests.Run(failures);
         DbConnectionDialogTests.Run(failures);
+        DbGroupTests.Run(failures);
         TablePaneScrollTests.Run(failures);
         if (DbProviderLiveTests.Requested)
         {

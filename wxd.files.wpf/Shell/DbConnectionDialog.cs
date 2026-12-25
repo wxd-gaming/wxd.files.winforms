@@ -31,10 +31,6 @@ namespace wxd.files.wpf
             "VerifyCA（校验证书）",
             "VerifyFull（校验证书与主机名）"
         };
-        private static readonly string[] ColorValues =
-        {
-            "#9CA3AF", "#22C55E", "#EAB308", "#F97316", "#EF4444", "#3B82F6", "#A855F7", "#06B6D4"
-        };
         private static readonly string[] Categories = { "常用", "关系型数据库", "嵌入式数据库", "列族数据库" };
         private static readonly Dictionary<DbProviderKind, string> ProviderBadgeColors = new()
         {
@@ -66,6 +62,7 @@ namespace wxd.files.wpf
         // 连接信息页字段
         private ToolField _url = new();
         private ToolField _name = new();
+        private ToolField _group = new();
         private ToolField _host = new();
         private ToolField _port = new();
         private ToolField _username = new();
@@ -103,8 +100,6 @@ namespace wxd.files.wpf
         private UIElement? _pickerRoot;
         private UIElement? _detailsRoot;
 
-        private readonly List<Border> _colorRings = new();
-        private string _color = "";
         private CancellationTokenSource? _testCts;
         private bool _testing;
         private bool _showPassword;
@@ -115,7 +110,7 @@ namespace wxd.files.wpf
         /// <summary>底部「保存并连接」触发；「保存」为 false。</summary>
         public bool ConnectAfterSave { get; private set; }
 
-        public DbConnectionDialog(DbConnectionProfile? existing = null)
+        public DbConnectionDialog(DbConnectionProfile? existing = null, string? presetGroup = null)
         {
             _existing = existing;
             Title = existing == null ? "新建连接" : "编辑连接";
@@ -128,6 +123,9 @@ namespace wxd.files.wpf
             BuildFields();
             _detailsRoot = BuildDetailsRoot();
             _pickerRoot = BuildPickerRoot();
+            // 从某个分组节点发起"新建连接"时预先填好归属分组
+            if (existing == null && !string.IsNullOrWhiteSpace(presetGroup))
+                _group.Edit.Text = DbConnectionProfile.NormalizeGroup(presetGroup);
 
             if (existing != null)
             {
@@ -149,7 +147,6 @@ namespace wxd.files.wpf
                 SelectCard(_provider, rebuild: false);
                 BuildCards();
             }
-            SelectColor(_color);
 
             Loaded += (_, _) =>
             {
@@ -175,6 +172,8 @@ namespace wxd.files.wpf
             AutomationProperties.SetAutomationId(_url.Edit, "dbConnUrl");
             _name = ToolUi.MakeField("连接名称，留空时自动生成", double.NaN, new Thickness(0));
             AutomationProperties.SetAutomationId(_name.Edit, "dbConnName");
+            _group = ToolUi.MakeField("如 傲视天雄:内网:备份（多级用 : 分隔，留空为未分组）", double.NaN, new Thickness(0));
+            AutomationProperties.SetAutomationId(_group.Edit, "dbConnGroup");
             _host = ToolUi.MakeField("127.0.0.1", double.NaN, new Thickness(0));
             AutomationProperties.SetAutomationId(_host.Edit, "dbConnHost");
             _port = ToolUi.MakeField("3306", 96, new Thickness(0));
@@ -363,9 +362,12 @@ namespace wxd.files.wpf
 
             AddFormRow(grid, ref row, "name", "名称", _name);
 
-            AddFormRow(grid, ref row, "type", "类型", _typeCombo);
+            var groupHost = new StackPanel { Orientation = Orientation.Vertical };
+            groupHost.Children.Add(_group);
+            groupHost.Children.Add(MakeCaptionText("多级分组用 : 分隔（写法同 Redis 键），连接树按层级逐级展开；留空则放在根目录"));
+            AddFormRow(grid, ref row, "group", "分组", groupHost);
 
-            AddFormRow(grid, ref row, "color", "颜色", BuildColorPicker());
+            AddFormRow(grid, ref row, "type", "类型", _typeCombo);
 
             // 主机 + 端口
             var hostRow = new Grid();
@@ -856,7 +858,7 @@ namespace wxd.files.wpf
             int sslIndex = Array.FindIndex(SslValues,
                 v => string.Equals(v, existing.SslMode, StringComparison.OrdinalIgnoreCase));
             _ssl.SelectedIndex = sslIndex >= 0 ? sslIndex : 0;
-            _color = existing.Color ?? "";
+            _group.Edit.Text = DbConnectionProfile.NormalizeGroup(existing.Group);
         }
 
         private void BrowseSqliteFile()
@@ -1001,52 +1003,6 @@ namespace wxd.files.wpf
         }
 
         private string CurrentPassword() => _showPassword ? _passwordText.Text : _passwordBox.Password;
-
-        private UIElement BuildColorPicker()
-        {
-            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            foreach (string hex in ColorValues)
-            {
-                var dot = new Ellipse { Width = 14, Height = 14, Fill = FreezeBrush(hex) };
-                var ring = new Border
-                {
-                    Width = 22,
-                    Height = 22,
-                    CornerRadius = new CornerRadius(11),
-                    BorderThickness = new Thickness(1),
-                    Background = Brushes.Transparent,
-                    Margin = new Thickness(0, 0, 6, 0),
-                    Child = dot,
-                    Cursor = Cursors.Hand,
-                    Tag = hex
-                };
-                ring.MouseLeftButtonDown += (_, e) =>
-                {
-                    e.Handled = true;
-                    SelectColor(hex);
-                };
-                AutomationProperties.SetAutomationId(ring, "dbConnColor_" + hex.TrimStart('#'));
-                _colorRings.Add(ring);
-                sp.Children.Add(ring);
-            }
-            var clear = DialogUi.Btn("默认");
-            clear.MinWidth = 56;
-            clear.Height = ToolUi.RowH;
-            clear.Click += (_, _) => SelectColor("");
-            sp.Children.Add(clear);
-            return sp;
-        }
-
-        private void SelectColor(string hex)
-        {
-            _color = hex ?? "";
-            foreach (var ring in _colorRings)
-            {
-                bool selected = string.Equals(ring.Tag as string, _color, StringComparison.OrdinalIgnoreCase);
-                if (selected) ring.SetResourceReference(Border.BorderBrushProperty, "Tk.Text");
-                else ring.BorderBrush = Brushes.Transparent;
-            }
-        }
 
         private static Brush FreezeBrush(string hex)
         {
@@ -1198,7 +1154,7 @@ namespace wxd.files.wpf
                 ? SslValues[Math.Clamp(_ssl.SelectedIndex, 0, SslValues.Length - 1)]
                 : _provider.DefaultSslMode;
             profile.ConnectTimeoutSeconds = timeout;
-            profile.Color = _color;
+            profile.Group = DbConnectionProfile.NormalizeGroup(_group.Edit.Text);
             profile.UrlParameters = _provider.Kind == DbProviderKind.HBase
                 ? ""
                 : (_urlParameters.Edit.Text ?? "").Trim();

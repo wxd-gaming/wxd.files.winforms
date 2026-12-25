@@ -25,7 +25,7 @@ namespace wxd.files.wpf
     /// 数据库实时验收：命令行 <c>--db-acceptance &lt;输出目录&gt; &lt;主机&gt; &lt;端口&gt; &lt;用户&gt; &lt;密码&gt; &lt;库名&gt;</c> 触发。
     /// 面向真实 MariaDB / MySQL 服务：
     /// 1) 直接通过会话层执行元数据/查询/事务/用户权限/进程 KILL 等读写校验；
-    /// 2) 在真实 DbWindow 上自动连接、展开对象树、打开表数据与 SQL 页签执行查询、查询构建器、
+    /// 2) 在真实 DbWindow 上手动触发连接、展开对象树、打开表数据与 SQL 页签执行查询、查询构建器、
     ///    导出与备份记录、按恢复模式把备份恢复到目标库、执行 SQL 文件、运维对象四类读取编辑、
     ///    会话进程列表、用户与权限（含授权预览）、表结构、CSV 导入，并逐窗截图留档。
     /// 运行前会备份并在结束时还原 .wxd-work 下的 db-*.json 状态文件；演示库与账号由外部脚本准备。
@@ -445,8 +445,13 @@ namespace wxd.files.wpf
                 win.Show();
                 await WaitUntilAsync(() => win.IsLoaded);
                 var host = (IDbWorkspaceHost)win;
+                await PumpAsync(300);
+                r.Check(host.Session == null, "打开窗口后不自动连接（连接由用户手动触发）");
+                // 窗口已不再自动连接：这里显式触发一次，等价于用户双击连接节点
+                var target = host.Profiles.FirstOrDefault(p => string.Equals(p.Id, profile.Id, StringComparison.Ordinal)) ?? profile;
+                await host.ConnectAsync(target);
                 bool connected = await WaitUntilAsync(() => host.Session != null, 20000);
-                r.Check(connected, "数据库窗口自动连接 MariaDB 成功");
+                r.Check(connected, "手动触发连接 MariaDB 成功");
                 var session = host.Session;
                 if (session == null)
                 {

@@ -179,8 +179,12 @@
                               FontSize="{DynamicResource Tk.FontSize}"
                               ScrollViewer.HorizontalScrollBarVisibility="Auto"
                               ScrollViewer.VerticalScrollBarVisibility="Auto"
+                              AllowDrop="True"
                               ContextMenuOpening="OnTreeContextMenuOpening"
                               PreviewMouseLeftButtonDown="OnTreePreviewMouseLeftButtonDown"
+                              PreviewMouseMove="OnTreePreviewMouseMove"
+                              DragOver="OnTreeDragOver"
+                              Drop="OnTreeDrop"
                               AutomationProperties.AutomationId="dbObjectTree" />
                     <TextBlock x:Name="txtTreeEmpty" Text="暂无连接" Visibility="Collapsed"
                                HorizontalAlignment="Center" VerticalAlignment="Center"

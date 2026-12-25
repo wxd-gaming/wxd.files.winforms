@@ -13,11 +13,15 @@ namespace wxd.files.wpf
 {
     /// <summary>
     /// 执行 SQL 文件：流式拆批（分号 / DELIMITER / GO），逐批在当前连接上执行，
-    /// 支持失败停止或继续、可取消；日志按文件行号定位失败语句。
+    /// 支持失败停止或继续、可取消；日志带每批实际执行的 SQL 预览与文件行号，失败时便于直接复制排查。
     /// </summary>
     internal sealed class DbSqlFileRunDialog : Window
     {
         private const int MaxLogChars = 400_000;
+        /// <summary>成功批次的 SQL 预览长度：够认出是哪条语句，不让日志被长 INSERT 撑爆。</summary>
+        private const int SqlPreviewOk = 200;
+        /// <summary>失败批次的 SQL 预览长度：失败要能直接复制去排查，给得更长。</summary>
+        private const int SqlPreviewFail = 800;
 
         private readonly DbSession _session;
         private readonly DbSessionGate _gate;
@@ -211,9 +215,10 @@ namespace wxd.files.wpf
                 {
                     ct.ThrowIfCancellationRequested();
                     _lblProgress.Text = $"正在执行第 {batch.Line} 行起的语句（成功 {ok}，失败 {failed}）";
+                    // 恢复模式下 USE / 带库名限定的写入会被改写，日志要显示真正送进数据库的那条
+                    string sql = batch.Sql;
                     try
                     {
-                        string sql = batch.Sql;
                         if (_restoreTarget != null)
                         {
                             if (DbBackupCatalog.TryRewriteUse(sql, _restoreTarget, out string rewritten))
@@ -226,7 +231,7 @@ namespace wxd.files.wpf
                             .Sum(s => s.Result.HasResultSet ? 0 : Math.Max(0, s.Result.AffectedRows));
                         ok++;
                         AppendLog($"行 {batch.Line} · 成功 · 影响 {affected.ToString("N0", CultureInfo.InvariantCulture)} 行 · " +
-                                  $"{exec.Elapsed.TotalMilliseconds:0} ms");
+                                  $"{exec.Elapsed.TotalMilliseconds:0} ms · {SqlPreview(sql, SqlPreviewOk)}");
                     }
                     catch (OperationCanceledException)
                     {
@@ -236,6 +241,7 @@ namespace wxd.files.wpf
                     {
                         failed++;
                         AppendLog($"行 {batch.Line} · 失败：{FirstLine(ex.Message)}");
+                        AppendLog("    " + SqlPreview(sql, SqlPreviewFail));
                         if (_chkStopOnError.IsChecked == true)
                         {
                             AppendLog("已按“失败后停止”中止后续语句");
@@ -282,6 +288,59 @@ namespace wxd.files.wpf
             if (string.IsNullOrEmpty(text)) return "";
             int idx = text.IndexOfAny(new[] { '\r', '\n' });
             return idx >= 0 ? text[..idx] : text;
+        }
+
+        /// <summary>
+        /// 把一条 SQL 压成单行预览：语句之间的换行与连续空白折成一个空格，超长截断并标注总长。
+        /// 字符串/反引号字面量内部原样保留（其中的换行显示为 ⏎），否则日志里的 SQL 贴回去
+        /// 就不是真正执行的那条了——用户要的就是"实际执行的 SQL"。
+        /// </summary>
+        private static string SqlPreview(string? sql, int maxChars)
+        {
+            if (string.IsNullOrWhiteSpace(sql)) return "（空语句）";
+
+            var sb = new StringBuilder(Math.Min(sql.Length, maxChars + 16));
+            bool pendingSpace = false;
+            bool truncated = false;
+            char quote = '\0';   // 当前所在字面量的引号，'\0' = 不在字面量里
+
+            for (int i = 0; i < sql.Length; i++)
+            {
+                char c = sql[i];
+                bool inLiteral = quote != '\0';
+
+                if (!inLiteral && char.IsWhiteSpace(c))
+                {
+                    if (sb.Length > 0) pendingSpace = true;
+                    continue;
+                }
+                if (sb.Length >= maxChars) { truncated = true; break; }
+                if (pendingSpace) { sb.Append(' '); pendingSpace = false; }
+
+                if (inLiteral)
+                {
+                    // 字面量内：换行不能直接吞掉，否则单行日志会谎报语句内容
+                    sb.Append(c == '\n' || c == '\r' ? '⏎' : c);
+                    if (c == '\\' && quote == '\'' && i + 1 < sql.Length) { sb.Append(sql[++i]); continue; }
+                    if (c == quote)
+                    {
+                        // 连续两个引号是转义后的引号本身，不是结束
+                        if (i + 1 < sql.Length && sql[i + 1] == quote) { sb.Append(sql[++i]); continue; }
+                        quote = '\0';
+                    }
+                    continue;
+                }
+
+                if (c == '\'' || c == '"' || c == '`') { quote = c; sb.Append(c); continue; }
+                sb.Append(c);
+            }
+
+            if (truncated)
+            {
+                sb.Append(" …（共 ").Append(sql.Length.ToString("N0", CultureInfo.InvariantCulture))
+                  .Append(" 字符）");
+            }
+            return sb.ToString();
         }
 
         /// <summary>打开执行窗口并等待结束；owner 为空时居中屏幕。restoreTarget 非空时按恢复模式执行（USE 改写到目标库）。</summary>

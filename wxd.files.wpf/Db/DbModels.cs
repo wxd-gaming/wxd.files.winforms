@@ -17,8 +17,8 @@ namespace wxd.files.winforms
         public string PasswordCipher { get; set; } = "";
         public string SslMode { get; set; } = "Preferred";
         public int ConnectTimeoutSeconds { get; set; } = 15;
-        /// <summary>连接树里的标识色（#RRGGBB）；空串表示用主题默认色。</summary>
-        public string Color { get; set; } = "";
+        /// <summary>归属分组路径，层级用 ':' 分隔（如 "傲视天雄:内网:北方"）；空串表示未分组。</summary>
+        public string Group { get; set; } = "";
         /// <summary>追加到连接串的 URL 参数，形如 charset=utf8mb4&amp;connect_timeout=10。</summary>
         public string UrlParameters { get; set; } = "";
         public string Remark { get; set; } = "";
@@ -44,6 +44,30 @@ namespace wxd.files.winforms
                 string db = (Database ?? "").Trim();
                 return db.Length == 0 ? $"{host}:{port}" : $"{host}:{port}/{db}";
             }
+        }
+
+        /// <summary>
+        /// 把用户填的分组串规整成 "A:B:C"：全角冒号按半角算，逐层去首尾空白，丢弃空层级。
+        /// 写法与 Redis 键一致（傲视天雄:内网:备份），树里按层级逐级展开。
+        /// </summary>
+        public static string NormalizeGroup(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string[] parts = raw.Replace('：', ':').Split(':');
+            var kept = new List<string>(parts.Length);
+            foreach (string part in parts)
+            {
+                string trimmed = part.Trim();
+                if (trimmed.Length > 0) kept.Add(trimmed);
+            }
+            return string.Join(":", kept);
+        }
+
+        /// <summary>分组层级数组；未分组返回空数组。</summary>
+        public static string[] GroupSegments(string? raw)
+        {
+            string normalized = NormalizeGroup(raw);
+            return normalized.Length == 0 ? Array.Empty<string>() : normalized.Split(':');
         }
     }
 

@@ -25,16 +25,18 @@ namespace wxd.files.wpf
     /// </summary>
     public partial class DbWindow : Window, IDbWorkspaceHost
     {
-        private enum DbNodeKind { Connection, Database, Group, Table, Column, Index, Message, QueryGroup, QueryFile }
+        private enum DbNodeKind { Connection, Folder, Database, Group, Table, Column, Index, Message, QueryGroup, QueryFile }
 
-        /// <summary>树节点左侧的类型标识：库 / 表 / 视图 / 字段 / 主键 / 索引 / 查询文件。</summary>
-        private enum TreeGlyph { Database, Table, View, Column, PrimaryKey, Index, Query }
+        /// <summary>树节点左侧的类型标识：分组 / 库 / 表 / 视图 / 字段 / 主键 / 索引 / 查询文件。</summary>
+        private enum TreeGlyph { Folder, Database, Table, View, Column, PrimaryKey, Index, Query }
 
         private sealed class DbNodeTag
         {
             public DbNodeKind Kind;
             public string Label = "";
             public string ProfileId = "";
+            /// <summary>连接分组节点的完整路径（"傲视天雄:内网"），只有 Folder 节点用。</summary>
+            public string GroupPath = "";
             public string Database = "";
             public string Table = "";
             public string Column = "";
@@ -74,9 +76,12 @@ namespace wxd.files.wpf
         private string _lastSqlFile = "";
         private CancellationTokenSource? _treeCts;
         private bool _connecting;
+        /// <summary>正在建立连接的连接 Id（只用于连接树显示"连接中"图标；null 表示当前没有连接在途）。</summary>
+        private string? _connectingProfileId;
+        /// <summary>用户手动收起的分组路径；整树重建后据此还原折叠状态。</summary>
+        private readonly HashSet<string> _collapsedFolders = new(StringComparer.OrdinalIgnoreCase);
         private bool _sidebarVisible = true;
         private bool _suppressPageSize;
-        private bool _startupDone;
 
         // 右栏（基础信息 / DDL）
         private readonly TextBlock _rightTitle = new();
@@ -127,13 +132,13 @@ namespace wxd.files.wpf
             BuildTree();
             UpdateDriverButton();
             UpdateConnInfo();
-            RestoreTabs();
+            // 不再自动连接：打开即全部显示未连接，连接由用户手动触发（双击节点 / 右键"连接"）。
             SetStatus(_profiles.Count == 0
                 ? "点击“新建连接”添加数据库连接（MySQL / SQLite / PostgreSQL / SQL Server / HBase）"
-                : "正在自动连接上次使用的连接…", false);
+                : "未连接：双击左侧连接节点（或右键“连接”）手动连接", false);
+            RestoreTabs();
 
             Theme.Changed += OnThemeChanged;
-            Loaded += OnWindowLoaded;
             Closing += (_, e) =>
             {
                 int dirty = AllTabs().Count(v => !string.IsNullOrEmpty(v.PendingWorkWarning));
@@ -224,10 +229,13 @@ namespace wxd.files.wpf
 
         // ==================== 顶栏 ====================
 
-        private void OnNewConnectionClick(object sender, RoutedEventArgs e)
+        private void OnNewConnectionClick(object sender, RoutedEventArgs e) => NewConnection(null);
+
+        /// <summary>新建连接；presetGroup 非空时预填归属分组（从分组节点右键发起）。</summary>
+        private void NewConnection(string? presetGroup)
         {
             if (_connecting) return;
-            var dlg = new DbConnectionDialog { Owner = this };
+            var dlg = new DbConnectionDialog(null, presetGroup) { Owner = this };
             if (dlg.ShowDialog() != true || dlg.Profile == null) return;
             _profiles.Add(dlg.Profile);
             if (!SaveProfiles())
@@ -338,17 +346,28 @@ namespace wxd.files.wpf
             int index = _profiles.FindIndex(p => string.Equals(p.Id, profile.Id, StringComparison.Ordinal));
             if (index < 0) return;
             bool wasActive = _session != null && _activeProfile?.Id == profile.Id;
+            bool groupChanged = !string.Equals(DbConnectionProfile.NormalizeGroup(profile.Group),
+                DbConnectionProfile.NormalizeGroup(dlg.Profile.Group), StringComparison.Ordinal);
             _profiles[index] = dlg.Profile;
             if (!SaveProfiles()) return;
 
             if (wasActive && !dlg.ConnectAfterSave)
             {
-                UpdateConnectionNodeHeader(dlg.Profile);
+                if (groupChanged)
+                {
+                    // 归属分组变了，节点位置跟着变，必须整树重建
+                    _activeProfile = dlg.Profile;
+                    await RebuildTreePreservingExpansionAsync();
+                }
+                else
+                {
+                    UpdateConnectionNodeHeader(dlg.Profile);
+                }
                 SetStatus("已更新连接配置：" + dlg.Profile.Name + "（重新连接后生效）");
                 return;
             }
             if (_session != null) await DisconnectAsync();
-            RebuildTree();
+            await RebuildTreePreservingExpansionAsync();
             SetStatus("已更新连接：" + dlg.Profile.Name);
             if (dlg.ConnectAfterSave) await ConnectProfileAsync(dlg.Profile);
         }
@@ -393,23 +412,22 @@ namespace wxd.files.wpf
             await ConnectProfileAsync(profile);
         }
 
-        private Task ConnectProfileAsync(DbConnectionProfile profile) => ConnectProfileCoreAsync(profile, silent: false);
+        private Task ConnectProfileAsync(DbConnectionProfile profile) => ConnectProfileCoreAsync(profile);
 
-        private async Task ConnectProfileCoreAsync(DbConnectionProfile profile, bool silent)
+        private async Task ConnectProfileCoreAsync(DbConnectionProfile profile)
         {
             if (_connecting) return;
             var provider = DbProviderCatalog.Get(profile.ProviderId);
             var driverManager = DriverManagerFor(provider);
-            if (driverManager != null && !driverManager.IsInstalled)
+            if (driverManager != null && !driverManager.IsInstalled && !DbDriverDialog.EnsureDriver(provider, this))
             {
-                if (silent || !DbDriverDialog.EnsureDriver(provider, this))
-                {
-                    SetStatus($"{provider.ShortName} 驱动未安装，无法连接。请点击“驱动管理”下载或导入驱动。", true);
-                    return;
-                }
+                SetStatus($"{provider.ShortName} 驱动未安装，无法连接。请点击“驱动管理”下载或导入驱动。", true);
+                return;
             }
 
             _connecting = true;
+            _connectingProfileId = profile.Id;
+            UpdateConnectionNodeHeader(profile);   // 立刻把图标换成"连接中"，避免连接耗时期间一直显示红 X
             SetStatus($"正在连接 {profile.DisplayEndpoint} …");
             try
             {
@@ -432,6 +450,8 @@ namespace wxd.files.wpf
                 SaveUiState();
                 SetStatus($"连接成功：{profile.Name} · {session.Provider.ShortName} {session.ServerVersion}", false, true);
                 ExpandActiveConnection();
+                // 手动连接同样要补齐上次遗留的数据页签（启动时不再自动连接，待恢复队列就一直等着）
+                await RestorePendingSessionTabsAsync();
             }
             catch (OperationCanceledException)
             {
@@ -440,11 +460,14 @@ namespace wxd.files.wpf
             catch (Exception ex)
             {
                 SetStatus("连接失败：" + FirstLine(ex.Message), true, full: ex.Message);
-                if (!silent) Alert.ShowError(this, $"连接 {provider.DisplayName} 失败：\n" + ex.Message, "连接失败", ex);
+                Alert.ShowError(this, $"连接 {provider.DisplayName} 失败：\n" + ex.Message, "连接失败", ex);
             }
             finally
             {
                 _connecting = false;
+                _connectingProfileId = null;
+                // 成功路径已整树重建；这里兜底把失败/超时节点的"连接中"图标收回成红 X
+                UpdateConnectionNodeHeader(profile);
             }
         }
 
@@ -472,7 +495,8 @@ namespace wxd.files.wpf
         private void ExpandActiveConnection()
         {
             if (_activeProfile == null) return;
-            foreach (var node in treeObjects.Items.OfType<TreeViewItem>())
+            // 连接可能藏在任意层级的分组下，必须按逻辑树递归找
+            foreach (var node in EnumerateLogicalTreeItems(treeObjects))
             {
                 if (node.Tag is DbNodeTag tag && tag.Kind == DbNodeKind.Connection &&
                     string.Equals(tag.ProfileId, _activeProfile.Id, StringComparison.Ordinal))
@@ -488,13 +512,77 @@ namespace wxd.files.wpf
         private IEnumerable<DbConnectionProfile> OrderedProfiles()
             => _profiles.OrderByDescending(p => p.Pinned);
 
+        /// <summary>分组层级构建用的中间节点：分组文件夹 + 直属连接。</summary>
+        private sealed class FolderBuilder
+        {
+            public string Name = "";
+            public string Path = "";
+            public readonly Dictionary<string, FolderBuilder> Folders = new(StringComparer.OrdinalIgnoreCase);
+            public readonly List<DbConnectionProfile> Profiles = new();
+
+            /// <summary>本分组（含各级子分组）下的连接总数，显示在分组名后面。</summary>
+            public int Count => Profiles.Count + Folders.Values.Sum(f => f.Count);
+        }
+
         private void BuildTree()
         {
             treeObjects.Items.Clear();
             txtTreeEmpty.Visibility = _profiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            var root = new FolderBuilder();
             foreach (var profile in OrderedProfiles())
-                treeObjects.Items.Add(CreateConnectionNode(profile));
+            {
+                var folder = root;
+                foreach (string segment in DbConnectionProfile.GroupSegments(profile.Group))
+                {
+                    if (!folder.Folders.TryGetValue(segment, out var child))
+                    {
+                        child = new FolderBuilder
+                        {
+                            Name = segment,
+                            Path = folder.Path.Length == 0 ? segment : folder.Path + ":" + segment
+                        };
+                        folder.Folders[segment] = child;
+                    }
+                    folder = child;
+                }
+                folder.Profiles.Add(profile);
+            }
+
+            foreach (var node in BuildFolderLevel(root))
+                treeObjects.Items.Add(node);
             ApplyTreeFilter();
+        }
+
+        /// <summary>同级里分组在前（按名称排序），连接在后（保持置顶优先的原有顺序）。</summary>
+        private IEnumerable<TreeViewItem> BuildFolderLevel(FolderBuilder folder)
+        {
+            foreach (var child in folder.Folders.Values.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var node = CreateFolderNode(child.Name, child.Path, child.Count);
+                foreach (var sub in BuildFolderLevel(child)) node.Items.Add(sub);
+                yield return node;
+            }
+            foreach (var profile in folder.Profiles)
+                yield return CreateConnectionNode(profile);
+        }
+
+        private TreeViewItem CreateFolderNode(string name, string path, int count)
+        {
+            var tag = new DbNodeTag { Kind = DbNodeKind.Folder, Label = name, GroupPath = path };
+            var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            header.Children.Add(MakeTreeGlyph(TreeGlyph.Folder));
+            header.Children.Add(MakeTreeText(name, false, path));
+            var counter = MakeTreeText($"（{count}）", muted: true, "该分组下的连接数（含子分组）");
+            counter.Margin = new Thickness(4, 0, 0, 0);
+            header.Children.Add(counter);
+
+            var item = new TreeViewItem { Header = header, Tag = tag, IsExpanded = !_collapsedFolders.Contains(path) };
+            // 分组折叠状态记在字段里：连库/断开/增删连接都会整树重建，不能每次都弹回全展开
+            item.Expanded += (_, _) => _collapsedFolders.Remove(path);
+            item.Collapsed += (_, _) => _collapsedFolders.Add(path);
+            AutomationProperties.SetAutomationId(item, "dbNodeFolder_" + path);
+            return item;
         }
 
         /// <summary>重建连接树并让当前连接重新展开（已连接时避免树变成空壳）。</summary>
@@ -510,6 +598,7 @@ namespace wxd.files.wpf
             switch (tag.Kind)
             {
                 case DbNodeKind.Connection: return "c:" + tag.ProfileId;
+                case DbNodeKind.Folder: return "F:" + tag.GroupPath;
                 case DbNodeKind.Database: return "d:" + tag.Database;
                 case DbNodeKind.Group:
                     {
@@ -540,7 +629,16 @@ namespace wxd.files.wpf
             foreach (var node in nodes)
             {
                 if (node.Tag is not DbNodeTag tag) continue;
-                if (TreeNodeKey(tag) is not string key || !keys.Contains(key)) continue;
+                if (TreeNodeKey(tag) is not string key) continue;
+                bool wasExpanded = keys.Contains(key);
+                // 分组节点没有异步加载，但默认是展开的：重建后要把用户手动收起的分组还原成收起
+                if (tag.Kind == DbNodeKind.Folder)
+                {
+                    node.IsExpanded = wasExpanded;
+                    await RestoreExpandedTreeAsync(node.Items.OfType<TreeViewItem>().ToList(), keys);
+                    continue;
+                }
+                if (!wasExpanded) continue;
                 switch (tag.Kind)
                 {
                     case DbNodeKind.Connection:
@@ -591,6 +689,10 @@ namespace wxd.files.wpf
             Shape shape;
             switch (glyph)
             {
+                case TreeGlyph.Folder:
+                    shape = new Rectangle { Width = 11, Height = 9, RadiusX = 1.5, RadiusY = 1.5 };
+                    tone = "Tk.Muted";
+                    break;
                 case TreeGlyph.Database:
                     shape = new Rectangle { Width = 9, Height = 10, RadiusX = 2, RadiusY = 2 };
                     tone = "Tk.Accent";
@@ -651,22 +753,6 @@ namespace wxd.files.wpf
                 Tag = new DbNodeTag { Kind = DbNodeKind.Message }
             };
 
-        private static Brush? ParseColor(string? hex)
-        {
-            if (string.IsNullOrWhiteSpace(hex)) return null;
-            try
-            {
-                var color = (Color)ColorConverter.ConvertFromString(hex.Trim());
-                var brush = new SolidColorBrush(color);
-                brush.Freeze();
-                return brush;
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
         private TreeViewItem CreateConnectionNode(DbConnectionProfile profile)
         {
             bool active = _session != null && _activeProfile?.Id == profile.Id;
@@ -693,17 +779,7 @@ namespace wxd.files.wpf
         private UIElement BuildConnectionHeader(DbConnectionProfile profile, bool active)
         {
             var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var dot = new Ellipse
-            {
-                Width = 10,
-                Height = 10,
-                Margin = new Thickness(0, 0, 6, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            var color = ParseColor(profile.Color);
-            if (color != null) dot.Fill = color;
-            else dot.SetResourceReference(Shape.FillProperty, "Tk.Accent");
-            header.Children.Add(dot);
+            header.Children.Add(BuildConnectionStateGlyph(profile, active));
             header.Children.Add(MakeTreeText(profile.Name, false, profile.Remark));
             var endpoint = new TextBlock
             {
@@ -722,24 +798,66 @@ namespace wxd.files.wpf
                 readOnly.Margin = new Thickness(6, 0, 0, 0);
                 header.Children.Add(readOnly);
             }
+            return header;
+        }
+
+        /// <summary>
+        /// 连接节点前的状态图标：未连接红 X、连接中空心圈、已连接绿块。
+        /// 状态只来自会话本身（_session / _activeProfile / _connectingProfileId），与连接配置的标识色无关。
+        /// </summary>
+        private UIElement BuildConnectionStateGlyph(DbConnectionProfile profile, bool active)
+        {
+            const double size = 10;
+            var margin = new Thickness(0, 0, 6, 0);
+
             if (active)
             {
-                var status = new Ellipse
+                var dot = new Ellipse
                 {
-                    Width = 7,
-                    Height = 7,
-                    Margin = new Thickness(6, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center
+                    Width = size,
+                    Height = size,
+                    Margin = margin,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "已连接"
                 };
-                status.SetResourceReference(Shape.FillProperty, "Tk.SuccessFg");
-                header.Children.Add(status);
+                dot.SetResourceReference(Shape.FillProperty, "Tk.SuccessFg");
+                return dot;
             }
-            return header;
+
+            if (string.Equals(_connectingProfileId, profile.Id, StringComparison.Ordinal))
+            {
+                var ring = new Ellipse
+                {
+                    Width = size - 2,
+                    Height = size - 2,
+                    Margin = margin,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    StrokeThickness = 1.5,
+                    ToolTip = "正在连接…"
+                };
+                ring.SetResourceReference(Shape.StrokeProperty, "Tk.Muted");
+                return ring;
+            }
+
+            var cross = new System.Windows.Shapes.Path
+            {
+                Width = size,
+                Height = size,
+                Margin = margin,
+                VerticalAlignment = VerticalAlignment.Center,
+                StrokeThickness = 1.6,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Data = Geometry.Parse("M1.5,1.5 L8.5,8.5 M8.5,1.5 L1.5,8.5"),
+                ToolTip = "未连接（双击连接）"
+            };
+            cross.SetResourceReference(Shape.StrokeProperty, "Tk.DangerFg");
+            return cross;
         }
 
         private void UpdateConnectionNodeHeader(DbConnectionProfile profile)
         {
-            foreach (var node in treeObjects.Items.OfType<TreeViewItem>())
+            foreach (var node in EnumerateLogicalTreeItems(treeObjects))
             {
                 if (node.Tag is not DbNodeTag tag || tag.Kind != DbNodeKind.Connection) continue;
                 if (!string.Equals(tag.ProfileId, profile.Id, StringComparison.Ordinal)) continue;
@@ -955,8 +1073,11 @@ namespace wxd.files.wpf
         /// </summary>
         private async void OnTreePreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            if (e.ClickCount != 2) return;
             var position = e.GetPosition(treeObjects);
+            // 单击先记下拖动起点；只有连接节点可拖（分组整棵拖动暂不支持）
+            _dragStart = position;
+            _dragSource = e.ClickCount == 1 ? (FindNodeAt(position) ?? FindRowAt(position)) : null;
+            if (e.ClickCount != 2) return;
             var direct = FindNodeAt(position);
             var item = direct ?? FindRowAt(position);
             if (item?.Tag is not DbNodeTag tag || tag.Action == null) return;
@@ -966,6 +1087,146 @@ namespace wxd.files.wpf
             try { await tag.Action(); }
             catch (Exception ex) { SetStatus("操作失败：" + FirstLine(ex.Message), true, full: ex.Message); }
         }
+
+        // ==================== 拖动改归属分组 ====================
+
+        private const string ConnectionDragFormat = "wxd.db.connection";
+        private Point _dragStart;
+        private TreeViewItem? _dragSource;
+        private string? _dragHint;
+
+        private void OnTreePreviewMouseMove(object sender, MouseEventArgs e)
+        {
+            if (_dragSource == null) return;
+            if (e.LeftButton != MouseButtonState.Pressed) { _dragSource = null; return; }
+            if (_dragSource.Tag is not DbNodeTag tag || tag.Kind != DbNodeKind.Connection)
+            {
+                _dragSource = null;
+                return;
+            }
+            Point now = e.GetPosition(treeObjects);
+            if (Math.Abs(now.X - _dragStart.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(now.Y - _dragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+
+            var source = _dragSource;
+            _dragSource = null;
+            if (FindProfile(tag.ProfileId) == null) return;
+            _dragHint = null;
+            DragDrop.DoDragDrop(treeObjects, new DataObject(ConnectionDragFormat, tag.ProfileId), DragDropEffects.Move);
+        }
+
+        private void OnTreeDragOver(object sender, DragEventArgs e)
+        {
+            e.Handled = true;
+            if (!e.Data.GetDataPresent(ConnectionDragFormat))
+            {
+                e.Effects = DragDropEffects.None;
+                return;
+            }
+            string group = ResolveDropGroup(e.GetPosition(treeObjects));
+            e.Effects = DragDropEffects.Move;
+            // 拖动过程中只在目标分组变化时刷状态栏，避免每帧重排文字
+            string hint = group.Length == 0 ? "松开鼠标：移出分组（放到根目录）" : "松开鼠标：移动到分组 " + group;
+            if (!string.Equals(hint, _dragHint, StringComparison.Ordinal))
+            {
+                _dragHint = hint;
+                SetStatus(hint);
+            }
+        }
+
+        private async void OnTreeDrop(object sender, DragEventArgs e)
+        {
+            e.Handled = true;
+            _dragHint = null;
+            if (!e.Data.GetDataPresent(ConnectionDragFormat)) return;
+            if (e.Data.GetData(ConnectionDragFormat) is not string id) return;
+            var profile = FindProfile(id);
+            if (profile == null) return;
+            await MoveProfileToGroupAsync(profile, ResolveDropGroup(e.GetPosition(treeObjects)));
+        }
+
+        /// <summary>改连接的归属分组并落盘；分组不变时只提示，不重建树。</summary>
+        private async Task MoveProfileToGroupAsync(DbConnectionProfile profile, string group)
+        {
+            group = DbConnectionProfile.NormalizeGroup(group);
+            if (string.Equals(group, DbConnectionProfile.NormalizeGroup(profile.Group), StringComparison.Ordinal))
+            {
+                SetStatus(group.Length == 0 ? $"连接已在根目录：{profile.Name}" : $"连接已在分组 {group}：{profile.Name}");
+                return;
+            }
+            string before = DbConnectionProfile.NormalizeGroup(profile.Group);
+            profile.Group = group;
+            if (!SaveProfiles())
+            {
+                profile.Group = before;
+                return;
+            }
+            await RebuildTreePreservingExpansionAsync();
+            SetStatus(group.Length == 0
+                ? $"已移出分组：{profile.Name}"
+                : $"已移动到分组 {group}：{profile.Name}", false, true);
+        }
+
+        /// <summary>重命名某一层分组：改的是这一层的名字，子分组与连接整体跟着走。</summary>
+        private async Task RenameGroupAsync(string path)
+        {
+            string normalized = DbConnectionProfile.NormalizeGroup(path);
+            if (normalized.Length == 0) return;
+            string[] segments = normalized.Split(':');
+            string name = segments[^1];
+            string? input = InputDialog.Prompt(this, "重命名分组", $"把分组“{name}”改成（只填这一层的名字，不要带 :）：", name);
+            if (input == null) return;
+            string newName = input.Trim();
+            if (newName.Length == 0 || newName.Contains(':') || newName.Contains('：'))
+            {
+                SetStatus("分组名不能为空，也不能包含冒号；要建子分组请在连接的分组里填 父:子", true);
+                return;
+            }
+            if (string.Equals(newName, name, StringComparison.Ordinal)) return;
+
+            string prefix = normalized + ":";
+            int changed = 0;
+            foreach (var profile in _profiles)
+            {
+                string group = DbConnectionProfile.NormalizeGroup(profile.Group);
+                if (group.Length == 0) continue;
+                if (!string.Equals(group, normalized, StringComparison.OrdinalIgnoreCase) &&
+                    !group.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                profile.Group = newName + group.Substring(normalized.Length);
+                changed++;
+            }
+            if (changed == 0)
+            {
+                SetStatus("该分组下没有连接，无需重命名", true);
+                return;
+            }
+            if (!SaveProfiles()) return;
+            await RebuildTreePreservingExpansionAsync();
+            SetStatus($"已重命名分组 {normalized} → {newName}（{changed} 个连接）", false, true);
+        }
+
+        /// <summary>
+        /// 落点解析成目标分组路径：落在分组节点上取该分组，落在连接（含其下库/表）上取那条连接的分组，
+        /// 落在空白处取根目录（未分组）。返回规整后的路径，空串表示未分组。
+        /// </summary>
+        private string ResolveDropGroup(Point position)
+        {
+            TreeViewItem? item = FindNodeAt(position) ?? FindRowAt(position);
+            while (item != null)
+            {
+                if (item.Tag is DbNodeTag tag)
+                {
+                    if (tag.Kind == DbNodeKind.Folder) return DbConnectionProfile.NormalizeGroup(tag.GroupPath);
+                    if (tag.Kind == DbNodeKind.Connection)
+                        return DbConnectionProfile.NormalizeGroup(FindProfile(tag.ProfileId)?.Group);
+                }
+                item = ParentTreeItem(item);
+            }
+            return "";
+        }
+
+        private static TreeViewItem? ParentTreeItem(TreeViewItem item)
+            => ItemsControl.ItemsControlFromItemContainer(item) as TreeViewItem;
 
         private static bool IsInsideExpander(DependencyObject? source, TreeViewItem item)
         {
@@ -1276,6 +1537,16 @@ namespace wxd.files.wpf
                     menu.Items.Add(ActionItem("编辑连接…", () => EditConnection(profile)));
                     menu.Items.Add(ActionItem("删除连接…", () => DeleteConnection(profile)));
                     menu.Items.Add(ActionItem(profile.Pinned ? "取消置顶" : "置顶", () => TogglePin(profile)));
+                    if (DbConnectionProfile.NormalizeGroup(profile.Group).Length > 0)
+                        menu.Items.Add(ActionItem("移出分组", () => _ = MoveProfileToGroupAsync(profile, "")));
+                    break;
+                }
+                case DbNodeKind.Folder:
+                {
+                    menu.Items.Add(ActionItem("在此分组新建连接…", () => NewConnection(tag.GroupPath)));
+                    menu.Items.Add(ActionItem("重命名分组…", () => _ = RenameGroupAsync(tag.GroupPath)));
+                    menu.Items.Add(new Separator());
+                    menu.Items.Add(ActionItem("复制分组路径", () => CopyText(tag.GroupPath)));
                     break;
                 }
                 case DbNodeKind.Database:
@@ -2490,7 +2761,7 @@ namespace wxd.files.wpf
 
         /// <summary>
         /// 恢复上次关闭时的页签：SQL 页签立刻重建；表/视图/库列表页签依赖连接，记进待恢复队列，
-        /// 等启动自动连上库之后补。没有快照时退回老行为（一个空 SQL 页签 + 上次的 SQL 文件）。
+        /// 等用户手动连上库之后补。没有快照时退回老行为（一个空 SQL 页签 + 上次的 SQL 文件）。
         /// </summary>
         private void RestoreTabs()
         {
@@ -2855,64 +3126,6 @@ namespace wxd.files.wpf
             RefreshTabHeaders();
             RefreshStatusBar();
             RefreshRightPanel();
-        }
-
-        // ==================== 启动自动连接 ====================
-
-        private async void OnWindowLoaded(object sender, RoutedEventArgs e)
-        {
-            if (_startupDone) return;
-            _startupDone = true;
-            try
-            {
-                await StartupAsync();
-            }
-            catch (Exception ex)
-            {
-                SetStatus("自动连接失败：" + FirstLine(ex.Message), true, full: ex.Message);
-            }
-        }
-
-        private async Task StartupAsync()
-        {
-            if (_session != null || _connecting) return;
-            var profile = _profiles.FirstOrDefault(p =>
-                              string.Equals(p.Id, _uiState.LastProfileId, StringComparison.Ordinal))
-                          ?? OrderedProfiles().FirstOrDefault();
-            if (profile == null)
-            {
-                SetStatus("点击“新建连接”添加数据库连接（MySQL / SQLite / PostgreSQL / SQL Server / HBase）", false);
-                return;
-            }
-            var provider = DbProviderCatalog.Get(profile.ProviderId);
-            if (!await EnsureDriverSilentlyAsync(provider)) return;
-            await ConnectProfileCoreAsync(profile, silent: true);
-            if (_session != null) await RestorePendingSessionTabsAsync();
-        }
-
-        /// <summary>驱动缺失时先用随包/本地缓存的 nupkg 静默安装，避免每次启动都要手动下载。</summary>
-        private async Task<bool> EnsureDriverSilentlyAsync(DbProviderDefinition provider)
-        {
-            var manager = DriverManagerFor(provider);
-            if (manager == null || manager.IsInstalled) return true;
-            SetStatus($"正在准备 {provider.ShortName} 驱动…");
-            bool ok;
-            try
-            {
-                ok = await manager.TryInstallFromLocalPackagesAsync(null, CancellationToken.None);
-            }
-            catch (OperationCanceledException)
-            {
-                ok = false;
-            }
-            catch
-            {
-                ok = false;
-            }
-            UpdateDriverButton();
-            if (!ok)
-                SetStatus($"{provider.ShortName} 驱动未安装，无法自动连接。点击“驱动管理”下载或导入驱动。", true);
-            return ok;
         }
 
         private void SaveUiState()

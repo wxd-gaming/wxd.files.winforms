@@ -39,6 +39,8 @@ namespace wxd.files.winforms
                     if (p.Port <= 0 || p.Port > 65535) p.Port = provider.DefaultPort;
                     if (string.IsNullOrWhiteSpace(p.SslMode)) p.SslMode = provider.DefaultSslMode;
                     if (p.ConnectTimeoutSeconds <= 0) p.ConnectTimeoutSeconds = 15;
+                    // 手工改过的配置文件里分组串可能带全角冒号或空层级，统一规整
+                    p.Group = DbConnectionProfile.NormalizeGroup(p.Group);
                 }
                 return list;
             }
