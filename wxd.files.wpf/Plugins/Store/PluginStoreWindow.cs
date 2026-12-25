@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using wxd.files.winforms;
@@ -18,14 +19,15 @@ using wxd.files.wpf.Plugins.Store;
 namespace wxd.files.wpf;
 
 /// <summary>
-/// 插件商店：搜索、浏览、下载安装、更新、卸载、启用/禁用，外加本地导入与仓库源设置。
+/// 插件商店：卡片网格 + 分组（可更新 / 已安装 / 新品推荐 / 各分类），搜索与筛选实时生效。
 ///
-/// 列表是「仓库条目 ∪ 本机已装插件」的并集——仓库拉不到时（断网、没发布索引）本机插件照样能管理。
+/// 数据是「仓库条目 ∪ 本机已装插件」的并集——仓库拉不到时（断网、没发布索引）本机插件照样能管理。
+/// 卡片右侧按钮直接装或更新；点卡片本身打开详情（卸载、启用/禁用、目录、主页都在详情里）。
 /// 已加载的插件不能在运行期替换或删除：更新与卸载会登记为待生效，重启后应用（见 PluginStoreService）。
 /// </summary>
 internal sealed class PluginStoreWindow : Window
 {
-    /// <summary>列表行。属性必须是 public——WPF 绑定按属性路径反射取值。</summary>
+    /// <summary>卡片行。属性必须是 public——WPF 绑定按属性路径反射取值。</summary>
     internal sealed class Row : INotifyPropertyChanged
     {
         public event PropertyChangedEventHandler? PropertyChanged;
@@ -53,6 +55,16 @@ internal sealed class PluginStoreWindow : Window
         public bool Enabled { get; init; } = true;
         public Brush FallbackBrush { get; init; } = Brushes.Gray;
 
+        /// <summary>名称右侧的小标签（内置 / 本地导入 / 已禁用 / 待重启…），空则不显示。</summary>
+        public string TagText { get; init; } = "";
+
+        /// <summary>卡片右侧按钮：未安装是「+」，可更新是「更新」，已装最新是「✓」（不可点）。</summary>
+        public string ActionText { get; init; } = "";
+
+        public double ActionWidth { get; init; } = 28;
+
+        public bool ActionEnabled { get; init; }
+
         private ImageSource? _icon;
 
         /// <summary>仓库图标；没取到时用首字色块顶替。</summary>
@@ -75,6 +87,16 @@ internal sealed class PluginStoreWindow : Window
         private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 
+    /// <summary>一个分组：标题 + 卡片。</summary>
+    private sealed class Section
+    {
+        public string Title { get; init; } = "";
+        public List<Row> Rows { get; init; } = new();
+    }
+
+    private const double CardWidth = 360;
+    private const int SectionPreviewCount = 6;
+
     private static readonly Color[] Palette =
     {
         Color.FromRgb(0x4C, 0x8B, 0xF5),
@@ -88,61 +110,61 @@ internal sealed class PluginStoreWindow : Window
     private readonly ToolField _search;
     private readonly ComboBox _category;
     private readonly ComboBox _state;
-    private readonly ListView _list = new();
-    private readonly TextBlock _detailTitle = new();
-    private readonly TextBlock _detailMeta = new();
-    private readonly TextBlock _detailBody = new();
+    private readonly StackPanel _sectionsHost = new();
     private readonly TextBlock _status = new();
     private readonly TextBlock _count = new();
     private readonly ThemeProgressBar _progress = new();
-    private readonly Button _btnInstall;
-    private readonly Button _btnUpdate;
-    private readonly Button _btnUninstall;
-    private readonly Button _btnToggle;
-    private readonly Button _btnOpenDir;
-    private readonly Button _btnHomepage;
     private readonly Button _btnRestart;
 
     private readonly bool _autoFetch;
+    private readonly HashSet<string> _expanded = new(StringComparer.OrdinalIgnoreCase);
 
     private CatalogIndex? _catalog;
     private PluginStoreClient? _client;
     private List<Row> _rows = new();
     private bool _busy;
 
+    /// <summary>自检用：当前渲染出来的卡片数。</summary>
+    internal int RenderedCardCount { get; private set; }
+
+    /// <summary>自检用：按第一行造一个详情窗（不弹模态，方便离屏截图）。</summary>
+    internal PluginDetailWindow? CreateDetailForSelfTest()
+    {
+        var row = _rows.FirstOrDefault();
+        return row == null ? null : new PluginDetailWindow(row, _client);
+    }
+
     public PluginStoreWindow(bool autoFetch = true)
     {
         _autoFetch = autoFetch;
 
         Title = "插件商店";
-        Width = 1100;
-        Height = 680;
-        MinWidth = 860;
-        MinHeight = 500;
+        Width = 1200;
+        Height = 720;
+        MinWidth = 900;
+        MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         SetResourceReference(StyleProperty, "TkWindow");
 
         var root = new DockPanel { LastChildFill = true };
 
         // ==================== 顶栏：搜索 + 筛选 + 操作 ====================
-        var top = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(10, 8, 10, 8) };
+        var top = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(16, 10, 16, 8) };
         top.SetResourceReference(Border.BackgroundProperty, "Tk.Chrome");
         top.SetResourceReference(Border.BorderBrushProperty, "Tk.Border");
         DockPanel.SetDock(top, Dock.Top);
         var topStack = new StackPanel();
 
         var searchRow = new StackPanel { Orientation = Orientation.Horizontal };
-        var title = new TextBlock { Text = "插件商店", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+        var title = new TextBlock { Text = "插件商店", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
         title.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
-        title.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+        title.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeLarge");
         title.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
 
-        _search = ToolUi.MakeField("搜索名称、作者、说明、标签", 280, new Thickness(0, 0, 6, 0));
-
-        _category = ToolUi.MakeCombo(140, new Thickness(0, 0, 6, 0), new[] { "全部分类" });
+        _search = ToolUi.MakeField("搜索名称、作者、说明、标签", 320, new Thickness(0, 0, 8, 0));
+        _category = ToolUi.MakeCombo(150, new Thickness(0, 0, 8, 0), new[] { "全部分类" });
         _category.SelectedIndex = 0;
-
-        _state = ToolUi.MakeCombo(120, new Thickness(0, 0, 6, 0), new[] { "全部", "已安装", "可更新", "未安装" });
+        _state = ToolUi.MakeCombo(120, new Thickness(0, 0, 8, 0), new[] { "全部", "已安装", "可更新", "未安装" });
         _state.SelectedIndex = 0;
 
         searchRow.Children.Add(title);
@@ -150,7 +172,7 @@ internal sealed class PluginStoreWindow : Window
         searchRow.Children.Add(_category);
         searchRow.Children.Add(_state);
 
-        var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
         actionRow.Children.Add(MakeBarButton("刷新", () => _ = RefreshAsync()));
         actionRow.Children.Add(MakeBarButton("仓库设置…", OnSources));
         actionRow.Children.Add(MakeBarButton("导入本地插件…", OnImport));
@@ -165,7 +187,7 @@ internal sealed class PluginStoreWindow : Window
         root.Children.Add(top);
 
         // ==================== 底栏：状态 + 进度 ====================
-        var bottom = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(10, 6, 10, 6) };
+        var bottom = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(16, 8, 16, 8) };
         bottom.SetResourceReference(Border.BackgroundProperty, "Tk.Chrome");
         bottom.SetResourceReference(Border.BorderBrushProperty, "Tk.Border");
         DockPanel.SetDock(bottom, Dock.Bottom);
@@ -201,83 +223,21 @@ internal sealed class PluginStoreWindow : Window
         bottom.Child = bottomGrid;
         root.Children.Add(bottom);
 
-        // ==================== 主体：列表 + 详情 ====================
-        var body = new Grid();
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(390) });
-
-        // 不能套 TkList：它把 ItemContainerStyle 设成 TkListItem，而 TkListItem 的模板是裸
-        // ContentPresenter（为 ListBox 设计），GridView 的列会被忽略并退化成显示行对象的 ToString()。
-        _list.SetResourceReference(Control.BackgroundProperty, "Tk.DataSurface");
-        _list.SetResourceReference(Control.ForegroundProperty, "Tk.Text");
-        _list.SetResourceReference(Control.FontFamilyProperty, "Tk.Font");
-        _list.SetResourceReference(Control.FontSizeProperty, "Tk.FontSizeList");
-        _list.ItemContainerStyle = BuildRowStyle();
-        _list.SelectionChanged += (_, _) => ShowDetail();
-        var view = new GridView();
-        view.Columns.Add(NameColumn());
-        view.Columns.Add(Column("版本", 110, nameof(Row.Version)));
-        view.Columns.Add(Column("分类", 90, nameof(Row.Category)));
-        view.Columns.Add(Column("作者", 120, nameof(Row.Author)));
-        view.Columns.Add(Column("状态", 110, nameof(Row.StateText)));
-        _list.View = view;
-        Grid.SetColumn(_list, 0);
-        body.Children.Add(_list);
-
-        var detail = new Border { BorderThickness = new Thickness(1, 0, 0, 0), Padding = new Thickness(12, 10, 12, 10) };
-        detail.SetResourceReference(Border.BackgroundProperty, "Tk.Surface");
-        detail.SetResourceReference(Border.BorderBrushProperty, "Tk.Border");
-        Grid.SetColumn(detail, 1);
-
-        var detailRoot = new DockPanel { LastChildFill = true };
-
-        var actions = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
-        DockPanel.SetDock(actions, Dock.Bottom);
-        _btnInstall = MakeBarButton("安装", OnInstallOrUpdate);
-        _btnUpdate = MakeBarButton("更新", OnInstallOrUpdate);
-        _btnUninstall = MakeBarButton("卸载", OnUninstall);
-        _btnToggle = MakeBarButton("禁用", OnToggle);
-        _btnOpenDir = MakeBarButton("打开目录", OnOpenDir);
-        _btnHomepage = MakeBarButton("主页", OnHomepage);
-        actions.Children.Add(_btnInstall);
-        actions.Children.Add(_btnUpdate);
-        actions.Children.Add(_btnUninstall);
-        actions.Children.Add(_btnToggle);
-        actions.Children.Add(_btnOpenDir);
-        actions.Children.Add(_btnHomepage);
-
-        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        var detailStack = new StackPanel();
-        _detailTitle.TextWrapping = TextWrapping.Wrap;
-        _detailTitle.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
-        _detailTitle.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeLarge");
-        _detailTitle.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
-        _detailMeta.Margin = new Thickness(0, 8, 0, 0);
-        _detailMeta.TextWrapping = TextWrapping.Wrap;
-        _detailMeta.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
-        _detailMeta.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
-        _detailMeta.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
-        _detailBody.Margin = new Thickness(0, 10, 0, 0);
-        _detailBody.TextWrapping = TextWrapping.Wrap;
-        _detailBody.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
-        _detailBody.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
-        _detailBody.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
-        detailStack.Children.Add(_detailTitle);
-        detailStack.Children.Add(_detailMeta);
-        detailStack.Children.Add(_detailBody);
-        scroll.Content = detailStack;
-
-        detailRoot.Children.Add(actions);
-        detailRoot.Children.Add(scroll);
-        detail.Child = detailRoot;
-        body.Children.Add(detail);
-
+        // ==================== 主体：分组卡片网格 ====================
+        var body = new Border { Padding = new Thickness(16, 8, 16, 12) };
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+        scroll.Content = _sectionsHost;
+        body.Child = scroll;
         root.Children.Add(body);
+
         Content = root;
         AppBackground.AttachWindow(this);
 
-        // 筛选事件必须等全部控件建好再挂：ApplyFilter 会刷新详情与按钮状态，
-        // 构造中途触发会碰到还没赋值的按钮。
+        // 筛选事件必须等全部控件建好再挂：ApplyFilter 会重建卡片，构造中途触发会碰到还没赋值的控件。
         _search.Edit.TextChanged += (_, _) => ApplyFilter();
         _category.SelectionChanged += (_, _) => ApplyFilter();
         _state.SelectionChanged += (_, _) => ApplyFilter();
@@ -290,112 +250,9 @@ internal sealed class PluginStoreWindow : Window
         };
     }
 
-    // ==================== 列表构造 ====================
-
-    /// <summary>
-    /// 建列。必须用 CellTemplate 而不是 DisplayMemberBinding：
-    /// 全局隐式 ListViewItem 样式用裸 GridViewRowPresenter 接管了行模板，
-    /// DisplayMemberBinding 在这套模板下会退化成显示行对象的 ToString()。
-    /// </summary>
-    private static GridViewColumn Column(string header, double width, string property)
-    {
-        var factory = new FrameworkElementFactory(typeof(TextBlock));
-        factory.SetBinding(TextBlock.TextProperty, new Binding(property));
-        factory.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
-        factory.SetValue(MarginProperty, new Thickness(6, 0, 6, 0));
-        factory.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
-        var template = new DataTemplate { VisualTree = factory };
-        return new GridViewColumn { Header = header, Width = width, CellTemplate = template };
-    }
-
-    /// <summary>名称列：仓库图标（取不到就首字色块）+ 名称。</summary>
-    private static GridViewColumn NameColumn()
-    {
-        var grid = new FrameworkElementFactory(typeof(Grid));
-        var stack = new FrameworkElementFactory(typeof(StackPanel));
-        stack.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
-        stack.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
-        stack.SetValue(MarginProperty, new Thickness(6, 0, 6, 0));
-
-        var image = new FrameworkElementFactory(typeof(Image));
-        image.SetValue(WidthProperty, 20.0);
-        image.SetValue(HeightProperty, 20.0);
-        image.SetValue(Image.StretchProperty, Stretch.UniformToFill);
-        image.SetBinding(Image.SourceProperty, new Binding(nameof(Row.Icon)));
-        image.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(Row.IconVisibility)));
-
-        var tile = new FrameworkElementFactory(typeof(Border));
-        tile.SetValue(WidthProperty, 20.0);
-        tile.SetValue(HeightProperty, 20.0);
-        tile.SetValue(Border.CornerRadiusProperty, new CornerRadius(4));
-        tile.SetBinding(Border.BackgroundProperty, new Binding(nameof(Row.FallbackBrush)));
-        tile.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(Row.FallbackVisibility)));
-        var initial = new FrameworkElementFactory(typeof(TextBlock));
-        initial.SetBinding(TextBlock.TextProperty, new Binding(nameof(Row.Initial)));
-        initial.SetValue(TextBlock.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-        initial.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
-        initial.SetValue(TextBlock.ForegroundProperty, Brushes.White);
-        initial.SetValue(TextBlock.FontSizeProperty, 11.0);
-        tile.AppendChild(initial);
-
-        var name = new FrameworkElementFactory(typeof(TextBlock));
-        name.SetBinding(TextBlock.TextProperty, new Binding(nameof(Row.Name)));
-        name.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
-        name.SetValue(MarginProperty, new Thickness(8, 0, 0, 0));
-        name.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
-
-        stack.AppendChild(image);
-        stack.AppendChild(tile);
-        stack.AppendChild(name);
-        grid.AppendChild(stack);
-
-        return new GridViewColumn
-        {
-            Header = "名称",
-            Width = 230,
-            CellTemplate = new DataTemplate { VisualTree = grid },
-        };
-    }
-
-    /// <summary>
-    /// 行容器样式：Border + GridViewRowPresenter，并补上悬停/选中配色。
-    /// 全局隐式 ListViewItem 样式与 TkListItem 都用裸 ContentPresenter，接管不了 GridView 列。
-    /// </summary>
-    private static Style BuildRowStyle()
-    {
-        var style = new Style(typeof(ListViewItem));
-        style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
-        style.Setters.Add(new Setter(Control.ForegroundProperty, FindAppResource("Tk.Text")));
-        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
-        style.Setters.Add(new Setter(Control.MarginProperty, new Thickness(0)));
-        style.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 28.0));
-
-        var border = new FrameworkElementFactory(typeof(Border));
-        border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
-        border.SetValue(Border.PaddingProperty, new Thickness(0));
-        var presenter = new FrameworkElementFactory(typeof(GridViewRowPresenter));
-        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        border.AppendChild(presenter);
-        style.Setters.Add(new Setter(Control.TemplateProperty,
-            new ControlTemplate(typeof(ListViewItem)) { VisualTree = border }));
-
-        var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(Control.BackgroundProperty, FindAppResource("Tk.Hover")));
-        style.Triggers.Add(hover);
-
-        var selected = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
-        selected.Setters.Add(new Setter(Control.BackgroundProperty, FindAppResource("Tk.Selection")));
-        selected.Setters.Add(new Setter(Control.ForegroundProperty, FindAppResource("Tk.SelectionText")));
-        style.Triggers.Add(selected);
-
-        return style;
-    }
-
-    private static object FindAppResource(string key) => Application.Current.Resources[key];
-
     private Button MakeBarButton(string text, Action act)
     {
-        var btn = ToolUi.MakeButton(text, margin: new Thickness(0, 0, 6, 6));
+        var btn = ToolUi.MakeButton(text, margin: new Thickness(0, 0, 6, 0));
         btn.Click += (_, _) => act();
         return btn;
     }
@@ -467,6 +324,10 @@ internal sealed class PluginStoreWindow : Window
         _rows = rows;
         RebuildCategories();
         ApplyFilter();
+
+        _btnRestart.Visibility = PluginStoreService.Instance.Pending.Count > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private static Row MakeRow(CatalogEntry? entry, PluginLoadResult? installed)
@@ -489,6 +350,7 @@ internal sealed class PluginStoreWindow : Window
         string category = entry?.Category ?? (installed != null ? "本地导入" : "未分类");
         string author = entry?.Author ?? installed?.Manifest?.Author ?? "";
         string description = entry?.Description ?? installed?.Manifest?.Description ?? "";
+        bool enabled = string.IsNullOrEmpty(id) || PluginStateStore.IsEnabled(id);
 
         var search = new StringBuilder();
         search.Append(name).Append(' ').Append(author).Append(' ').Append(description)
@@ -513,18 +375,23 @@ internal sealed class PluginStoreWindow : Window
             SizeText = entry != null && entry.Size > 0 ? FormatSize(entry.Size) : "",
             SourceText = record != null ? record.Source : (installed != null ? "本地导入" : ""),
             SearchText = search.ToString().ToLowerInvariant(),
-            StateText = BuildStateText(installed, pending, updateAvailable),
+            StateText = BuildStateText(installed, pending, updateAvailable, enabled),
             Initial = string.IsNullOrEmpty(name) ? "?" : name.Substring(0, 1).ToUpperInvariant(),
             UpdateAvailable = updateAvailable,
-            Enabled = string.IsNullOrEmpty(id) || PluginStateStore.IsEnabled(id),
+            Enabled = enabled,
             FallbackBrush = PickBrush(id),
+            TagText = BuildTagText(entry, installed, pending, enabled),
+            ActionText = installed == null ? "+" : (updateAvailable ? "更新" : "✓"),
+            ActionWidth = installed == null || !updateAvailable ? 28 : 56,
+            ActionEnabled = entry != null && (installed == null || updateAvailable),
         };
     }
 
-    private static string BuildStateText(PluginLoadResult? installed, PendingOp? pending, bool updateAvailable)
+    private static string BuildStateText(PluginLoadResult? installed, PendingOp? pending, bool updateAvailable, bool enabled)
     {
         if (installed == null) return "未安装";
         if (pending != null) return pending.Op == "uninstall" ? "待重启卸载" : "已下载，待重启";
+        if (!enabled) return "已禁用，重启后生效";
         if (updateAvailable) return "可更新";
         return installed.State switch
         {
@@ -536,6 +403,20 @@ internal sealed class PluginStoreWindow : Window
             PluginLoadState.ManifestInvalid => "清单无效",
             _ => "加载失败",
         };
+    }
+
+    private static string BuildTagText(CatalogEntry? entry, PluginLoadResult? installed, PendingOp? pending, bool enabled)
+    {
+        if (installed == null) return "";
+        if (!enabled) return "已禁用";
+        if (pending != null) return pending.Op == "uninstall" ? "待重启卸载" : "待重启更新";
+        if (installed.State == PluginLoadState.PendingRestart) return "待重启";
+        if (installed.State is PluginLoadState.IncompatibleApi
+            or PluginLoadState.EntryNotFound
+            or PluginLoadState.ManifestInvalid
+            or PluginLoadState.Failed) return "异常";
+        if (entry == null) return "本地导入";
+        return installed.Manifest?.BuiltIn == true ? "内置" : "";
     }
 
     private void RebuildCategories()
@@ -557,13 +438,13 @@ internal sealed class PluginStoreWindow : Window
         _category.SelectedIndex = index >= 0 ? index : 0;
     }
 
-    private void ApplyFilter()
+    private List<Row> FilteredRows()
     {
         string keyword = (_search.Edit.Text ?? "").Trim().ToLowerInvariant();
         string category = ToolUi.ComboText(_category);
         string state = ToolUi.ComboText(_state);
 
-        var rows = _rows.Where(r =>
+        return _rows.Where(r =>
         {
             if (keyword.Length > 0 && !r.SearchText.Contains(keyword)) return false;
             if (category.Length > 0
@@ -577,138 +458,268 @@ internal sealed class PluginStoreWindow : Window
                 _ => true,
             };
         }).ToList();
+    }
 
-        string? selectedId = (_list.SelectedItem as Row)?.Id;
-        _list.ItemsSource = rows;
-
-        if (!string.IsNullOrEmpty(selectedId))
-        {
-            var match = rows.FirstOrDefault(r => string.Equals(r.Id, selectedId, StringComparison.OrdinalIgnoreCase));
-            if (match != null) _list.SelectedItem = match;
-        }
-
+    private void ApplyFilter()
+    {
+        var rows = FilteredRows();
         _count.Text = $"共 {rows.Count} 项";
-        ShowDetail();
+        RenderSections(rows);
     }
 
-    private async Task LoadIconsAsync()
+    // ==================== 分组与卡片 ====================
+
+    private static List<Section> BuildSections(List<Row> rows)
     {
-        if (_client == null) return;
-        var client = _client;
+        var sections = new List<Section>();
 
-        foreach (var row in _rows.ToList())
+        var updatable = rows.Where(r => r.UpdateAvailable).ToList();
+        if (updatable.Count > 0) sections.Add(new Section { Title = "可更新", Rows = updatable });
+
+        var installed = rows.Where(r => r.Installed != null).ToList();
+        if (installed.Count > 0) sections.Add(new Section { Title = "已安装", Rows = installed });
+
+        var store = rows.Where(r => r.Entry != null).ToList();
+
+        // 新品推荐：按仓库里的更新日期取最近几个
+        var fresh = store
+            .OrderByDescending(r => r.UpdatedAt, StringComparer.Ordinal)
+            .Take(SectionPreviewCount)
+            .ToList();
+        if (fresh.Count > 0) sections.Add(new Section { Title = "新品推荐", Rows = fresh });
+
+        // 其余按分类分组
+        foreach (var group in store
+                     .Where(r => !fresh.Contains(r))
+                     .GroupBy(r => r.Category, StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
         {
-            string? iconUrl = row.Entry?.IconUrl;
-            if (string.IsNullOrWhiteSpace(iconUrl)) continue;
-
-            try
-            {
-                var bytes = await client.TryFetchIconAsync(iconUrl);
-                var image = ToImage(bytes);
-                if (image != null) row.Icon = image;
-            }
-            catch
-            {
-                // 图标取不到就用首字色块，不影响其它功能
-            }
+            sections.Add(new Section { Title = group.Key, Rows = group.ToList() });
         }
+
+        return sections;
     }
 
-    private static ImageSource? ToImage(byte[]? bytes)
+    private void RenderSections(List<Row> rows)
     {
-        if (bytes == null || bytes.Length == 0) return null;
-        try
-        {
-            var image = new BitmapImage();
-            image.BeginInit();
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.StreamSource = new MemoryStream(bytes);
-            image.EndInit();
-            image.Freeze();
-            return image;
-        }
-        catch
-        {
-            return null;
-        }
-    }
+        _sectionsHost.Children.Clear();
+        RenderedCardCount = 0;
 
-    // ==================== 详情与按钮 ====================
-
-    private void ShowDetail()
-    {
-        var row = _list.SelectedItem as Row;
-        if (row == null)
+        if (rows.Count == 0)
         {
-            _detailTitle.Text = "未选中插件";
-            _detailMeta.Text = "";
-            _detailBody.Text = "在左侧搜索或点选插件查看详情。";
-            SetActionButtons(null);
+            var empty = new TextBlock { Text = "没有匹配的插件", Margin = new Thickness(0, 28, 0, 0) };
+            empty.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            empty.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+            empty.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+            _sectionsHost.Children.Add(empty);
             return;
         }
 
-        _detailTitle.Text = row.Name;
-
-        var meta = new StringBuilder();
-        meta.AppendLine($"版本：{row.Version}");
-        if (!string.IsNullOrEmpty(row.Author)) meta.AppendLine($"作者：{row.Author}");
-        meta.AppendLine($"分类：{row.Category}");
-        if (!string.IsNullOrEmpty(row.SizeText)) meta.AppendLine($"大小：{row.SizeText}");
-        if (!string.IsNullOrEmpty(row.UpdatedAt)) meta.AppendLine($"更新日期：{row.UpdatedAt}");
-        if (!string.IsNullOrEmpty(row.SourceText)) meta.AppendLine($"来源：{row.SourceText}");
-        meta.AppendLine($"状态：{row.StateText}");
-        _detailMeta.Text = meta.ToString().TrimEnd();
-
-        var body = new StringBuilder();
-        if (!string.IsNullOrEmpty(row.Description))
+        foreach (var section in BuildSections(rows))
         {
-            body.AppendLine(row.Description);
-            body.AppendLine();
-        }
-        if (!string.IsNullOrEmpty(row.ReleaseNotes))
-        {
-            body.AppendLine("更新内容：");
-            body.AppendLine(row.ReleaseNotes.Trim());
-            body.AppendLine();
-        }
-        if (row.Installed != null)
-        {
-            body.AppendLine($"目录：{row.Installed.Directory}");
-            if (!string.IsNullOrEmpty(row.Installed.Diagnostic)) body.AppendLine($"诊断：{row.Installed.Diagnostic}");
-            if (row.Installed.IsLoaded) body.AppendLine($"已注册 {row.Installed.ContributionCount} 个入口");
-        }
-        if (row.Pending != null) body.AppendLine($"待生效操作：{row.Pending.Op}（重启后生效）");
-        if (row.Entry == null) body.AppendLine("仓库里没有这个插件的记录（本地导入）。");
-        _detailBody.Text = body.ToString().TrimEnd();
+            bool expanded = _expanded.Contains(section.Title);
+            bool truncated = !expanded && section.Rows.Count > SectionPreviewCount;
+            var visible = truncated ? section.Rows.Take(SectionPreviewCount).ToList() : section.Rows;
 
-        SetActionButtons(row);
+            _sectionsHost.Children.Add(MakeSectionHeader(section.Title, section.Rows.Count));
+            _sectionsHost.Children.Add(MakeCardGrid(visible));
+            RenderedCardCount += visible.Count;
+
+            if (truncated)
+            {
+                var more = ToolUi.MakeFlatButton($"查看更多（{section.Rows.Count}）", new Thickness(0, 2, 0, 6));
+                more.Click += (_, _) =>
+                {
+                    _expanded.Add(section.Title);
+                    ApplyFilter();
+                };
+                _sectionsHost.Children.Add(more);
+            }
+        }
     }
 
-    private void SetActionButtons(Row? row)
+    private UIElement MakeSectionHeader(string title, int count)
     {
-        bool hasClient = _client != null && !_busy;
+        var stack = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 16, 0, 10) };
 
-        _btnInstall.IsEnabled = row != null && row.Entry != null && row.Installed == null && hasClient;
-        _btnUpdate.IsEnabled = row != null && row.UpdateAvailable && hasClient;
-        _btnUninstall.IsEnabled = row != null && row.Installed != null && !_busy;
-        _btnToggle.IsEnabled = row != null && row.Installed != null && !_busy;
-        _btnOpenDir.IsEnabled = row?.Installed != null;
-        _btnHomepage.IsEnabled = !string.IsNullOrEmpty(row?.Homepage);
-        _btnToggle.Content = row != null && row.Installed != null && !row.Enabled ? "启用" : "禁用";
-        _btnRestart.Visibility = PluginStoreService.Instance.Pending.Count > 0
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        var text = new TextBlock { Text = title, FontWeight = FontWeights.SemiBold };
+        text.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
+        text.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+        text.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+
+        var number = new TextBlock
+        {
+            Text = count.ToString(),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        number.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+        number.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+        number.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+
+        stack.Children.Add(text);
+        stack.Children.Add(number);
+        return stack;
+    }
+
+    private WrapPanel MakeCardGrid(IEnumerable<Row> rows)
+    {
+        var panel = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (var row in rows) panel.Children.Add(MakeCard(row));
+        return panel;
+    }
+
+    /// <summary>
+    /// 一张卡片：图标 + 名称/标签 + 一行说明 + 右侧操作按钮。
+    /// 用代码直接建元素而不是 DataTemplate：Grid 的列定义在 FrameworkElementFactory 里加不进去，
+    /// 而名称需要「星号列 + 省略号」才不会把标签挤出卡片。
+    /// </summary>
+    private Border MakeCard(Row row)
+    {
+        var card = new Border
+        {
+            Width = CardWidth,
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, 0, 10, 8),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            // 卡片是代码建的，没有 ItemsControl 帮忙塞 DataContext：图标、名称、说明的绑定全靠它
+            DataContext = row,
+        };
+        card.MouseEnter += (_, _) => card.SetResourceReference(Border.BackgroundProperty, "Tk.Hover");
+        card.MouseLeave += (_, _) => card.Background = Brushes.Transparent;
+        card.MouseLeftButtonUp += (_, e) =>
+        {
+            if (!e.Handled) OpenDetail(row);
+        };
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        // 图标：仓库图标优先，取不到用首字色块
+        var iconHost = new Grid { Width = 40, Height = 40, VerticalAlignment = VerticalAlignment.Center };
+        var image = new Image { Stretch = Stretch.UniformToFill };
+        image.SetBinding(Image.SourceProperty, new Binding(nameof(Row.Icon)));
+        image.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(Row.IconVisibility)));
+
+        var tile = new Border { CornerRadius = new CornerRadius(8) };
+        tile.SetBinding(Border.BackgroundProperty, new Binding(nameof(Row.FallbackBrush)));
+        tile.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(Row.FallbackVisibility)));
+        var initial = new TextBlock
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = Brushes.White,
+            FontSize = 16,
+            FontWeight = FontWeights.Bold,
+        };
+        initial.SetBinding(TextBlock.TextProperty, new Binding(nameof(Row.Initial)));
+        tile.Child = initial;
+
+        iconHost.Children.Add(image);
+        iconHost.Children.Add(tile);
+        Grid.SetColumn(iconHost, 0);
+
+        // 文本：名称行（名称省略号 + 标签）+ 一行说明
+        var textStack = new StackPanel { Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+
+        var nameGrid = new Grid();
+        nameGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        nameGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var name = new TextBlock
+        {
+            FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        name.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+        name.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+        name.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
+        name.SetBinding(TextBlock.TextProperty, new Binding(nameof(Row.Name)));
+        Grid.SetColumn(name, 0);
+        nameGrid.Children.Add(name);
+
+        if (!string.IsNullOrEmpty(row.TagText))
+        {
+            var tag = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            tag.SetResourceReference(Border.BackgroundProperty, "Tk.Selection");
+            var tagText = new TextBlock { Text = row.TagText, FontSize = 10 };
+            tagText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+            tagText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.SelectionText");
+            tag.Child = tagText;
+            Grid.SetColumn(tag, 1);
+            nameGrid.Children.Add(tag);
+        }
+
+        var description = new TextBlock
+        {
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 3, 0, 0),
+        };
+        description.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+        description.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+        description.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+        description.SetBinding(TextBlock.TextProperty, new Binding(nameof(Row.Description)));
+
+        textStack.Children.Add(nameGrid);
+        textStack.Children.Add(description);
+        Grid.SetColumn(textStack, 1);
+
+        // 操作按钮：+ / 更新 / ✓
+        var action = new Button
+        {
+            Content = row.ActionText,
+            Width = row.ActionWidth,
+            Height = 26,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsEnabled = row.ActionEnabled,
+            Padding = new Thickness(0),
+        };
+        action.SetResourceReference(FrameworkElement.StyleProperty, "TkGhostButton");
+        action.Click += (_, e) =>
+        {
+            e.Handled = true; // 别让卡片再弹详情
+            OnCardAction(row);
+        };
+        Grid.SetColumn(action, 2);
+
+        grid.Children.Add(iconHost);
+        grid.Children.Add(textStack);
+        grid.Children.Add(action);
+        card.Child = grid;
+        return card;
     }
 
     // ==================== 操作 ====================
 
-    private async void OnInstallOrUpdate()
+    private void OpenDetail(Row row)
     {
-        var row = _list.SelectedItem as Row;
-        if (row?.Entry == null || _client == null || _busy) return;
+        var window = new PluginDetailWindow(row, _client) { Owner = this };
+        window.ShowDialog();
+        RebuildRows();
+    }
+
+    /// <summary>卡片右侧按钮：未安装直接装，可更新直接更新，已装最新则开详情。</summary>
+    private async void OnCardAction(Row row)
+    {
+        if (_busy) return;
+        if (row.Entry == null || _client == null || !row.ActionEnabled)
+        {
+            OpenDetail(row);
+            return;
+        }
 
         _busy = true;
-        SetActionButtons(row);
         try
         {
             _status.Text = $"正在下载 {row.Name}…";
@@ -736,61 +747,6 @@ internal sealed class PluginStoreWindow : Window
             _busy = false;
             _progress.Value = 0;
             RebuildRows();
-        }
-    }
-
-    private void OnUninstall()
-    {
-        var row = _list.SelectedItem as Row;
-        if (row?.Installed == null) return;
-
-        string message = $"确定卸载「{row.Name}」？\n\n插件目录及其全部文件会被删除：\n{row.Installed.Directory}"
-                         + (row.Installed.IsLoaded ? "\n\n插件本次启动已加载：会登记为待生效，重启后删除。" : "");
-        if (Alert.ShowConfirm(this, message, "卸载插件") != MessageBoxResult.Yes) return;
-
-        var result = PluginStoreService.Instance.Uninstall(row.Id);
-        _status.Text = result.Message;
-        if (!result.Ok) Alert.ShowError(this, result.Message, "卸载插件");
-        RebuildRows();
-    }
-
-    private void OnToggle()
-    {
-        var row = _list.SelectedItem as Row;
-        if (row?.Installed == null || string.IsNullOrEmpty(row.Id)) return;
-
-        PluginStateStore.SetEnabled(row.Id, !row.Enabled);
-        _status.Text = $"已{(row.Enabled ? "禁用" : "启用")}「{row.Name}」，重启后生效";
-        RebuildRows();
-    }
-
-    private void OnOpenDir()
-    {
-        var row = _list.SelectedItem as Row;
-        if (row?.Installed == null) return;
-
-        try
-        {
-            Process.Start(new ProcessStartInfo(row.Installed.Directory) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            Alert.ShowError(this, "无法打开目录：" + ex.Message, "插件商店", ex);
-        }
-    }
-
-    private void OnHomepage()
-    {
-        var row = _list.SelectedItem as Row;
-        if (string.IsNullOrEmpty(row?.Homepage)) return;
-
-        try
-        {
-            Process.Start(new ProcessStartInfo(row.Homepage) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            Alert.ShowError(this, "无法打开主页：" + ex.Message, "插件商店", ex);
         }
     }
 
@@ -835,6 +791,50 @@ internal sealed class PluginStoreWindow : Window
             return;
 
         PluginStoreService.Instance.RestartApp();
+    }
+
+    // ==================== 图标 ====================
+
+    private async Task LoadIconsAsync()
+    {
+        if (_client == null) return;
+        var client = _client;
+
+        foreach (var row in _rows.ToList())
+        {
+            string? iconUrl = row.Entry?.IconUrl;
+            if (string.IsNullOrWhiteSpace(iconUrl)) continue;
+
+            try
+            {
+                var bytes = await client.TryFetchIconAsync(iconUrl);
+                var image = ToImage(bytes);
+                if (image != null) row.Icon = image;
+            }
+            catch
+            {
+                // 图标取不到就用首字色块，不影响其它功能
+            }
+        }
+    }
+
+    private static ImageSource? ToImage(byte[]? bytes)
+    {
+        if (bytes == null || bytes.Length == 0) return null;
+        try
+        {
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.StreamSource = new MemoryStream(bytes);
+            image.EndInit();
+            image.Freeze();
+            return image;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     // ==================== 小工具 ====================

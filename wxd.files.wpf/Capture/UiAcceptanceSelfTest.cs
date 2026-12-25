@@ -785,11 +785,24 @@ namespace wxd.files.wpf
                 await PumpAsync(220);
                 r.Check(win.Title.Contains("插件"), "窗口标题包含「插件」");
 
-                var list = FindVisual<ListView>(win);
-                r.Check(list != null, "插件列表存在");
-                r.Check(list != null && list.Items.Count >= 1, "插件列表至少有一项（默认插件）");
+                var grid = FindVisual<WrapPanel>(win);
+                r.Check(grid != null, "卡片网格存在");
+                r.Check(win.RenderedCardCount >= 1, $"商店至少渲染出一张卡片（当前 {win.RenderedCardCount} 张）");
                 r.Check(Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded), "存在已成功加载的插件");
                 await CaptureAsync(r, win, "24-plugin-store");
+
+                // 详情窗：卸载、启用/禁用、打开目录、主页都收在这里
+                var detail = win.CreateDetailForSelfTest();
+                if (detail != null)
+                {
+                    detail.ShowActivated = false;
+                    detail.Show();
+                    await WaitUntilAsync(() => detail.IsLoaded);
+                    await PumpAsync(220);
+                    r.Check(detail.Title.Length > 0, "详情窗标题为插件名");
+                    await CaptureAsync(r, detail, "24b-plugin-detail");
+                    await CloseAsync(detail);
+                }
             }
             catch (Exception ex)
             {

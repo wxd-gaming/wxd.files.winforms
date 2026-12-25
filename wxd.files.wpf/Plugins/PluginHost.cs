@@ -196,8 +196,9 @@ internal sealed class PluginHost
     }
 
     /// <summary>
-    /// 重新扫描磁盘并合并本次启动的加载结果，供插件中心展示。
-    /// 只读清单，不加载程序集——已加载的插件不能在运行期卸载，新导入的插件一律标为待重启。
+    /// 重新扫描磁盘并合并本次启动的加载结果，供插件商店展示。
+    /// 只读清单，不加载程序集——已加载的插件不能在运行期卸载，新导入的插件一律标为待重启；
+    /// 本次启动扫到过的目录原样返回加载结果，失败与不兼容不会被「待重启」掩盖。
     /// </summary>
     public IReadOnlyList<PluginLoadResult> Snapshot()
     {
@@ -205,16 +206,32 @@ internal sealed class PluginHost
         string root = PluginsRoot;
         if (!Directory.Exists(root)) return results;
 
-        var loadedByDir = _results
-            .Where(r => r.IsLoaded)
+        var knownByDir = _results
             .ToDictionary(r => Path.GetFullPath(r.Directory), r => r, StringComparer.OrdinalIgnoreCase);
 
         foreach (string dir in Directory.GetDirectories(root).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
         {
             string full = Path.GetFullPath(dir);
-            if (loadedByDir.TryGetValue(full, out var loaded))
+
+            // 本次启动扫到过的目录一律返回真实结果：加载失败、契约不兼容、清单无效都必须如实显示，
+            // 不能一律退回「待重启」——那会把故障藏起来。唯一的例外是启用状态刚被商店改过。
+            if (knownByDir.TryGetValue(full, out var known))
             {
-                results.Add(loaded);
+                string? knownId = known.Manifest?.Id;
+                bool enabledNow = string.IsNullOrEmpty(knownId) || PluginStateStore.IsEnabled(knownId);
+                if (known.State == PluginLoadState.Disabled && enabledNow)
+                {
+                    results.Add(new PluginLoadResult
+                    {
+                        Directory = dir,
+                        Manifest = known.Manifest,
+                        State = PluginLoadState.PendingRestart,
+                        Diagnostic = "已启用，重启后生效",
+                    });
+                    continue;
+                }
+
+                results.Add(known);
                 continue;
             }
 
