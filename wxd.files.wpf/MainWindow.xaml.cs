@@ -515,6 +515,13 @@ namespace wxd.files.wpf
             RebuildCmdActionButtons();
         }
 
+        private void OnOpenPluginCenter(object sender, RoutedEventArgs e)
+        {
+            var dlg = new PluginCenterWindow { Owner = this };
+            dlg.ShowDialog();
+            // 启用状态与导入都只写磁盘，运行期不卸载；这里无需重建任何 UI
+        }
+
         // ==================== 顶栏插件按钮（Global 作用域，无参数注入） ====================
 
         /// <summary>

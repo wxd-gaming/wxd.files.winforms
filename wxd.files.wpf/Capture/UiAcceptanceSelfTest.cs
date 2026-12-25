@@ -162,6 +162,7 @@ namespace wxd.files.wpf
                 await RunDbWindowAsync(r);
                 await RunDbDialogsAsync(r);
                 await RunNotesAsync(r);
+                await RunPluginCenterAsync(r);
                 await RunSettingsAsync(r);
                 await RunCustomCommandsAsync(r);
                 await RunHelpAndAboutAsync(r);
@@ -764,6 +765,34 @@ namespace wxd.files.wpf
             catch (Exception ex)
             {
                 r.Check(false, "NoteWindow 异常：" + ex.Message);
+            }
+            finally
+            {
+                await CloseAsync(win);
+            }
+        }
+
+        private static async Task RunPluginCenterAsync(Report r)
+        {
+            r.Section("插件中心 PluginCenterWindow");
+            PluginCenterWindow? win = null;
+            try
+            {
+                win = new PluginCenterWindow { ShowActivated = false };
+                win.Show();
+                await WaitUntilAsync(() => win.IsLoaded);
+                await PumpAsync(220);
+                r.Check(win.Title.Contains("插件"), "窗口标题包含「插件」");
+
+                var list = FindVisual<ListView>(win);
+                r.Check(list != null, "插件列表存在");
+                r.Check(list != null && list.Items.Count >= 1, "插件列表至少有一项（默认插件）");
+                r.Check(Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded), "存在已成功加载的插件");
+                await CaptureAsync(r, win, "24-plugin-center");
+            }
+            catch (Exception ex)
+            {
+                r.Check(false, "插件中心异常：" + ex.Message);
             }
             finally
             {

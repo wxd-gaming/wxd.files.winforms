@@ -56,6 +56,8 @@
                                 Margin="6,0,0,0" Click="OnSaveState" />
                         <Button Content="命令管理" Style="{StaticResource TkFlatGhostButton}"
                                 Margin="6,0,0,0" Click="OnOpenCommands" />
+                        <Button Content="插件" Style="{StaticResource TkFlatGhostButton}"
+                                Margin="6,0,0,0" Click="OnOpenPluginCenter" />
                         <Button Content="设置" Style="{StaticResource TkFlatGhostButton}"
                                 Margin="6,0,0,0" Click="OnOpenSettings" />
                         <Button Content="关于" Style="{StaticResource TkFlatGhostButton}"

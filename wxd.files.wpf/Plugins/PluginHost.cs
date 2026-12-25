@@ -195,6 +195,55 @@ internal sealed class PluginHost
         PluginWindowService.Instance.CloseTracked();
     }
 
+    /// <summary>
+    /// 重新扫描磁盘并合并本次启动的加载结果，供插件中心展示。
+    /// 只读清单，不加载程序集——已加载的插件不能在运行期卸载，新导入的插件一律标为待重启。
+    /// </summary>
+    public IReadOnlyList<PluginLoadResult> Snapshot()
+    {
+        var results = new List<PluginLoadResult>();
+        string root = PluginsRoot;
+        if (!Directory.Exists(root)) return results;
+
+        var loadedByDir = _results
+            .Where(r => r.IsLoaded)
+            .ToDictionary(r => Path.GetFullPath(r.Directory), r => r, StringComparer.OrdinalIgnoreCase);
+
+        foreach (string dir in Directory.GetDirectories(root).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+        {
+            string full = Path.GetFullPath(dir);
+            if (loadedByDir.TryGetValue(full, out var loaded))
+            {
+                results.Add(loaded);
+                continue;
+            }
+
+            string manifestPath = Path.Combine(dir, "plugin.json");
+            PluginManifest? manifest = null;
+            string? diagnostic = null;
+            if (!File.Exists(manifestPath))
+            {
+                diagnostic = "缺少 plugin.json";
+            }
+            else
+            {
+                try { manifest = JsonSerializer.Deserialize<PluginManifest>(File.ReadAllText(manifestPath)); }
+                catch (Exception ex) { diagnostic = "plugin.json 解析失败：" + ex.Message; }
+            }
+
+            bool enabled = manifest == null || PluginStateStore.IsEnabled(manifest.Id);
+            results.Add(new PluginLoadResult
+            {
+                Directory = dir,
+                Manifest = manifest,
+                State = manifest == null ? PluginLoadState.ManifestInvalid : PluginLoadState.PendingRestart,
+                Diagnostic = diagnostic ?? (enabled ? "重启后生效" : "已禁用，重启后生效"),
+            });
+        }
+
+        return results;
+    }
+
     private sealed class LoadedPlugin
     {
         public LoadedPlugin(IPlugin plugin, List<PluginUiContribution> items)

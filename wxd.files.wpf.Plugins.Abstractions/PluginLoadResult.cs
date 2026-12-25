@@ -20,6 +20,9 @@ public enum PluginLoadState
 
     /// <summary>加载或初始化时抛异常。</summary>
     Failed,
+
+    /// <summary>磁盘上存在但本次启动未加载（导入或启用后需重启才生效）。</summary>
+    PendingRestart,
 }
 
 /// <summary>插件加载结果。宿主保证单个插件失败不影响启动，也不影响其它插件。</summary>
