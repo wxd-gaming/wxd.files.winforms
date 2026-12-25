@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Windows.Media;
 
-namespace wxd.files.wpf
+namespace wxd.files.wpf.Plugin.LogAnalysis
 {
     /// <summary>日志行格式化与 RTF 高亮引擎（从 WinForms LargeFileReaderControl 平移，逐行保真）。</summary>
     internal static class LogTextFormatter

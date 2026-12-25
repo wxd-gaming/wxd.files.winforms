@@ -1,4 +1,4 @@
-﻿namespace wxd.files.wpf
+﻿namespace wxd.files.wpf.Plugin.LogAnalysis
 {
     internal static class LogHelpText
     {

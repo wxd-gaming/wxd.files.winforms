@@ -8,9 +8,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using wxd.files.winforms;
 
-namespace wxd.files.wpf
+namespace wxd.files.wpf.Plugin.LogAnalysis
 {
     public partial class LargeFileReaderControl
     {

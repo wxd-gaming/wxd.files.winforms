@@ -223,8 +223,12 @@ namespace wxd.files.wpf
 
                 int panes = FindVisuals<FilePane>(win).Count();
                 r.Check(panes >= 1, $"主窗口窗格已创建（{panes} 个）");
-                foreach (string id in new[] { "btnReader", "btnLogs", "btnCompare", "btnToolbox", "btnDatabase", "btnNotes" })
+                // 日志分析已迁为插件，顶栏不再有内置 btnLogs；改为断言插件贡献已注册
+                foreach (string id in new[] { "btnReader", "btnCompare", "btnToolbox", "btnDatabase", "btnNotes" })
                     r.Check(FindById(win, id) is Button, "顶栏入口存在：" + id);
+                r.Check(Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton)
+                            .Any(c => c.Id == "loganysis.open.topbar"),
+                        "日志分析插件已注册顶栏入口");
                 r.Check(FindButtonByContent(win, "设置") != null, "顶栏存在「设置」按钮");
                 r.Check(FindButtonByContent(win, "命令管理") != null, "顶栏存在「命令管理」按钮");
                 r.Check(FindButtonByContent(win, "关于") != null, "顶栏存在「关于」按钮");
@@ -311,43 +315,56 @@ namespace wxd.files.wpf
 
         private static async Task RunLogsAsync(Report r, string demoDir)
         {
-            r.Section("日志分析 LargeFileViewer");
-            LargeFileViewer? win = null;
+            r.Section("日志分析插件");
+            Window? win = null;
             try
             {
-                win = new LargeFileViewer(demoDir);
-                win.Show();
-                await WaitUntilAsync(() => win.IsLoaded);
+                // 自检不能引用插件程序集，所以按契约 Id 找贡献并经 PluginInvoker 调起——
+                // 这条路径同时验证了「加载 → 注册 → 上下文注入 → 启动」整条插件链路。
+                var contribution = Plugins.PluginHost.Instance
+                    .Contributions(Plugins.UiSlot.PaneMoreMenu)
+                    .FirstOrDefault(c => c.Id == "loganysis.open.pane");
+                r.Check(contribution != null, "日志分析插件已注册窗格菜单入口");
+                if (contribution == null) return;
+
+                var context = new Plugins.PluginLaunchContext
+                {
+                    Slot = Plugins.UiSlot.PaneMoreMenu,
+                    CurrentDirectory = demoDir,
+                };
+                r.Check(Plugins.PluginInvoker.CanShow(contribution, context), "入口在有效目录下可显示");
+                Plugins.PluginInvoker.Launch(contribution, context);
+
+                bool shown = await WaitUntilAsync(() => (win = FindLogWindow()) != null, 8000);
+                r.Check(shown, "日志分析窗口已打开");
+                if (win == null) return;
+
                 bool files = await WaitUntilAsync(() =>
                 {
                     var lv = FindVisuals<ListView>(win).FirstOrDefault();
                     return lv != null && lv.Items.Count >= 1;
                 }, 8000);
                 r.Check(files, "日志分析扫描到演示目录的文本文件");
-                var listView = FindVisuals<ListView>(win).FirstOrDefault();
-                r.Check(listView != null && listView.Items.Count >= 1, "左侧文件列表有条目");
                 await PumpAsync(250);
                 await CaptureAsync(r, win, "03-logs");
-
-                var open = typeof(LargeFileViewer).GetMethod("OpenFile", BindingFlags.Instance | BindingFlags.NonPublic);
-                r.Check(open != null, "日志查看器具备打开文件入口");
-                if (open != null)
-                {
-                    open.Invoke(win, new object[] { Path.Combine(demoDir, "app.log") });
-                    bool opened = await WaitUntilAsync(() => FindVisual<LargeFileReaderControl>(win) != null, 8000);
-                    r.Check(opened, "打开 app.log 后显示日志内容控件");
-                    await PumpAsync(350);
-                    await CaptureAsync(r, win, "03b-logs-file");
-                }
             }
             catch (Exception ex)
             {
-                r.Check(false, "LargeFileViewer 异常：" + ex.Message);
+                r.Check(false, "日志分析插件异常：" + ex.Message);
             }
             finally
             {
                 await CloseAsync(win);
             }
+        }
+
+        /// <summary>按标题找日志分析窗口（宿主不认识插件里的窗口类型）。</summary>
+        private static Window? FindLogWindow()
+        {
+            foreach (Window w in Application.Current.Windows)
+                if (w.IsLoaded && (w.Title ?? "").Contains("日志分析"))
+                    return w;
+            return null;
         }
 
         private static async Task RunToolboxAsync(Report r)

@@ -15,9 +15,8 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using wxd.files.winforms;
 
-namespace wxd.files.wpf
+namespace wxd.files.wpf.Plugin.LogAnalysis
 {
     /// <summary>
     /// 日志分析窗口（对齐 WinForms LargeFileViewer）：

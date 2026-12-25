@@ -4,7 +4,7 @@ using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 
-namespace wxd.files.winforms
+namespace wxd.files.wpf.Plugin.LogAnalysis
 {
     /// <summary>大文件切割工具：将超大文件按指定行数切割为多个小文件</summary>
     public static class FileSplitter

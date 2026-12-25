@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 
-namespace wxd.files.winforms
+namespace wxd.files.wpf.Plugin.LogAnalysis
 {
     /// <summary>
     /// 搜索结果集：匹配行号按升序分段存放。

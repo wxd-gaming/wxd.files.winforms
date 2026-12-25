@@ -18,6 +18,8 @@ internal sealed class HostServices : IHostServices
 
     public IToastService Toast => PluginToastService.Instance;
 
+    public IAlertService Alert => PluginAlertService.Instance;
+
     public IWindowService Windows => PluginWindowService.Instance;
 
     public IPluginStorage Storage { get; }

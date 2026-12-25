@@ -59,7 +59,6 @@ namespace wxd.files.wpf
         private readonly bool _ownIcon;
         private readonly Action _showMain;
         private readonly Action _openReader;
-        private readonly Action _openLogs;
         private readonly Action _openCompare;
         private readonly Action _openToolbox;
         private readonly Action _openDatabase;
@@ -69,13 +68,12 @@ namespace wxd.files.wpf
         private bool _disposed;
         private bool _hintShown;
 
-        public TrayIcon(Window window, Action showMain, Action openReader, Action openLogs,
+        public TrayIcon(Window window, Action showMain, Action openReader,
             Action openCompare, Action openToolbox, Action openDatabase, Action openNotes, Action openShot, Action exit)
         {
             _window = window;
             _showMain = showMain;
             _openReader = openReader;
-            _openLogs = openLogs;
             _openCompare = openCompare;
             _openToolbox = openToolbox;
             _openDatabase = openDatabase;
@@ -168,7 +166,6 @@ namespace wxd.files.wpf
             menu.Items.Add(show);
             menu.Items.Add(new Separator());
             menu.Items.Add(ActionItem("打开阅读器", _openReader));
-            menu.Items.Add(ActionItem("日志分析", _openLogs));
             menu.Items.Add(ActionItem("文本比对", _openCompare));
             menu.Items.Add(ActionItem("工具箱", _openToolbox));
             menu.Items.Add(ActionItem("数据库", _openDatabase));

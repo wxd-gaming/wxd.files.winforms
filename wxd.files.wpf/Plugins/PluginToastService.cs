@@ -1,4 +1,5 @@
 using System;
+using System.Windows;
 using wxd.files.winforms;
 
 namespace wxd.files.wpf.Plugins;
@@ -29,4 +30,24 @@ internal sealed class PluginHostSettings : IHostSettings
     private PluginHostSettings() { }
 
     public bool ShowHiddenFiles => CsvSettings.ShowHiddenFiles;
+}
+
+/// <summary>
+/// 契约 IAlertService 的宿主实现：转发到 internal 的 Alert。
+/// owner 传 null 时由 Alert 自行处理（主窗隐藏时不设 Owner）。
+/// </summary>
+internal sealed class PluginAlertService : IAlertService
+{
+    public static readonly PluginAlertService Instance = new();
+
+    private PluginAlertService() { }
+
+    public void Show(string message, string title = "提示", Window? owner = null)
+        => Alert.Show(owner, message, title);
+
+    public void ShowError(string message, string title = "错误", Exception? exception = null, Window? owner = null)
+        => Alert.ShowError(owner, message, title, exception);
+
+    public bool Confirm(string message, string title = "确认", Window? owner = null)
+        => Alert.ShowConfirm(owner, message, title) == MessageBoxResult.OK;
 }

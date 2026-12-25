@@ -38,8 +38,6 @@
                         <StackPanel x:Name="actionPanel" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="btnReader" Content="阅读器" Style="{StaticResource TkRaisedButton}"
                                     Margin="0,0,6,0" Click="OnOpenReader" />
-                            <Button x:Name="btnLogs" Content="日志分析" Style="{StaticResource TkRaisedButton}"
-                                    Margin="0,0,6,0" Click="OnOpenLogs" />
                             <Button x:Name="btnCompare" Content="文本比对" Style="{StaticResource TkRaisedButton}"
                                     Margin="0,0,6,0" Click="OnCompareText" />
                             <Button x:Name="btnToolbox" Content="工具箱" Style="{StaticResource TkRaisedButton}"

@@ -19,6 +19,9 @@ public interface IHostServices
     /// <summary>轻提示服务。</summary>
     IToastService Toast { get; }
 
+    /// <summary>模态对话框服务。</summary>
+    IAlertService Alert { get; }
+
     /// <summary>窗口服务：单例窗口复用、Owner 规则、注册随主窗退出的窗口。</summary>
     IWindowService Windows { get; }
 
@@ -53,6 +56,19 @@ public interface IToastService
 
     /// <summary>把多行文本压成单行并截断，用于提示框里的异常消息。</summary>
     string Shorten(string? text, int max = 160);
+}
+
+/// <summary>模态对话框服务。宿主统一实现，插件不要自己弹 MessageBox。</summary>
+public interface IAlertService
+{
+    /// <summary>提示框。</summary>
+    void Show(string message, string title = "提示", Window? owner = null);
+
+    /// <summary>错误框，可附带异常详情。</summary>
+    void ShowError(string message, string title = "错误", Exception? exception = null, Window? owner = null);
+
+    /// <summary>确认框，返回用户是否点了确定。</summary>
+    bool Confirm(string message, string title = "确认", Window? owner = null);
 }
 
 /// <summary>窗口服务。封装宿主已经踩过坑的三条规则：单例复用、Owner 规则、退出收尾。</summary>
@@ -125,6 +141,9 @@ public interface IThemeService
     /// <summary>等宽字体。</summary>
     FontFamily MonoFont { get; }
 
+    /// <summary>代码字体（与等宽同族，语法着色场景用）。</summary>
+    FontFamily CodeFont { get; }
+
     /// <summary>正文字号（px）。</summary>
     double BodySize { get; }
 
@@ -140,6 +159,12 @@ public interface IThemeService
     /// <summary>等宽字号（px）。</summary>
     double MonoSize { get; }
 
+    /// <summary>代码字号（px）。</summary>
+    double CodeSize { get; }
+
+    /// <summary>当前皮肤是否为「密集工具」档（行内边距更小）。</summary>
+    bool IsDenseSkin { get; }
+
     /// <summary>标准行高（px），随用户字号档位缩放。</summary>
     int RowHeight { get; }
 
@@ -149,11 +174,23 @@ public interface IThemeService
     /// <summary>当前主题的调色板快照。</summary>
     ThemePalette Palette { get; }
 
-    /// <summary>主题（皮肤 / 明暗 / 字号）变化后触发。插件必须成对订阅与退订。</summary>
+    /// <summary>
+    /// 外观变化后触发：皮肤、明暗、字号档位，以及壁纸遮罩开关。
+    /// 插件必须成对订阅与退订（窗口 Closed 时退订），否则窗口关了仍会被回调。
+    /// </summary>
     event Action? Changed;
 
     /// <summary>按调色板颜色选出可读的前景色（黑或白）。</summary>
     Color BestTextOn(Color background);
+
+    /// <summary>
+    /// 把前景色沿黑/白方向按需微调，保证压在 <paramref name="background"/> 上达到最低对比度；已达标则原样返回。
+    /// 插件自己做语法着色时必须过这一道，否则换皮肤后文字会糊在底色上。
+    /// </summary>
+    Color EnsureContrast(Color foreground, Color background, double min = 4.6);
+
+    /// <summary>语义前景色：深色模式下提亮，保持和底色的对比。</summary>
+    Color Signal(Color color);
 
     /// <summary>给窗口套用宿主的深色标题栏与背景规则。插件窗口创建后应调用一次。</summary>
     void AttachWindow(Window window);
@@ -192,6 +229,9 @@ public sealed class ThemePalette
     /// <summary>选中底色（<c>Tk.Selection</c>）。</summary>
     public required Color Selection { get; init; }
 
+    /// <summary>选中项文字色（<c>Tk.SelectionText</c>）。</summary>
+    public required Color SelectionText { get; init; }
+
     /// <summary>悬停底色（<c>Tk.Hover</c>）。</summary>
     public required Color Hover { get; init; }
 
@@ -203,6 +243,9 @@ public sealed class ThemePalette
 
     /// <summary>危险/错误色（<c>Tk.Danger</c>）。</summary>
     public required Color Danger { get; init; }
+
+    /// <summary>通用圆角半径（px）。自绘控件用。</summary>
+    public required int Radius { get; init; }
 }
 
 /// <summary>控件工厂。所有控件都套用宿主主题样式，插件不要自己写样式。</summary>

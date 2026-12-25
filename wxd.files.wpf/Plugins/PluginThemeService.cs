@@ -13,7 +13,17 @@ internal sealed class PluginThemeService : IThemeService
 {
     public static readonly PluginThemeService Instance = new();
 
-    private PluginThemeService() { }
+    private event Action? _changed;
+
+    private PluginThemeService()
+    {
+        // 宿主自己把皮肤变化与壁纸遮罩变化分成两个事件；插件只需要一个"外观变了"的信号，
+        // 这里合并转发，插件不必知道宿主内部把外观拆成了几路。
+        Theme.Changed += RaiseChanged;
+        AppBackground.Changed += RaiseChanged;
+    }
+
+    private void RaiseChanged() => _changed?.Invoke();
 
     public bool IsDark => Theme.Dark;
 
@@ -25,6 +35,8 @@ internal sealed class PluginThemeService : IThemeService
 
     public FontFamily MonoFont => Theme.Mono;
 
+    public FontFamily CodeFont => Theme.Code;
+
     public double BodySize => Theme.BodySize;
 
     public double ListSize => Theme.ListSize;
@@ -34,6 +46,10 @@ internal sealed class PluginThemeService : IThemeService
     public double CaptionSize => Theme.CaptionSize;
 
     public double MonoSize => Theme.MonoSize;
+
+    public double CodeSize => Theme.CodeSize;
+
+    public bool IsDenseSkin => Theme.Skin == UiSkin.Dense;
 
     public int RowHeight => Theme.P.RowHeight;
 
@@ -51,20 +67,27 @@ internal sealed class PluginThemeService : IThemeService
         Muted = Theme.P.Muted,
         Accent = Theme.P.Accent,
         Selection = Theme.P.Selection,
+        SelectionText = Theme.P.SelectionText,
         Hover = Theme.P.Hover,
         Zebra = Theme.P.Zebra,
         GridLine = Theme.P.GridLine,
         Danger = Theme.P.Danger,
+        Radius = Theme.P.Radius,
     };
 
-    /// <summary>转发宿主主题事件。插件退订时直接 -= 即可，不需要经过宿主。</summary>
+    /// <summary>转发宿主外观事件。插件退订时直接 -= 即可，不需要经过宿主。</summary>
     public event Action? Changed
     {
-        add => Theme.Changed += value;
-        remove => Theme.Changed -= value;
+        add => _changed += value;
+        remove => _changed -= value;
     }
 
     public Color BestTextOn(Color background) => Theme.BestTextOn(background);
+
+    public Color EnsureContrast(Color foreground, Color background, double min = 4.6)
+        => Theme.EnsureContrast(foreground, background, min);
+
+    public Color Signal(Color color) => Theme.Signal(color);
 
     public void AttachWindow(Window window)
     {

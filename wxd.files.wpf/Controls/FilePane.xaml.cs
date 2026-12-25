@@ -1395,7 +1395,6 @@ namespace wxd.files.wpf
             tools.Items.Add(MenuItem("Git 更新", () => OnVcsUpdateClick(VcsType.Git), vcs == VcsType.Git));
             tools.Items.Add(MenuItem("Git 清理", () => OnVcsCleanupClick(VcsType.Git), vcs == VcsType.Git));
             tools.Items.Add(new Separator());
-            tools.Items.Add(MenuItem("日志分析", OpenLogAnalysis));
             menu.Items.Add(tools);
 
             AppendPluginMoreItems(menu, tools);
@@ -1431,18 +1430,6 @@ namespace wxd.files.wpf
         private void OpenSearch() => Toast.ShowToast("搜索窗口（WPF 版）待接入", ToastKind.Info, 1600);
         private void OpenBatchRename() => Toast.ShowToast("批量重命名（WPF 版）待接入", ToastKind.Info, 1600);
         private void OpenTransferCenter() => Toast.ShowToast("传输中心（WPF 版）待接入", ToastKind.Info, 1600);
-        private void OpenLogAnalysis()
-        {
-            if (string.IsNullOrEmpty(_currentDir) || !Directory.Exists(_currentDir)) return;
-            try
-            {
-                new LargeFileViewer(_currentDir) { Owner = Window.GetWindow(this) }.Show();
-            }
-            catch (Exception ex)
-            {
-                Toast.ShowToast("无法打开日志分析：" + Toast.Shorten(ex.Message), ToastKind.Error, 5000);
-            }
-        }
 
         // ==================== VCS 更新 / 清理（M2.38） ====================
 

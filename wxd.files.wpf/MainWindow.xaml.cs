@@ -209,8 +209,8 @@ namespace wxd.files.wpf
         /// <summary>五个动作按钮统一宽度 = max(文字宽 + 24, 84)，对应 WinForms FitWidth(text, 84)。</summary>
         private void EqualizeActionWidths()
         {
-            string[] texts = { "阅读器", "日志分析", "文本比对", "工具箱", "数据库", "笔记" };
-            Button[] buttons = { btnReader, btnLogs, btnCompare, btnToolbox, btnDatabase, btnNotes };
+            string[] texts = { "阅读器", "文本比对", "工具箱", "数据库", "笔记" };
+            Button[] buttons = { btnReader, btnCompare, btnToolbox, btnDatabase, btnNotes };
             var typeface = new Typeface(Theme.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
             double max = 84;
             foreach (var t in texts)
@@ -370,30 +370,6 @@ namespace wxd.files.wpf
             }
         }
 
-        private void OnOpenLogs(object sender, RoutedEventArgs e)
-        {
-            var lastDir = CsvSettings.LargeFileViewerLastDirectory;
-            var dlg = new Microsoft.Win32.OpenFolderDialog
-            {
-                Title = "选择包含文本文件的目录",
-                Multiselect = false
-            };
-            if (!string.IsNullOrEmpty(lastDir) && System.IO.Directory.Exists(lastDir))
-                dlg.InitialDirectory = lastDir;
-            if (dlg.ShowDialog(this) != true) return;
-            var dir = dlg.FolderName;
-            if (string.IsNullOrEmpty(dir) || !System.IO.Directory.Exists(dir)) return;
-            CsvSettings.LargeFileViewerLastDirectory = dir;
-            try
-            {
-                new LargeFileViewer(dir) { Owner = this }.Show();
-            }
-            catch (Exception ex)
-            {
-                Toast.ShowToast("无法打开日志分析：" + Toast.Shorten(ex.Message), ToastKind.Error, 5000);
-            }
-        }
-
         private void OnCompareText(object sender, RoutedEventArgs e)
             => Toast.ShowToast("文本比对窗口（WPF 版）待接入", ToastKind.Info, 1600);
 
@@ -472,7 +448,6 @@ namespace wxd.files.wpf
                 {
                     _trayIcon = new TrayIcon(this, ShowMainWindow,
                         () => OnOpenReader(this, new RoutedEventArgs()),
-                        () => OnOpenLogs(this, new RoutedEventArgs()),
                         () => OnCompareText(this, new RoutedEventArgs()),
                         () => OnOpenToolbox(this, new RoutedEventArgs()),
                         () => OnOpenDatabase(this, new RoutedEventArgs()),

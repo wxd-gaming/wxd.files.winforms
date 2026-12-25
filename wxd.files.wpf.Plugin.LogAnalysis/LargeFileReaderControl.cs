@@ -14,9 +14,8 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
-using wxd.files.winforms;
 
-namespace wxd.files.wpf
+namespace wxd.files.wpf.Plugin.LogAnalysis
 {
     /// <summary>
     /// 日志分析阅读器控件（对齐 WinForms LargeFileReaderControl）：

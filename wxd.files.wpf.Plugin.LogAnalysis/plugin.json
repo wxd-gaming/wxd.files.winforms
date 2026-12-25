@@ -1,0 +1,12 @@
+{
+  "Id": "log-analysis",
+  "Name": "日志分析",
+  "Version": "1.0.0",
+  "Description": "递归扫描文本文件并分页阅读，支持多关键字搜索与命中定位",
+  "Author": "wxd-gaming",
+  "EntryAssembly": "wxd.files.wpf.Plugin.LogAnalysis.dll",
+  "EntryType": "wxd.files.wpf.Plugin.LogAnalysis.LogAnalysisPlugin",
+  "ApiVersion": 1,
+  "Enabled": true,
+  "BuiltIn": true
+}

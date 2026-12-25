@@ -7,7 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 
-namespace wxd.files.winforms
+namespace wxd.files.wpf.Plugin.LogAnalysis
 {
     /// <summary>
     /// 搜索结果缓存：内存 LRU + 磁盘持久化双层

@@ -4,7 +4,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
 
-namespace wxd.files.winforms
+namespace wxd.files.wpf.Plugin.LogAnalysis
 {
     /// <summary>搜索历史条目：包含关键字和配置状态</summary>
     public class SearchHistoryItem

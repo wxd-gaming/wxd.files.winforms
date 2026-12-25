@@ -65,6 +65,8 @@ namespace wxd.files.wpf
                 ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
                 Theme.Initialize();
                 AppBackground.Initialize();
+                // 自检分支在主流程之前就返回，这里得自己把插件加载起来
+                Plugins.PluginHost.Instance.LoadAll();
                 await UiAcceptanceSelfTest.RunAsync(dir);
                 Shutdown();
                 return;

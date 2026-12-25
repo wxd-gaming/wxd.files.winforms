@@ -8,9 +8,8 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using wxd.files.winforms;
 
-namespace wxd.files.wpf
+namespace wxd.files.wpf.Plugin.LogAnalysis
 {
     /// <summary>
     /// WPF 版虚拟化行列表（对齐 WinForms LineListView）：
