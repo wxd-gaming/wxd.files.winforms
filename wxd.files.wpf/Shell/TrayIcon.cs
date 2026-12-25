@@ -174,6 +174,22 @@ namespace wxd.files.wpf
             menu.Items.Add(ActionItem("数据库", _openDatabase));
             menu.Items.Add(ActionItem("笔记", _openNotes));
             menu.Items.Add(ActionItem("截屏标注", _openShot));
+
+            // 插件项：托盘是全局槽位，不注入目录与选中项，Owner 恒为 null
+            // （主窗可能已收起到托盘，此时设 Owner 会让插件窗口跟着被隐藏）
+            var pluginItems = Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TrayMenu);
+            if (pluginItems.Count > 0)
+            {
+                menu.Items.Add(new Separator());
+                foreach (var contribution in pluginItems)
+                {
+                    Plugins.PluginLaunchContext Context()
+                        => new() { Slot = Plugins.UiSlot.TrayMenu, Owner = null };
+                    if (!Plugins.PluginInvoker.CanShow(contribution, Context())) continue;
+                    menu.Items.Add(Plugins.PluginInvoker.MakeMenuItem(contribution, Context));
+                }
+            }
+
             menu.Items.Add(new Separator());
             menu.Items.Add(ActionItem("退出", () =>
             {

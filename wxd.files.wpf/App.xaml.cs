@@ -124,6 +124,10 @@ namespace wxd.files.wpf
             // 与 WinForms Form1 一致：启动前加载已保存的窗格页签/目录状态，否则每次重启都回落默认目录
             AppStateStore.Load();
 
+            // 插件在主窗创建前加载完：窗格与顶栏构造时就要拿到全部 UI 贡献。
+            // 单个插件加载失败只记诊断（见 PluginHost），不会中断启动。
+            Plugins.PluginHost.Instance.LoadAll();
+
             // 先显示启动加载动画窗（独立顶层半透明窗），再创建主窗与异步初始化窗格，避免首屏白屏卡顿
             StartupLoadingWindow? loading = null;
             try

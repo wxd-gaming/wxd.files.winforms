@@ -48,6 +48,8 @@
                                     Margin="0,0,6,0" Click="OnOpenDatabase" />
                             <Button x:Name="btnNotes" Content="笔记" Style="{StaticResource TkRaisedButton}"
                                     Click="OnOpenNotes" />
+                            <!-- 插件注入区（Global 作用域，无参数注入）；内置按钮之后、自定义命令按钮之前 -->
+                            <StackPanel x:Name="pluginPanel" Orientation="Horizontal" VerticalAlignment="Center" />
                         </StackPanel>
                     </ScrollViewer>
 

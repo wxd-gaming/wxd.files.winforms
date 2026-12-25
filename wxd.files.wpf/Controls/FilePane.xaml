@@ -186,6 +186,7 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Margin="0,0,10,0">
                         <TextBlock x:Name="txtDirs" Style="{StaticResource TkMutedText}" Text="文件夹: 0" />
@@ -193,9 +194,12 @@
                     </StackPanel>
                     <TextBox Grid.Column="1" x:Name="txtFilter" Style="{StaticResource TkInput}"
                              ToolTip="关键词过滤，支持 ||、&amp;&amp;、* 锚定" TextChanged="OnFilterChanged" />
-                    <Button Grid.Column="2" Content="阅读器" Style="{StaticResource TkButton}"
+                    <!-- 插件注入区（PerPane 作用域）：每窗格一份实例，点击时注入当前目录与选中项 -->
+                    <StackPanel Grid.Column="2" x:Name="pluginBar" Orientation="Horizontal"
+                                VerticalAlignment="Center" Margin="8,0,0,0" />
+                    <Button Grid.Column="3" Content="阅读器" Style="{StaticResource TkButton}"
                             Margin="8,0,0,0" Click="OnOpenReader" />
-                    <Button Grid.Column="3" Content="&#x00B7;&#x00B7;&#x00B7;"
+                    <Button Grid.Column="4" Content="&#x00B7;&#x00B7;&#x00B7;"
                             Style="{StaticResource TkGhostButton}" Padding="6,2" MinWidth="34"
                             Margin="6,0,0,0" Click="OnMore" />
                 </Grid>

@@ -58,11 +58,14 @@ namespace wxd.files.wpf
                     try { reader.Close(); } catch { }
                 }
                 SaveAllState();
+                // 插件先落盘并关掉自己登记过的窗口，再刷宿主自己的防抖写盘
+                Plugins.PluginHost.Instance.Shutdown();
                 // 设置/最近路径是防抖后台写，退出前同步落盘（口径同 WinForms Form1）
                 CsvSettings.FlushSettings();
                 CsvSettings.FlushRecentPaths();
             };
             RebuildCmdActionButtons();
+            RebuildPluginButtons();
             EqualizeActionWidths();
         }
 
@@ -536,6 +539,28 @@ namespace wxd.files.wpf
             dlg.ShowDialog();
             RebuildCmdActionButtons();
         }
+
+        // ==================== 顶栏插件按钮（Global 作用域，无参数注入） ====================
+
+        /// <summary>
+        /// 顶栏插件按钮。顶栏点击不注入任何上下文——插件需要目录时自行弹选择框，
+        /// 这与内置的阅读器/日志分析按钮当前行为一致。
+        /// </summary>
+        private void RebuildPluginButtons()
+        {
+            pluginPanel.Children.Clear();
+            foreach (var contribution in Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton))
+            {
+                var btn = MakeCommandButton(contribution.Title, ParseCommandColor(contribution.ButtonColor), contribution.Tooltip);
+                var captured = contribution;
+                btn.Click += (_, _) => Plugins.PluginInvoker.Launch(captured, BuildGlobalPluginContext(Plugins.UiSlot.TopBarButton));
+                pluginPanel.Children.Add(btn);
+            }
+        }
+
+        /// <summary>全局槽位的上下文：只带 Owner，不带目录与选中项。</summary>
+        private Plugins.PluginLaunchContext BuildGlobalPluginContext(Plugins.UiSlot slot)
+            => new() { Slot = slot, Owner = IsVisible ? this : null };
 
         // ==================== 顶栏动态自定义命令按钮 ====================
 
