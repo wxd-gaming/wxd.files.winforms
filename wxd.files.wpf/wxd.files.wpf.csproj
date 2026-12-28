@@ -27,10 +27,8 @@
     <Using Include="System.IO" />
   </ItemGroup>
 
+  <!-- Excel 读写（ExcelDataReader / MiniExcel）已随阅读器与数据库迁进各自的插件工程，宿主不再需要 -->
   <ItemGroup>
-    <PackageReference Include="ExcelDataReader" Version="3.7.0" />
-    <PackageReference Include="ExcelDataReader.DataSet" Version="3.7.0" />
-    <PackageReference Include="MiniExcel" Version="1.37.0" />
     <PackageReference Include="YamlDotNet" Version="18.1.0" />
   </ItemGroup>
 

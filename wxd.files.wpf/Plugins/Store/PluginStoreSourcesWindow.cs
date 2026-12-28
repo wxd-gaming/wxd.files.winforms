@@ -9,8 +9,8 @@ using wxd.files.wpf.Plugins.Store;
 namespace wxd.files.wpf;
 
 /// <summary>
-/// 仓库源设置：每行一个源（本地路径或 http(s) 地址），按顺序尝试，第一个能拉到索引的胜出。
-/// 口径同主程序的双镜像——包地址与校验值始终取自命中的那个源。
+/// 仓库源设置：每行一个源（release / release:镜像 / local / plugins.json 的地址），按顺序尝试，第一个能拉到索引的胜出。
+/// 口径同主程序的双镜像——整包地址与校验值始终取自命中的那个源。
 /// </summary>
 internal sealed class PluginStoreSourcesWindow : Window
 {
@@ -35,9 +35,9 @@ internal sealed class PluginStoreSourcesWindow : Window
         DockPanel.SetDock(top, Dock.Top);
         var hint = new TextBlock
         {
-            Text = "每行一个仓库索引地址，按顺序尝试，第一个能拉到索引的胜出；插件包地址与校验值都取自命中的那个源。\n" +
-                   "本地路径填目录里的 catalog.json；Gitee/GitHub 用 raw 地址，例如：\n" +
-                   "https://gitee.com/<用户>/<仓库>/raw/master/plugin-repo/catalog.json",
+            Text = "每行一个仓库源，按顺序尝试，第一个能拉到索引的胜出；整包 plugins.zip 与索引始终同源。\n" +
+                   "可填：release（Gitee + GitHub 的 Release 附件）、release:gitee、release:github、local（随主程序附带的那份），\n" +
+                   "也可以直接写 plugins.json 的 http(s) 地址或本地路径。留空则用默认顺序。",
             TextWrapping = TextWrapping.Wrap,
         };
         hint.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");

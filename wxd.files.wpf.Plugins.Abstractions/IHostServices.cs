@@ -194,6 +194,13 @@ public interface IThemeService
 
     /// <summary>给窗口套用宿主的深色标题栏与背景规则。插件窗口创建后应调用一次。</summary>
     void AttachWindow(Window window);
+
+    /// <summary>
+    /// 只给窗口套用宿主的深色标题栏（不改背景）。窗口句柄要在 <c>OnSourceInitialized</c> 之后才有，
+    /// 所以需要「先建窗、后补标题栏」的窗口用这个，而不是再调一次 <see cref="AttachWindow"/>——
+    /// 后者会重复登记壁纸遮罩绑定。
+    /// </summary>
+    void ApplyCaption(Window window);
 }
 
 /// <summary>主题调色板快照。字段名与宿主 <c>Tk.*</c> 资源键一一对应，便于插件在代码里取色。</summary>
@@ -246,6 +253,42 @@ public sealed class ThemePalette
 
     /// <summary>通用圆角半径（px）。自绘控件用。</summary>
     public required int Radius { get; init; }
+
+    /// <summary>当前皮肤是否绘制表格网格线。宿主皮肤可关掉它，插件的表格应遵循同一口径。</summary>
+    public bool ShowGridLines { get; init; } = true;
+
+    /// <summary>当前皮肤是否启用斑马纹底色。宿主皮肤可关掉它，插件的表格应遵循同一口径。</summary>
+    public bool ZebraOn { get; init; } = true;
+
+    /// <summary>强调色做填充（按钮/选中页签底）时压在其上的文字色，宿主统一用白。</summary>
+    public Color AccentText { get; init; }
+
+    /// <summary>强调色做文字前景时用的版本（与填充底色分开校准）。</summary>
+    public Color AccentFg { get; init; }
+
+    /// <summary>危险色做文字前景时用的版本（与填充底色分开校准）。</summary>
+    public Color DangerFg { get; init; }
+
+    /// <summary>行号/行头底色。</summary>
+    public Color RowHead { get; init; }
+
+    /// <summary>链接文字色。</summary>
+    public Color Link { get; init; }
+
+    /// <summary>标记（命中、书签等）底色。</summary>
+    public Color Mark { get; init; }
+
+    /// <summary>单元格左右内边距（px）。自绘表格用。</summary>
+    public int CellPadX { get; init; } = 6;
+
+    /// <summary>皮肤基准字号（px）。插件按它与用户字号档位换算行高。</summary>
+    public double FontSizePx { get; init; } = 12;
+
+    /// <summary>当前皮肤是否在行首画强调色竖条。</summary>
+    public bool LeftAccent { get; init; } = true;
+
+    /// <summary>当前皮肤表头是否填底色。</summary>
+    public bool HeaderFill { get; init; } = true;
 }
 
 /// <summary>控件工厂。所有控件都套用宿主主题样式，插件不要自己写样式。</summary>

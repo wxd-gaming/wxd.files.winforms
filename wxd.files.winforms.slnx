@@ -4,6 +4,21 @@
   <Project Path="wxd.files.wpf/wxd.files.wpf.csproj" />
   <Project Path="wxd.files.wpf.Plugins.Abstractions/wxd.files.wpf.Plugins.Abstractions.csproj" />
   <Project Path="wxd.files.wpf.Plugin.LogAnalysis/wxd.files.wpf.Plugin.LogAnalysis.csproj" />
+  <!-- 工具插件：工具箱六个页签拆出来的独立插件，默认未安装，只在商店里出现 -->
+  <Project Path="wxd.files.wpf.Plugin.Tool.Json/wxd.files.wpf.Plugin.Tool.Json.csproj" />
+  <Project Path="wxd.files.wpf.Plugin.Tool.Yaml/wxd.files.wpf.Plugin.Tool.Yaml.csproj" />
+  <Project Path="wxd.files.wpf.Plugin.Tool.Time/wxd.files.wpf.Plugin.Tool.Time.csproj" />
+  <Project Path="wxd.files.wpf.Plugin.Tool.Encoding/wxd.files.wpf.Plugin.Tool.Encoding.csproj" />
+  <Project Path="wxd.files.wpf.Plugin.Tool.Http/wxd.files.wpf.Plugin.Tool.Http.csproj" />
+  <Project Path="wxd.files.wpf.Plugin.Tool.Cron/wxd.files.wpf.Plugin.Tool.Cron.csproj" />
+  <!-- 笔记：从主程序顶栏迁出的独立插件，默认未安装 -->
+  <Project Path="wxd.files.wpf.Plugin.Notes/wxd.files.wpf.Plugin.Notes.csproj" />
+  <!-- 数据库：Db/ 与 Shell/Db* 整体迁出的独立插件，默认未安装 -->
+  <Project Path="wxd.files.wpf.Plugin.Database/wxd.files.wpf.Plugin.Database.csproj" />
+  <!-- 阅读器：ReaderWindow / TablePane 与一批阅读器专属对话框整体迁出的独立插件，默认未安装 -->
+  <Project Path="wxd.files.wpf.Plugin.Reader/wxd.files.wpf.Plugin.Reader.csproj" />
+  <!-- 零引用示例：csproj 里没有任何 ProjectReference，只作约定模式的样板与自检对象，不随发布打包 -->
+  <Project Path="wxd.files.wpf.SampleZeroRef/wxd.files.wpf.SampleZeroRef.csproj" />
   <Project Path="wxd.files.wpf.ContrastTests/wxd.files.wpf.ContrastTests.csproj" />
   <Project Path="wxd.files.wpf.TableTests/wxd.files.wpf.TableTests.csproj" />
 </Solution>

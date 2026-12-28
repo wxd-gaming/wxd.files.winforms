@@ -123,7 +123,13 @@ namespace wxd.files.wpf
             lst.AlternationCount = 0;
             _detailsContainerStyle = lst.ItemContainerStyle;
             Theme.Changed += OnThemeChanged;
-            Unloaded += (_, _) => { Theme.Changed -= OnThemeChanged; VcsStatusCache.RemoveListener(OnVcsRefreshed); _loadCts?.Cancel(); };
+            Unloaded += (_, _) =>
+            {
+                Theme.Changed -= OnThemeChanged;
+                Plugins.PluginHost.Instance.OrderChanged -= BuildPluginBar;
+                VcsStatusCache.RemoveListener(OnVcsRefreshed);
+                _loadCts?.Cancel();
+            };
 
             // 焦点窗格描边（M1.30b）
             DependencyPropertyDescriptor
@@ -142,6 +148,8 @@ namespace wxd.files.wpf
             Focusable = true;
             VcsStatusCache.AddListener(OnVcsRefreshed);
             BuildPluginBar();
+            // 用户在「调整插件显示顺序」里保存后，各窗格底栏立即重排（菜单是打开时才构建，天然跟随）
+            Plugins.PluginHost.Instance.OrderChanged += BuildPluginBar;
         }
 
         // ==================== 插件注入（PerPane 作用域） ====================
@@ -1526,23 +1534,6 @@ namespace wxd.files.wpf
         private int _paneIndex;
 
         private int PaneIndex() => _paneIndex;
-
-        // ==================== 阅读器入口 ====================
-
-        private void OnOpenReader(object sender, RoutedEventArgs e)
-        {
-            var entry = lst.SelectedItem as Entry;
-            if (entry != null && !entry.IsDir && IsTableFile(entry.RawName)) { OpenInReader(entry.FullPath); return; }
-            ReaderWindow.Show(Window.GetWindow(this), _currentDir);
-        }
-
-        private void OpenInReader(string file) => ReaderWindow.Show(Window.GetWindow(this), _currentDir, file);
-
-        private static bool IsTableFile(string name)
-        {
-            var ext = Path.GetExtension(name).ToLowerInvariant();
-            return ext is ".csv" or ".xlsx" or ".xls" or ".xlsm";
-        }
 
         // SHFileOperation P/Invoke（M2.25 回收站删除）
         [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]

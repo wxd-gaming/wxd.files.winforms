@@ -58,26 +58,18 @@ namespace wxd.files.wpf
         private readonly IntPtr _hIcon;
         private readonly bool _ownIcon;
         private readonly Action _showMain;
-        private readonly Action _openReader;
         private readonly Action _openCompare;
-        private readonly Action _openToolbox;
-        private readonly Action _openDatabase;
-        private readonly Action _openNotes;
         private readonly Action _openShot;
         private readonly Action _exit;
         private bool _disposed;
         private bool _hintShown;
 
-        public TrayIcon(Window window, Action showMain, Action openReader,
-            Action openCompare, Action openToolbox, Action openDatabase, Action openNotes, Action openShot, Action exit)
+        public TrayIcon(Window window, Action showMain,
+            Action openCompare, Action openShot, Action exit)
         {
             _window = window;
             _showMain = showMain;
-            _openReader = openReader;
             _openCompare = openCompare;
-            _openToolbox = openToolbox;
-            _openDatabase = openDatabase;
-            _openNotes = openNotes;
             _openShot = openShot;
             _exit = exit;
             _hwnd = new WindowInteropHelper(window).Handle;
@@ -165,11 +157,7 @@ namespace wxd.files.wpf
             show.Click += (_, _) => _showMain();
             menu.Items.Add(show);
             menu.Items.Add(new Separator());
-            menu.Items.Add(ActionItem("打开阅读器", _openReader));
             menu.Items.Add(ActionItem("文本比对", _openCompare));
-            menu.Items.Add(ActionItem("工具箱", _openToolbox));
-            menu.Items.Add(ActionItem("数据库", _openDatabase));
-            menu.Items.Add(ActionItem("笔记", _openNotes));
             menu.Items.Add(ActionItem("截屏标注", _openShot));
 
             // 插件项：托盘是全局槽位，不注入目录与选中项，Owner 恒为 null

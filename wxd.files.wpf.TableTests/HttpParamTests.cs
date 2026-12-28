@@ -1,5 +1,12 @@
+extern alias httpplugin;
+
 using System.Text;
 using wxd.files.winforms;
+using HttpBodyType = httpplugin::wxd.files.winforms.HttpBodyType;
+using HttpParamKind = httpplugin::wxd.files.winforms.HttpParamKind;
+using HttpParamRow = httpplugin::wxd.files.winforms.HttpParamRow;
+using HttpToolEngine = httpplugin::wxd.files.winforms.HttpToolEngine;
+using SavedHttpRequest = httpplugin::wxd.files.winforms.SavedHttpRequest;
 
 namespace wxd.files.wpf.TableTests;
 

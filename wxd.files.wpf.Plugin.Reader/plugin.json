@@ -1,0 +1,12 @@
+{
+  "Id": "reader",
+  "Name": "阅读器",
+  "Version": "1.0.0",
+  "Description": "CSV/Excel 表格阅读器：目录树、多页签表格、冻结行列、筛选与内容搜索、列关联、单元格编辑、版本对比与冲突解决",
+  "Author": "wxd-gaming",
+  "EntryAssembly": "wxd.files.wpf.Plugin.Reader.dll",
+  "EntryType": "wxd.files.wpf.Plugin.Reader.ReaderPlugin",
+  "ApiVersion": 1,
+  "Enabled": true,
+  "BuiltIn": false
+}

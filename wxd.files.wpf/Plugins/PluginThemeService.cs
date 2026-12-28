@@ -73,6 +73,18 @@ internal sealed class PluginThemeService : IThemeService
         GridLine = Theme.P.GridLine,
         Danger = Theme.P.Danger,
         Radius = Theme.P.Radius,
+        ShowGridLines = Theme.P.ShowGridLines,
+        ZebraOn = Theme.P.ZebraOn,
+        AccentText = Theme.P.AccentText,
+        AccentFg = Theme.P.AccentFg,
+        DangerFg = Theme.P.DangerFg,
+        RowHead = Theme.P.RowHead,
+        Link = Theme.P.Link,
+        Mark = Theme.P.Mark,
+        CellPadX = Theme.P.CellPadX,
+        FontSizePx = Theme.P.FontSizePx,
+        LeftAccent = Theme.P.LeftAccent,
+        HeaderFill = Theme.P.HeaderFill,
     };
 
     /// <summary>转发宿主外观事件。插件退订时直接 -= 即可，不需要经过宿主。</summary>
@@ -94,4 +106,6 @@ internal sealed class PluginThemeService : IThemeService
         Theme.ApplyCaption(window);
         AppBackground.AttachWindow(window);
     }
+
+    public void ApplyCaption(Window window) => Theme.ApplyCaption(window);
 }

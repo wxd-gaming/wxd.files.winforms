@@ -61,7 +61,7 @@ internal sealed class PluginUpdateNotifyWindow : Window
         _status.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
         _status.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
         _status.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
-        _status.Text = "更新会先下载并校验；已加载的插件不能运行期替换，重启后生效。";
+        _status.Text = "更新会先把整包下载到临时目录并校验，再复制进 .wxd-work；已加载的插件不能运行期替换，重启后生效。";
         topStack.Children.Add(_summary);
         topStack.Children.Add(_status);
         top.Child = topStack;
@@ -154,6 +154,30 @@ internal sealed class PluginUpdateNotifyWindow : Window
             PluginStoreService.Instance.SkipVersion(u.Entry.Id, u.Entry.Version);
     }
 
+    /// <summary>
+    /// 安装进度回调。服务内部用了 ConfigureAwait(false)，回调很可能来自后台线程，
+    /// 而 IsLoaded / _progress 这类 UI 成员只能在 UI 线程碰——先判线程再碰 UI，窗口已关就丢弃。
+    /// </summary>
+    private void ReportProgress(int percent)
+    {
+        try
+        {
+            if (!Dispatcher.CheckAccess())
+            {
+                if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+                Dispatcher.BeginInvoke(new Action(() => ReportProgress(percent)));
+                return;
+            }
+            if (_closed || !IsLoaded) return;
+            _progress.Value = percent;
+            _percent.Text = percent + "%";
+        }
+        catch (System.Threading.Tasks.TaskCanceledException)
+        {
+            // 窗口已关闭、调度器已停：进度条不必再更新，不影响更新本身
+        }
+    }
+
     private async void OnUpdateClick(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
@@ -172,16 +196,7 @@ internal sealed class PluginUpdateNotifyWindow : Window
                 _progress.Value = 0;
                 _percent.Text = "0%";
 
-                var result = await PluginStoreService.Instance.InstallAsync(u.Entry, u.Client, p =>
-                {
-                    if (_closed) return;
-                    Dispatcher.BeginInvoke(new Action(() =>
-                    {
-                        if (_closed) return;
-                        _progress.Value = p;
-                        _percent.Text = p + "%";
-                    }));
-                });
+                var result = await PluginStoreService.Instance.InstallAsync(u.Index, u.Entry, u.Source, ReportProgress);
 
                 if (result.Ok) done.Add($"{u.Entry.Name} v{u.Entry.Version}");
                 else failed.Add($"{u.Entry.Name}：{result.Message}");

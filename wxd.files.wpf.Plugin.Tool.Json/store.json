@@ -1,0 +1,12 @@
+{
+  "category": "数据格式",
+  "tags": [
+    "json",
+    "格式化",
+    "压缩",
+    "排序",
+    "树形预览"
+  ],
+  "releaseNotes": "从工具箱拆出的独立插件：格式化、压缩、key 排序、树形预览与搜索，支持打开/保存 JSON 文件。",
+  "defaultInstall": false
+}

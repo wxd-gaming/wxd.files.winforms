@@ -4,20 +4,10 @@ using System.Text;
 
 namespace wxd.files.winforms
 {
-    /// <summary>文本转换结果：成功时 Text 有值，失败时 Error 是给状态栏的中文提示。</summary>
-    internal readonly struct TextToolResult
-    {
-        public bool Success { get; init; }
-        public string Text { get; init; }
-        public string? Error { get; init; }
-
-        internal static TextToolResult Ok(string text) => new() { Success = true, Text = text };
-        internal static TextToolResult Fail(string error) => new() { Success = false, Text = "", Error = error };
-    }
-
     /// <summary>
     /// 文本编码工具：Unicode 转义/还原、UTF-8 Hex、Base64、URL、HTML。
     /// 文本与字节之间统一按 UTF-8；解码失败不返回替换字符，而是报错。
+    /// 返回的 TextToolResult 在共享工具包里（YAML 工具也用它）。
     /// </summary>
     internal static class EncodingToolEngine
     {

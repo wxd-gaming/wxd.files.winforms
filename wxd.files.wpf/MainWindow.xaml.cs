@@ -23,9 +23,6 @@ namespace wxd.files.wpf
         private TrayIcon? _trayIcon;
         private ShotHotkey? _shotHotkey;
         private ShotKeyHook? _shotKeyHook;
-        private NoteWindow? _noteWindow;
-        private ToolboxWindow? _toolboxWindow;
-        private DbWindow? _dbWindow;
         private bool _allowExit;
         private bool _trayHintShown;
 
@@ -42,21 +39,13 @@ namespace wxd.files.wpf
             Closed += (_, _) =>
             {
                 Theme.Changed -= OnThemeChanged;
+                Plugins.PluginHost.Instance.OrderChanged -= RebuildPluginButtons;
                 _shotHotkey?.Dispose();
                 _shotHotkey = null;
                 _shotKeyHook?.Dispose();
                 _shotKeyHook = null;
                 _trayIcon?.Dispose();
                 _trayIcon = null;
-                // 阅读器是独立顶层窗口，不随主窗自动关闭；主窗真正退出时把它们一并收掉，
-                // 否则托盘退出/关主窗后进程会被残留的阅读器窗口挂住。隐藏到托盘时不会触发 Closed。
-                var readers = new List<Window>();
-                foreach (Window w in Application.Current.Windows)
-                    if (w is ReaderWindow && !ReferenceEquals(w, this)) readers.Add(w);
-                foreach (var reader in readers)
-                {
-                    try { reader.Close(); } catch { }
-                }
                 SaveAllState();
                 // 插件先落盘并关掉自己登记过的窗口，再刷宿主自己的防抖写盘
                 Plugins.PluginHost.Instance.Shutdown();
@@ -67,6 +56,8 @@ namespace wxd.files.wpf
             RebuildCmdActionButtons();
             RebuildPluginButtons();
             EqualizeActionWidths();
+            // 用户在「调整插件显示顺序」里保存后，顶栏按钮立即重排，不用重启
+            Plugins.PluginHost.Instance.OrderChanged += RebuildPluginButtons;
         }
 
         /// <summary>启动首屏异步初始化窗格：逐个创建并等待目录列表加载完成，中间让出 UI 线程驱动启动动画。</summary>
@@ -206,11 +197,11 @@ namespace wxd.files.wpf
             AppStateStore.Save();
         }
 
-        /// <summary>五个动作按钮统一宽度 = max(文字宽 + 24, 84)，对应 WinForms FitWidth(text, 84)。</summary>
+        /// <summary>动作按钮统一宽度 = max(文字宽 + 24, 84)，对应 WinForms FitWidth(text, 84)。</summary>
         private void EqualizeActionWidths()
         {
-            string[] texts = { "阅读器", "文本比对", "工具箱", "数据库", "笔记" };
-            Button[] buttons = { btnReader, btnCompare, btnToolbox, btnDatabase, btnNotes };
+            string[] texts = { "文本比对" };
+            Button[] buttons = { btnCompare };
             var typeface = new Typeface(Theme.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
             double max = 84;
             foreach (var t in texts)
@@ -346,80 +337,8 @@ namespace wxd.files.wpf
 
         // ============ 独立窗口入口（尚未移植，先明确反馈） ============
 
-        private void OnOpenReader(object sender, RoutedEventArgs e)
-        {
-            var lastDir = CsvSettings.CsvReaderLastDirectory;
-            var dlg = new Microsoft.Win32.OpenFolderDialog
-            {
-                Title = "选择包含CSV/Excel文件的目录",
-                Multiselect = false
-            };
-            if (!string.IsNullOrEmpty(lastDir) && System.IO.Directory.Exists(lastDir))
-                dlg.InitialDirectory = lastDir;
-            if (dlg.ShowDialog(this) != true) return;
-            var dir = dlg.FolderName;
-            if (string.IsNullOrEmpty(dir) || !System.IO.Directory.Exists(dir)) return;
-            CsvSettings.CsvReaderLastDirectory = dir;
-            try
-            {
-                ReaderWindow.Show(this, dir);
-            }
-            catch (Exception ex)
-            {
-                Toast.ShowToast("打开阅读器失败：" + ex.Message, ToastKind.Error, 5000);
-            }
-        }
-
         private void OnCompareText(object sender, RoutedEventArgs e)
             => Toast.ShowToast("文本比对窗口（WPF 版）待接入", ToastKind.Info, 1600);
-
-        private void OnOpenToolbox(object sender, RoutedEventArgs e)
-        {
-            if (_toolboxWindow != null)
-            {
-                if (_toolboxWindow.WindowState == WindowState.Minimized)
-                    _toolboxWindow.WindowState = WindowState.Normal;
-                _toolboxWindow.Activate();
-                return;
-            }
-            var win = new ToolboxWindow();
-            win.Closed += (_, _) => { if (ReferenceEquals(_toolboxWindow, win)) _toolboxWindow = null; };
-            _toolboxWindow = win;
-            // 主窗收起到托盘时不能当 Owner，否则从托盘菜单打开的工具箱会跟着被隐藏
-            if (IsVisible) win.Owner = this;
-            win.Show();
-        }
-
-        private void OnOpenNotes(object sender, RoutedEventArgs e)
-        {
-            if (_noteWindow != null)
-            {
-                if (_noteWindow.WindowState == WindowState.Minimized)
-                    _noteWindow.WindowState = WindowState.Normal;
-                _noteWindow.Activate();
-                return;
-            }
-            var win = new NoteWindow();
-            win.Closed += (_, _) => { if (ReferenceEquals(_noteWindow, win)) _noteWindow = null; };
-            _noteWindow = win;
-            win.Show();
-        }
-
-        private void OnOpenDatabase(object sender, RoutedEventArgs e)
-        {
-            if (_dbWindow != null)
-            {
-                if (_dbWindow.WindowState == WindowState.Minimized)
-                    _dbWindow.WindowState = WindowState.Normal;
-                _dbWindow.Activate();
-                return;
-            }
-            var win = new DbWindow();
-            win.Closed += (_, _) => { if (ReferenceEquals(_dbWindow, win)) _dbWindow = null; };
-            _dbWindow = win;
-            if (IsVisible) win.Owner = this;
-            win.Show();
-        }
 
         private void OnOpenSettings(object sender, RoutedEventArgs e)
         {
@@ -447,11 +366,7 @@ namespace wxd.files.wpf
                 try
                 {
                     _trayIcon = new TrayIcon(this, ShowMainWindow,
-                        () => OnOpenReader(this, new RoutedEventArgs()),
                         () => OnCompareText(this, new RoutedEventArgs()),
-                        () => OnOpenToolbox(this, new RoutedEventArgs()),
-                        () => OnOpenDatabase(this, new RoutedEventArgs()),
-                        () => OnOpenNotes(this, new RoutedEventArgs()),
                         StartShot,
                         ExitFromTray);
                 }
@@ -529,18 +444,51 @@ namespace wxd.files.wpf
 
         /// <summary>
         /// 顶栏插件按钮。顶栏点击不注入任何上下文——插件需要目录时自行弹选择框，
-        /// 这与内置的阅读器/日志分析按钮当前行为一致。
+        /// 这与内置的阅读器按钮当前行为一致。
+        /// 贡献带 <c>Group</c> 时按组收成一个下拉按钮（口径同自定义命令的分组），
+        /// 否则逐个渲染成独立按钮——工具插件都归在「工具」组里，装六个也不会把顶栏撑满。
         /// </summary>
         private void RebuildPluginButtons()
         {
             pluginPanel.Children.Clear();
-            foreach (var contribution in Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton))
+            var contributions = Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton);
+
+            foreach (var contribution in contributions.Where(c => string.IsNullOrWhiteSpace(c.Group)))
+                pluginPanel.Children.Add(MakePluginButton(contribution));
+
+            foreach (var group in contributions.Where(c => !string.IsNullOrWhiteSpace(c.Group))
+                                               .GroupBy(c => c.Group!, StringComparer.Ordinal))
             {
-                var btn = MakeCommandButton(contribution.Title, ParseCommandColor(contribution.ButtonColor), contribution.Tooltip);
-                var captured = contribution;
-                btn.Click += (_, _) => Plugins.PluginInvoker.Launch(captured, BuildGlobalPluginContext(Plugins.UiSlot.TopBarButton));
+                var items = group.ToList();
+                var btn = MakeCommandButton(group.Key + " \u25BE",
+                    ParseCommandColor(items[0].ButtonColor),
+                    string.Join("\n", items.Select(c => c.Title)));
+                btn.Click += (_, _) => ShowPluginGroupMenu(btn, items);
                 pluginPanel.Children.Add(btn);
             }
+        }
+
+        private Button MakePluginButton(Plugins.PluginUiContribution contribution)
+        {
+            var btn = MakeCommandButton(contribution.Title, ParseCommandColor(contribution.ButtonColor), contribution.Tooltip);
+            var captured = contribution;
+            btn.Click += (_, _) => Plugins.PluginInvoker.Launch(captured, BuildGlobalPluginContext(Plugins.UiSlot.TopBarButton));
+            return btn;
+        }
+
+        private void ShowPluginGroupMenu(Button btn, List<Plugins.PluginUiContribution> items)
+        {
+            var menu = new ContextMenu
+            {
+                PlacementTarget = btn,
+                Placement = PlacementMode.Bottom,
+                HorizontalOffset = 0,
+                VerticalOffset = 0
+            };
+            foreach (var contribution in items)
+                menu.Items.Add(Plugins.PluginInvoker.MakeMenuItem(contribution,
+                    () => BuildGlobalPluginContext(Plugins.UiSlot.TopBarButton)));
+            menu.IsOpen = true;
         }
 
         /// <summary>全局槽位的上下文：只带 Owner，不带目录与选中项。</summary>

@@ -10,21 +10,35 @@ using System.Threading.Tasks;
 namespace wxd.files.wpf.Plugins.Store;
 
 /// <summary>
-/// 仓库客户端：拉索引、下载插件包、校验。
-/// 本地路径与 http(s) 地址走同一套流程，只差传输层——所以先在本地目录把商店跑通，
-/// 将来换成 Gitee/GitHub 的 raw 地址时不用改代码。
+/// 仓库客户端：解析仓库源、拉索引、下载整包。
+///
+/// 仓库就是「一个 plugins.json + 一个 plugins.zip」：索引描述有哪些插件，整包是这些插件的 dll 与清单汇总。
+/// 源有三种：Release 附件（双镜像，口径同主程序更新）、随主程序附带的本地文件、用户自定义的 http(s)/本地地址。
+/// 三者走同一套流程，只差传输层。
 /// </summary>
 internal sealed class PluginStoreClient
 {
+    public const string CatalogAssetName = "plugins.json";
+    public const string BundleAssetName = "plugins.zip";
+
+    /// <summary>发布镜像：Gitee 在前（国内直连快），GitHub 兜底。公开仓库读接口无需 token。</summary>
+    private static readonly (string Name, string LatestApi)[] Mirrors =
+    {
+        ("Gitee", "https://gitee.com/api/v5/repos/wxd-gaming/wxd.files.winforms/releases/latest"),
+        ("GitHub", "https://api.github.com/repos/wxd-gaming/wxd.files.winforms/releases/latest"),
+    };
+
     /// <summary>
     /// GitHub 不带 User-Agent 一律返回 403（主程序 UpdateHelper 已踩过），Gitee 不挑，统一带上。
-    /// 超时取 30 秒：商店是用户主动打开的界面，等得起；启动静默检查靠多源兜底，不靠长超时。
+    /// 查索引用短超时（断网时商店要马上给结论），下载整包用长超时。
     /// </summary>
-    private static readonly HttpClient Http = CreateHttpClient();
+    private static readonly HttpClient Api = CreateHttpClient(TimeSpan.FromSeconds(15));
 
-    private static HttpClient CreateHttpClient()
+    private static readonly HttpClient Download = CreateHttpClient(TimeSpan.FromMinutes(5));
+
+    private static HttpClient CreateHttpClient(TimeSpan timeout)
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var client = new HttpClient { Timeout = timeout };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("wxd.files.winforms");
         return client;
     }
@@ -36,53 +50,78 @@ internal sealed class PluginStoreClient
         AllowTrailingCommas = true,
     };
 
-    /// <summary>默认索引位置：程序目录下的 plugin-repo/catalog.json。</summary>
-    public static string DefaultCatalogSource
-        => Path.Combine(AppContext.BaseDirectory, "plugin-repo", "catalog.json");
+    private readonly StoreSource _source;
 
-    private readonly string _source;
+    public PluginStoreClient(StoreSource source) => _source = source;
 
-    public PluginStoreClient(string? catalogSource)
-        => _source = string.IsNullOrWhiteSpace(catalogSource) ? DefaultCatalogSource : catalogSource.Trim();
+    public StoreSource Source => _source;
 
-    /// <summary>当前索引地址（已补默认值）。</summary>
-    public string Source => _source;
+    /// <summary>随主程序附带的索引位置：程序目录下的 plugins.json（离线种子）。</summary>
+    public static string LocalCatalogPath => Path.Combine(AppContext.BaseDirectory, CatalogAssetName);
 
-    public bool IsRemote => IsHttp(_source);
-
-    /// <summary>来源展示名：商店状态栏与安装记录用。</summary>
-    public string SourceName
+    /// <summary>
+    /// 查各镜像的最新 Release，取里面的 plugins.json 与 plugins.zip 附件作为仓库源。
+    /// 某个镜像不可用或没挂附件就跳过，不影响其它镜像。
+    /// </summary>
+    public static async Task<List<StoreSource>> ResolveReleaseSourcesAsync(string? mirror = null, CancellationToken ct = default)
     {
-        get
+        var list = new List<StoreSource>();
+
+        foreach (var (name, api) in Mirrors)
         {
-            if (!IsRemote) return "本地仓库";
+            if (mirror != null && !string.Equals(mirror, name, StringComparison.OrdinalIgnoreCase)) continue;
+
             try
             {
-                string host = new Uri(_source).Host.ToLowerInvariant();
-                if (host.Contains("gitee")) return "Gitee";
-                if (host.Contains("github")) return "GitHub";
-                return host;
+                string json = await Api.GetStringAsync(api, ct).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(json);
+
+                if (!doc.RootElement.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
+                {
+                    PluginLog.Write($"镜像 {name} 的最新 Release 没有附件列表");
+                    continue;
+                }
+
+                string? catalog = null;
+                string? bundle = null;
+                foreach (var asset in assets.EnumerateArray())
+                {
+                    string assetName = asset.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "" : "";
+                    string? url = asset.TryGetProperty("browser_download_url", out var urlProp) ? urlProp.GetString() : null;
+                    if (string.IsNullOrEmpty(url)) continue;
+
+                    if (string.Equals(assetName, CatalogAssetName, StringComparison.OrdinalIgnoreCase)) catalog = url;
+                    else if (string.Equals(assetName, BundleAssetName, StringComparison.OrdinalIgnoreCase)) bundle = url;
+                }
+
+                if (catalog == null)
+                {
+                    PluginLog.Write($"镜像 {name} 的最新 Release 里没有 {CatalogAssetName}");
+                    continue;
+                }
+
+                list.Add(new StoreSource { Name = name, CatalogUrl = catalog, BundleUrl = bundle ?? "" });
             }
-            catch
+            catch (Exception ex)
             {
-                return "远程仓库";
+                PluginLog.Write($"镜像 {name} 不可用：{ex.Message}");
             }
         }
+
+        return list;
     }
 
     /// <summary>拉取索引。失败时抛异常，由调用方转成提示。</summary>
     public async Task<CatalogIndex> FetchCatalogAsync(CancellationToken ct = default)
     {
         string json;
-        if (IsRemote)
+        if (_source.IsRemote)
         {
-            // raw 地址走 CDN：索引更新后短时间内可能还拿到旧版，加时间戳绕过缓存
-            string url = _source + (_source.Contains('?') ? "&t=" : "?t=") + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            json = await Http.GetStringAsync(url, ct).ConfigureAwait(false);
+            json = await Api.GetStringAsync(_source.CatalogUrl, ct).ConfigureAwait(false);
         }
         else
         {
-            string path = ResolveLocalPath(_source);
+            string path = ResolveLocalPath(_source.CatalogUrl);
             if (!File.Exists(path)) throw new FileNotFoundException($"仓库索引不存在：{path}", path);
             json = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
         }
@@ -94,26 +133,23 @@ internal sealed class PluginStoreClient
     }
 
     /// <summary>
-    /// 下载插件包到指定文件，返回下载后的实际字节数。
+    /// 下载整包到指定文件，返回下载后的实际字节数。
     /// 进度用 Action&lt;int&gt; 而不是 Progress&lt;T&gt;：后者会合并回调，进度条会跳过中间值。
     /// </summary>
-    public async Task<long> DownloadPackageAsync(
-        CatalogEntry entry,
+    public async Task<long> DownloadBundleAsync(
+        CatalogIndex index,
         string destFile,
         Action<int>? onProgress = null,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(entry.DownloadUrl))
-            throw new InvalidDataException($"「{entry.Name}」在仓库里没有下载地址");
+        string url = ResolveBundleUrl(index);
 
         string? dir = Path.GetDirectoryName(destFile);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-        string url = ResolveAgainstCatalog(entry.DownloadUrl);
-
         if (IsHttp(url))
         {
-            using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var response = await Download.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             long total = response.Content.Headers.ContentLength ?? -1;
             await using var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -132,7 +168,7 @@ internal sealed class PluginStoreClient
         else
         {
             string local = ResolveLocalPath(url);
-            if (!File.Exists(local)) throw new FileNotFoundException($"仓库里找不到插件包：{local}", local);
+            if (!File.Exists(local)) throw new FileNotFoundException($"找不到插件整包：{local}", local);
             onProgress?.Invoke(0);
             File.Copy(local, destFile, overwrite: true);
         }
@@ -140,7 +176,7 @@ internal sealed class PluginStoreClient
         onProgress?.Invoke(100);
 
         var info = new FileInfo(destFile);
-        if (!info.Exists || info.Length == 0) throw new InvalidDataException("下载的插件包为空");
+        if (!info.Exists || info.Length == 0) throw new InvalidDataException("下载的插件整包为空");
         return info.Length;
     }
 
@@ -150,8 +186,8 @@ internal sealed class PluginStoreClient
         if (string.IsNullOrWhiteSpace(iconUrl)) return null;
         try
         {
-            string url = ResolveAgainstCatalog(iconUrl);
-            if (IsHttp(url)) return await Http.GetByteArrayAsync(url, ct).ConfigureAwait(false);
+            string url = ResolveAgainst(_source.CatalogUrl, iconUrl);
+            if (IsHttp(url)) return await Api.GetByteArrayAsync(url, ct).ConfigureAwait(false);
 
             string local = ResolveLocalPath(url);
             return File.Exists(local) ? await File.ReadAllBytesAsync(local, ct).ConfigureAwait(false) : null;
@@ -160,6 +196,15 @@ internal sealed class PluginStoreClient
         {
             return null;
         }
+    }
+
+    /// <summary>整包地址：源里带了就用源的，否则按索引里的 Bundle.File 相对索引地址解析。</summary>
+    public string ResolveBundleUrl(CatalogIndex index)
+    {
+        if (!string.IsNullOrWhiteSpace(_source.BundleUrl)) return _source.BundleUrl;
+
+        string file = string.IsNullOrWhiteSpace(index.Bundle?.File) ? BundleAssetName : index.Bundle!.File;
+        return ResolveAgainst(_source.CatalogUrl, file);
     }
 
     /// <summary>
@@ -176,20 +221,29 @@ internal sealed class PluginStoreClient
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
-    /// <summary>把包地址按索引所在位置解析成绝对地址。</summary>
-    private string ResolveAgainstCatalog(string relativeOrAbsolute)
+    /// <summary>与主程序更新同一口径：32 位十六进制才算有效 MD5。</summary>
+    public static bool IsValidMd5(string? md5)
+    {
+        if (string.IsNullOrEmpty(md5) || md5.Length != 32) return false;
+        foreach (char ch in md5)
+            if (!Uri.IsHexDigit(ch)) return false;
+        return true;
+    }
+
+    /// <summary>把相对地址按索引所在位置解析成绝对地址。</summary>
+    private static string ResolveAgainst(string catalogUrl, string relativeOrAbsolute)
     {
         if (IsHttp(relativeOrAbsolute)) return relativeOrAbsolute;
         if (Path.IsPathRooted(relativeOrAbsolute)) return relativeOrAbsolute;
 
-        if (IsRemote)
+        if (IsHttp(catalogUrl))
         {
-            int slash = _source.LastIndexOf('/');
-            string baseUrl = slash > 0 ? _source[..(slash + 1)] : _source + "/";
+            int slash = catalogUrl.LastIndexOf('/');
+            string baseUrl = slash > 0 ? catalogUrl[..(slash + 1)] : catalogUrl + "/";
             return baseUrl + relativeOrAbsolute.Replace('\\', '/');
         }
 
-        string catalogDir = Path.GetDirectoryName(ResolveLocalPath(_source)) ?? AppContext.BaseDirectory;
+        string catalogDir = Path.GetDirectoryName(ResolveLocalPath(catalogUrl)) ?? AppContext.BaseDirectory;
         return Path.Combine(catalogDir, relativeOrAbsolute);
     }
 

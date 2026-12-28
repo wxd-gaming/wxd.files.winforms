@@ -197,8 +197,6 @@
                     <!-- 插件注入区（PerPane 作用域）：每窗格一份实例，点击时注入当前目录与选中项 -->
                     <StackPanel Grid.Column="2" x:Name="pluginBar" Orientation="Horizontal"
                                 VerticalAlignment="Center" Margin="8,0,0,0" />
-                    <Button Grid.Column="3" Content="阅读器" Style="{StaticResource TkButton}"
-                            Margin="8,0,0,0" Click="OnOpenReader" />
                     <Button Grid.Column="4" Content="&#x00B7;&#x00B7;&#x00B7;"
                             Style="{StaticResource TkGhostButton}" Padding="6,2" MinWidth="34"
                             Margin="6,0,0,0" Click="OnMore" />

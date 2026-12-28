@@ -1,0 +1,12 @@
+{
+  "Id": "tool-cron",
+  "Name": "Cron 工具",
+  "Version": "1.0.0",
+  "Description": "Cron 表达式解析与可视化生成，支持标准 / Quartz / Spring 三套规范",
+  "Author": "wxd-gaming",
+  "EntryAssembly": "wxd.files.wpf.Plugin.Tool.Cron.dll",
+  "EntryType": "wxd.files.wpf.Plugin.Tool.Cron.CronToolPlugin",
+  "ApiVersion": 1,
+  "Enabled": true,
+  "BuiltIn": false
+}

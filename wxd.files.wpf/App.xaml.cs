@@ -15,6 +15,73 @@ namespace wxd.files.wpf
     {
         private int _handlingFatal;
 
+        /// <summary>
+        /// 查询构建器黑盒自检入口。这个自检整体就是数据库查询构建器的界面驱动，
+        /// 数据库迁成插件后它跟着进了插件程序集——宿主不引用插件，按类型全名反射调用。
+        /// </summary>
+        private static void RunPluginUiSelfTest(string? dir)
+        {
+            bool loaded = Plugins.PluginHost.Instance.Results.Any(r => r.IsLoaded
+                && string.Equals(r.Manifest?.Id, "database", StringComparison.OrdinalIgnoreCase));
+            if (!loaded)
+            {
+                Console.WriteLine("数据库插件未安装，无法运行 --ui-selftest：先在插件商店安装「数据库」再试。");
+                return;
+            }
+
+            Type? type = null;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                type = asm.GetType("wxd.files.wpf.UiBlackBoxSelfTest", throwOnError: false);
+                if (type != null) break;
+            }
+
+            var run = type?.GetMethod("Run",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            if (run == null)
+            {
+                Console.WriteLine("数据库插件里没有找到 UiBlackBoxSelfTest.Run。");
+                return;
+            }
+
+            if (run.Invoke(null, new object?[] { dir }) is string report && !string.IsNullOrEmpty(report))
+                Console.WriteLine("报告: " + report);
+        }
+
+        /// <summary>
+        /// 数据库实时验收入口。数据库已迁为插件（database），自检类型在插件程序集里，
+        /// 宿主不引用插件——按类型全名反射找到后调用；插件没装或找不到入口就提示并返回。
+        /// </summary>
+        private static async Task RunPluginDbAcceptanceAsync(string? dir, string host, int port,
+            string user, string password, string database)
+        {
+            bool loaded = Plugins.PluginHost.Instance.Results.Any(r => r.IsLoaded
+                && string.Equals(r.Manifest?.Id, "database", StringComparison.OrdinalIgnoreCase));
+            if (!loaded)
+            {
+                Console.WriteLine("数据库插件未安装，无法运行 --db-acceptance：先在插件商店安装「数据库」再试。");
+                return;
+            }
+
+            Type? type = null;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                type = asm.GetType("wxd.files.wpf.DbLiveAcceptanceSelfTest", throwOnError: false);
+                if (type != null) break;
+            }
+
+            var run = type?.GetMethod("RunAsync",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            if (run == null)
+            {
+                Console.WriteLine("数据库插件里没有找到 DbLiveAcceptanceSelfTest.RunAsync。");
+                return;
+            }
+
+            object? result = run.Invoke(null, new object?[] { dir, host, port, user, password, database });
+            if (result is Task task) await task;
+        }
+
         protected override async void OnStartup(StartupEventArgs e)
         {
             EnsureWritableTemp();
@@ -52,7 +119,8 @@ namespace wxd.files.wpf
                 ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
                 Theme.Initialize();
                 AppBackground.Initialize();
-                UiBlackBoxSelfTest.Run(dir);
+                Plugins.PluginHost.Instance.LoadAll(); // 自检要用的类型在插件程序集里，先把插件加载起来
+                RunPluginUiSelfTest(dir);
                 Shutdown();
                 return;
             }
@@ -66,6 +134,7 @@ namespace wxd.files.wpf
                 Theme.Initialize();
                 AppBackground.Initialize();
                 // 自检分支在主流程之前就返回，这里得自己把插件加载起来
+                Plugins.Store.PluginStoreService.Instance.MigrateLegacyPlugins();
                 Plugins.Store.PluginStoreService.Instance.ApplyPending();
                 Plugins.PluginHost.Instance.LoadAll();
                 await UiAcceptanceSelfTest.RunAsync(dir);
@@ -73,21 +142,51 @@ namespace wxd.files.wpf
                 return;
             }
 
-            // 插件商店端到端自检：会临时改动 plugins/ 与 plugin-repo/，必须在构建输出的临时副本里跑
+            // 插件商店端到端自检：会临时改动 .wxd-work 下的插件目录、商店配置与一个临时仓库，
+            // 必须在构建输出的临时副本里跑；加 --keep-pending 保留待生效记录供 --apply-pending 二次验证
             for (int i = 0; i < argv.Length; i++)
             {
                 if (!argv[i].Equals("--plugin-store-selftest", StringComparison.OrdinalIgnoreCase)) continue;
                 string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
                 bool applyOnly = argv.Any(a => a.Equals("--apply-pending", StringComparison.OrdinalIgnoreCase));
+                bool keepPending = argv.Any(a => a.Equals("--keep-pending", StringComparison.OrdinalIgnoreCase));
                 ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
                 Theme.Initialize();
                 AppBackground.Initialize();
-                Environment.ExitCode = await Plugins.Store.PluginStoreSelfTest.RunAsync(dir, applyOnly);
+                Environment.ExitCode = await Plugins.Store.PluginStoreSelfTest.RunAsync(dir, applyOnly, keepPending);
                 Shutdown();
                 return;
             }
 
-            // 数据库实时验收：连真实 MariaDB / MySQL 走会话层与数据库窗口/对话框，跑完直接退出
+            // 零引用（约定模式）插件自检：会临时造几个插件目录并写示例插件的存储目录，
+            // 要在构建输出的副本里跑，不要在正式安装目录跑
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--plugin-convention-selftest", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                Environment.ExitCode = Plugins.PluginConventionSelfTest.Run(dir);
+                Shutdown();
+                return;
+            }
+
+            // 插件显示顺序自检：顺序文件被重定向到自检目录，不碰用户真实的 plugin-order.json
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--plugin-order-selftest", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                Environment.ExitCode = Plugins.PluginOrderSelfTest.Run(dir);
+                Shutdown();
+                return;
+            }
+
+            // 数据库实时验收：连真实 MariaDB / MySQL 走会话层与数据库窗口/对话框，跑完直接退出。
+            // 数据库已迁为插件（database），自检类型在插件程序集里：宿主不引用插件，按类型全名反射调用。
             for (int i = 0; i < argv.Length; i++)
             {
                 if (!argv[i].Equals("--db-acceptance", StringComparison.OrdinalIgnoreCase)) continue;
@@ -100,7 +199,8 @@ namespace wxd.files.wpf
                 ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
                 Theme.Initialize();
                 AppBackground.Initialize();
-                await DbLiveAcceptanceSelfTest.RunAsync(dir, host, port, user, password, database);
+                Plugins.PluginHost.Instance.LoadAll(); // 自检要用的类型在插件程序集里，先把插件加载起来
+                await RunPluginDbAcceptanceAsync(dir, host, port, user, password, database);
                 Shutdown();
                 return;
             }
@@ -124,6 +224,9 @@ namespace wxd.files.wpf
             // settings.json 是整文件读改写，同目录双开会互相覆盖，所以仍然只允许一个实例
             if (!SingleInstanceGuard.TryAcquire())
             {
+                // 重启流程里最容易踩到这一支：新实例比旧进程早到一步抢锁失败，唤起信号发给正在退出的旧实例，
+                // 然后自己悄悄退出——用户看到的就是「点了重启，窗口关了，程序没起来」。留一行日志便于定位。
+                Plugins.PluginLog.Write("启动被单实例锁挡住：已有同目录实例在运行，本次启动放弃");
                 if (!SingleInstanceGuard.SignalRunningInstance())
                     MessageBox.Show(
                         "同一目录已经有一个实例在运行，但没能唤起它的窗口。\n\n" +
@@ -143,7 +246,9 @@ namespace wxd.files.wpf
 
             // 插件在主窗创建前加载完：窗格与顶栏构造时就要拿到全部 UI 贡献。
             // 单个插件加载失败只记诊断（见 PluginHost），不会中断启动。
-            // 先把上次登记的更新/卸载落到磁盘——此刻插件程序集还没加载，目录可以自由替换。
+            // 先把旧 plugins/ 搬进 .wxd-work/plugins，再把上次登记的更新/卸载落到磁盘——
+            // 此刻插件程序集还没加载，目录可以自由替换。
+            Plugins.Store.PluginStoreService.Instance.MigrateLegacyPlugins();
             Plugins.Store.PluginStoreService.Instance.ApplyPending();
             Plugins.PluginHost.Instance.LoadAll();
 

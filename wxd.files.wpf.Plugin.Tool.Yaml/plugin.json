@@ -1,0 +1,12 @@
+{
+  "Id": "tool-yaml",
+  "Name": "YAML 工具",
+  "Version": "1.0.0",
+  "Description": "YAML ↔ JSON 互转与 YAML 语法校验",
+  "Author": "wxd-gaming",
+  "EntryAssembly": "wxd.files.wpf.Plugin.Tool.Yaml.dll",
+  "EntryType": "wxd.files.wpf.Plugin.Tool.Yaml.YamlToolPlugin",
+  "ApiVersion": 1,
+  "Enabled": true,
+  "BuiltIn": false
+}

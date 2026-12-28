@@ -1,0 +1,12 @@
+{
+  "category": "文件与日志",
+  "tags": [
+    "日志",
+    "搜索",
+    "大文件",
+    "文本",
+    "log"
+  ],
+  "releaseNotes": "递归扫描文本文件并分页阅读，支持多关键字搜索与命中定位。",
+  "defaultInstall": false
+}

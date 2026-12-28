@@ -1171,12 +1171,23 @@ namespace wxd.files.wpf
 
         // ==================== 保存档 ====================
 
+        /// <summary>存档放在插件自己的存储目录里（.wxd-work\plugins\tool-http\）。</summary>
         private static string SavedFilePath
         {
             get
             {
-                try { return Path.Combine(AppContext.BaseDirectory, ".wxd-work", "http-requests.json"); }
+                try { return Host.Services.Storage.Resolve("http-requests.json"); }
                 catch { return Path.Combine(Path.GetTempPath(), "wxd-http-requests.json"); }
+            }
+        }
+
+        /// <summary>工具箱时代存档放在宿主的 .wxd-work\http-requests.json，插件化后首次启动时迁过来。</summary>
+        private static string LegacySavedFilePath
+        {
+            get
+            {
+                try { return Path.Combine(AppContext.BaseDirectory, ".wxd-work", "http-requests.json"); }
+                catch { return ""; }
             }
         }
 
@@ -1185,6 +1196,17 @@ namespace wxd.files.wpf
             try
             {
                 string file = SavedFilePath;
+                if (!File.Exists(file))
+                {
+                    string legacy = LegacySavedFilePath;
+                    if (!string.IsNullOrEmpty(legacy) && File.Exists(legacy))
+                    {
+                        _saved.AddRange(HttpToolEngine.DeserializeRequests(File.ReadAllText(legacy)));
+                        PersistSaved();   // 迁到插件目录；旧文件保留不动，卸载插件不丢数据
+                        RefreshSavedList();
+                        return;
+                    }
+                }
                 if (File.Exists(file))
                     _saved.AddRange(HttpToolEngine.DeserializeRequests(File.ReadAllText(file)));
             }

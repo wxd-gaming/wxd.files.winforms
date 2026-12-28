@@ -18,7 +18,8 @@ namespace wxd.files.wpf;
 internal sealed class PluginDetailWindow : Window
 {
     private readonly PluginStoreWindow.Row _row;
-    private readonly PluginStoreClient? _client;
+    private readonly CatalogIndex? _index;
+    private readonly StoreSource? _source;
 
     private readonly TextBlock _status = new();
     private readonly ThemeProgressBar _progress = new();
@@ -31,10 +32,11 @@ internal sealed class PluginDetailWindow : Window
 
     private bool _busy;
 
-    public PluginDetailWindow(PluginStoreWindow.Row row, PluginStoreClient? client)
+    public PluginDetailWindow(PluginStoreWindow.Row row, CatalogIndex? index, StoreSource? source)
     {
         _row = row;
-        _client = client;
+        _index = index;
+        _source = source;
 
         // 页眉图标的绑定靠它；其余文本直接取 row，不走绑定
         DataContext = row;
@@ -135,7 +137,9 @@ internal sealed class PluginDetailWindow : Window
         _status.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
         _status.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
         _status.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
-        _status.Text = "已加载的插件不能在运行期替换或删除：更新与卸载会登记为待生效，重启后生效。";
+        _status.Text = row.Required
+            ? "基础组件：随主程序附带、宿主强依赖，不可卸载或禁用（可以更新）。"
+            : "已加载的插件不能在运行期替换或删除：更新与卸载会登记为待生效，重启后生效。";
         Grid.SetColumn(_status, 0);
 
         _progress.Width = 160;
@@ -180,6 +184,10 @@ internal sealed class PluginDetailWindow : Window
         if (!string.IsNullOrEmpty(row.Description))
             bodyStack.Children.Add(MakeParagraph(row.Description));
 
+        if (row.Entry != null && !string.IsNullOrEmpty(row.BundleText))
+            bodyStack.Children.Add(MakeParagraph(
+                $"安装或更新会先把{row.BundleText}下载到临时目录并校验，通过后再复制进 .wxd-work\\plugins。"));
+
         if (!string.IsNullOrEmpty(row.ReleaseNotes))
         {
             bodyStack.Children.Add(MakeCaption("更新内容"));
@@ -216,7 +224,7 @@ internal sealed class PluginDetailWindow : Window
         meta.Append($"版本 {_row.Version}");
         if (!string.IsNullOrEmpty(_row.Author)) meta.Append($"  ·  {_row.Author}");
         meta.Append($"  ·  {_row.Category}");
-        if (!string.IsNullOrEmpty(_row.SizeText)) meta.Append($"  ·  {_row.SizeText}");
+        if (!string.IsNullOrEmpty(_row.BundleText)) meta.Append($"  ·  {_row.BundleText}");
         if (!string.IsNullOrEmpty(_row.UpdatedAt)) meta.Append($"  ·  {_row.UpdatedAt}");
         if (!string.IsNullOrEmpty(_row.SourceText)) meta.Append($"  ·  来源 {_row.SourceText}");
         meta.Append($"  ·  {_row.StateText}");
@@ -250,11 +258,16 @@ internal sealed class PluginDetailWindow : Window
 
     private void ApplyButtonStates()
     {
-        bool hasClient = _client != null && !_busy;
-        _btnInstall.IsEnabled = _row.Entry != null && _row.Installed == null && hasClient;
-        _btnUpdate.IsEnabled = _row.Entry != null && _row.UpdateAvailable && hasClient;
-        _btnUninstall.IsEnabled = _row.Installed != null && !_busy;
-        _btnToggle.IsEnabled = _row.Installed != null && !_busy;
+        bool hasSource = _index != null && _source != null && !_busy;
+        // 基础组件随主程序附带、宿主强依赖：只留「更新」，不给卸载与禁用
+        bool manageable = _row.Installed != null && !_busy && !_row.Required;
+
+        _btnInstall.IsEnabled = _row.Entry != null && _row.Installed == null && hasSource;
+        _btnUpdate.IsEnabled = _row.Entry != null && _row.UpdateAvailable && hasSource;
+        _btnUninstall.IsEnabled = manageable;
+        _btnToggle.IsEnabled = manageable;
+        _btnUninstall.Visibility = _row.Required ? Visibility.Collapsed : Visibility.Visible;
+        _btnToggle.Visibility = _row.Required ? Visibility.Collapsed : Visibility.Visible;
         _btnOpenDir.IsEnabled = _row.Installed != null;
         _btnHomepage.IsEnabled = !string.IsNullOrEmpty(_row.Homepage);
         _btnToggle.Content = _row.Enabled ? "禁用" : "启用";
@@ -264,7 +277,7 @@ internal sealed class PluginDetailWindow : Window
 
     private async void OnInstallOrUpdate()
     {
-        if (_row.Entry == null || _client == null || _busy) return;
+        if (_row.Entry == null || _index == null || _source == null || _busy) return;
 
         _busy = true;
         ApplyButtonStates();
@@ -273,14 +286,7 @@ internal sealed class PluginDetailWindow : Window
             _status.Text = $"正在下载 {_row.Name}…";
             _progress.Value = 0;
 
-            var result = await PluginStoreService.Instance.InstallAsync(_row.Entry, _client, p =>
-            {
-                if (!IsLoaded) return;
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (IsLoaded) _progress.Value = p;
-                }));
-            });
+            var result = await PluginStoreService.Instance.InstallAsync(_index, _row.Entry, _source, ReportProgress);
 
             _status.Text = result.Message;
             if (!result.Ok) Alert.ShowError(this, result.Message, "安装插件");
@@ -304,9 +310,32 @@ internal sealed class PluginDetailWindow : Window
         }
     }
 
+    /// <summary>
+    /// 安装进度回调。服务内部用了 ConfigureAwait(false)，回调很可能来自后台线程，
+    /// 而 IsLoaded 这类 UI 成员只能在 UI 线程读——先判线程再碰 UI，窗口已关就丢弃。
+    /// </summary>
+    private void ReportProgress(int percent)
+    {
+        try
+        {
+            if (!Dispatcher.CheckAccess())
+            {
+                if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+                Dispatcher.BeginInvoke(new Action(() => ReportProgress(percent)));
+                return;
+            }
+            if (!IsLoaded) return;
+            _progress.Value = percent;
+        }
+        catch (System.Threading.Tasks.TaskCanceledException)
+        {
+            // 窗口已关闭、调度器已停：进度条不必再更新，不影响安装本身
+        }
+    }
+
     private void OnUninstall()
     {
-        if (_row.Installed == null) return;
+        if (_row.Installed == null || _row.Required) return;
 
         string message = $"确定卸载「{_row.Name}」？\n\n插件目录及其全部文件会被删除：\n{_row.Installed.Directory}"
                          + (_row.Installed.IsLoaded ? "\n\n插件本次启动已加载：会登记为待生效，重启后删除。" : "");
@@ -327,7 +356,7 @@ internal sealed class PluginDetailWindow : Window
 
     private void OnToggle()
     {
-        if (_row.Installed == null || string.IsNullOrEmpty(_row.Id)) return;
+        if (_row.Installed == null || string.IsNullOrEmpty(_row.Id) || _row.Required) return;
 
         bool enable = !_row.Enabled;
         PluginStateStore.SetEnabled(_row.Id, enable);

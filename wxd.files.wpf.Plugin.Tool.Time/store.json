@@ -1,0 +1,11 @@
+{
+  "category": "时间与调度",
+  "tags": [
+    "时间戳",
+    "时间",
+    "换算",
+    "timestamp"
+  ],
+  "releaseNotes": "从工具箱拆出的独立插件：秒/毫秒/纳秒换算、日期时间与时间戳互转。",
+  "defaultInstall": false
+}

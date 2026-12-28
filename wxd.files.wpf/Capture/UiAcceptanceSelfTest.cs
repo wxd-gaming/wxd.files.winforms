@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
@@ -22,7 +22,7 @@ namespace wxd.files.wpf
 {
     /// <summary>
     /// UI 总验收：命令行 <c>--ui-acceptance [输出目录]</c> 触发。
-    /// 依次打开主要窗口、工具箱六个页签与可离线构造的对话框/面板，做基础交互断言、
+    /// 依次打开主要窗口、已安装的工具插件与可离线构造的对话框/面板，做基础交互断言、
     /// 渲染 PNG 留档并检查画面非纯色/控件树非空；同时收集 UI 线程未处理异常。
     /// 需要真实 MySQL 会话或联网的窗口（运维对象、用户权限、进程列表、备份恢复、导入、表结构、更新记录、更新弹窗等）不在本自检内。
     /// </summary>
@@ -56,6 +56,9 @@ namespace wxd.files.wpf
                 _log.AppendLine((ok ? "  [通过] " : "  [失败] ") + what);
                 if (!ok) Failures.Add(what);
             }
+
+            /// <summary>前提不成立时记一条跳过，不计入失败（例如插件未安装时不该断言它的入口）。</summary>
+            public void Skip(string what) => _log.AppendLine("  [跳过] " + what);
 
             public void AddScreen(string name, string title, int w, int h, int visuals, int colors, double nonBg)
                 => ScreenRows.Add($"| {name} | {title} | {w}x{h} | {visuals} | {colors} | {nonBg:P1} |");
@@ -97,49 +100,6 @@ namespace wxd.files.wpf
             }
         }
 
-        private sealed class AcceptanceSchemaSource : IDbQuerySchemaSource
-        {
-            public Task<List<DbTableInfo>> GetTablesAsync(string database, CancellationToken ct)
-            {
-                var list = new List<DbTableInfo>();
-                if (string.Equals(database, "shop", StringComparison.OrdinalIgnoreCase))
-                {
-                    list.Add(new DbTableInfo { Name = "orders", TableType = "BASE TABLE" });
-                    list.Add(new DbTableInfo { Name = "users", TableType = "BASE TABLE" });
-                    list.Add(new DbTableInfo { Name = "v_order_summary", TableType = "VIEW" });
-                }
-                else if (string.Equals(database, "analytics", StringComparison.OrdinalIgnoreCase))
-                {
-                    list.Add(new DbTableInfo { Name = "events", TableType = "BASE TABLE" });
-                }
-                return Task.FromResult(list);
-            }
-
-            public Task<List<DbColumnInfo>> GetColumnsAsync(string database, string table, CancellationToken ct)
-            {
-                var list = new List<DbColumnInfo>();
-                if (string.Equals(table, "orders", StringComparison.OrdinalIgnoreCase))
-                {
-                    list.Add(new DbColumnInfo { Name = "id", ColumnType = "int", Key = "PRI" });
-                    list.Add(new DbColumnInfo { Name = "user_id", ColumnType = "int" });
-                    list.Add(new DbColumnInfo { Name = "amount", ColumnType = "decimal(10,2)", AllowNull = true });
-                    list.Add(new DbColumnInfo { Name = "status", ColumnType = "varchar(20)" });
-                }
-                else if (string.Equals(table, "users", StringComparison.OrdinalIgnoreCase))
-                {
-                    list.Add(new DbColumnInfo { Name = "id", ColumnType = "int", Key = "PRI" });
-                    list.Add(new DbColumnInfo { Name = "name", ColumnType = "varchar(64)" });
-                    list.Add(new DbColumnInfo { Name = "email", ColumnType = "varchar(128)", AllowNull = true });
-                }
-                else if (string.Equals(table, "events", StringComparison.OrdinalIgnoreCase))
-                {
-                    list.Add(new DbColumnInfo { Name = "id", ColumnType = "bigint", Key = "PRI" });
-                    list.Add(new DbColumnInfo { Name = "kind", ColumnType = "varchar(32)" });
-                }
-                return Task.FromResult(list);
-            }
-        }
-
         private static Report? _active;
 
         public static async Task<string> RunAsync(string? outDir)
@@ -158,7 +118,7 @@ namespace wxd.files.wpf
                 await RunMainAsync(r);
                 await RunReaderAsync(r, demoDir);
                 await RunLogsAsync(r, demoDir);
-                await RunToolboxAsync(r);
+                await RunToolPluginsAsync(r);
                 await RunDbWindowAsync(r);
                 await RunDbDialogsAsync(r);
                 await RunNotesAsync(r);
@@ -224,12 +184,57 @@ namespace wxd.files.wpf
 
                 int panes = FindVisuals<FilePane>(win).Count();
                 r.Check(panes >= 1, $"主窗口窗格已创建（{panes} 个）");
-                // 日志分析已迁为插件，顶栏不再有内置 btnLogs；改为断言插件贡献已注册
-                foreach (string id in new[] { "btnReader", "btnCompare", "btnToolbox", "btnDatabase", "btnNotes" })
+                // 工具箱、笔记、数据库、阅读器都已迁成插件：顶栏只剩这一个内置入口，其余由插件注入
+                foreach (string id in new[] { "btnCompare" })
                     r.Check(FindById(win, id) is Button, "顶栏入口存在：" + id);
-                r.Check(Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton)
-                            .Any(c => c.Id == "loganysis.open.topbar"),
-                        "日志分析插件已注册顶栏入口");
+                // 插件现在不预装：装了才断言它的入口，没装就跳过（商店里用户自己装）
+                bool logAnalysisLoaded = Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded
+                    && string.Equals(x.Manifest?.Id, "log-analysis", StringComparison.OrdinalIgnoreCase));
+                if (logAnalysisLoaded)
+                    r.Check(Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton)
+                                .Any(c => c.Id == "loganysis.open.topbar"),
+                            "日志分析插件已注册顶栏入口");
+                else
+                    r.Skip("日志分析插件未安装，跳过顶栏入口检查");
+                bool notesLoaded = Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded
+                    && string.Equals(x.Manifest?.Id, "notes", StringComparison.OrdinalIgnoreCase));
+                if (notesLoaded)
+                    r.Check(Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton)
+                                .Any(c => c.Id == "notes.open.topbar"),
+                            "笔记插件已注册顶栏入口");
+                else
+                    r.Skip("笔记插件未安装，跳过顶栏入口检查");
+                bool databaseLoaded = Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded
+                    && string.Equals(x.Manifest?.Id, "database", StringComparison.OrdinalIgnoreCase));
+                if (databaseLoaded)
+                    r.Check(Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton)
+                                .Any(c => c.Id == "database.open.topbar"),
+                            "数据库插件已注册顶栏入口");
+                else
+                    r.Skip("数据库插件未安装，跳过顶栏入口检查");
+                bool readerLoaded = Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded
+                    && string.Equals(x.Manifest?.Id, "reader", StringComparison.OrdinalIgnoreCase));
+                if (readerLoaded)
+                {
+                    r.Check(Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton)
+                                .Any(c => c.Id == "reader.open.topbar"),
+                            "阅读器插件已注册顶栏入口");
+                    r.Check(Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.PaneBottomButton)
+                                .Any(c => c.Id == "reader.open.pane.bottom"),
+                            "阅读器插件已注册窗格底栏按钮");
+                }
+                else
+                    r.Skip("阅读器插件未安装，跳过顶栏入口检查");
+                // 带 Group 的插件顶栏贡献收成一个下拉按钮（工具插件都归在「工具」组），不逐个渲染
+                var grouped = Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton)
+                    .Where(c => !string.IsNullOrWhiteSpace(c.Group))
+                    .ToList();
+                if (grouped.Count > 0)
+                {
+                    string groupText = grouped[0].Group + " \u25BE";
+                    bool hasGroupButton = FindVisuals<Button>(win).Any(b => (b.Content as string) == groupText);
+                    r.Check(hasGroupButton, "顶栏存在插件分组下拉：" + groupText);
+                }
                 r.Check(FindButtonByContent(win, "设置") != null, "顶栏存在「设置」按钮");
                 r.Check(FindButtonByContent(win, "命令管理") != null, "顶栏存在「命令管理」按钮");
                 r.Check(FindButtonByContent(win, "关于") != null, "顶栏存在「关于」按钮");
@@ -245,73 +250,13 @@ namespace wxd.files.wpf
             }
         }
 
-        private static async Task RunReaderAsync(Report r, string demoDir)
+        private static Task RunReaderAsync(Report r, string demoDir)
         {
+            // 阅读器已迁为插件：窗口、表格面板与全部阅读器对话框都在 wxd.files.wpf.Plugin.Reader 里，
+            // 宿主不再引用它们。装了插件才有窗口，宿主自检这里只做条件断言（见 RunMainAsync 的顶栏/底栏检查）。
             r.Section("表格阅读器 ReaderWindow");
-            ReaderWindow? win = null;
-            Window? dummyOwner = null;
-            try
-            {
-                string csv = Path.Combine(demoDir, "orders.csv");
-                // 用一个真实显示过的窗口充当 owner，验证阅读器不会被设成从属窗（否则会始终压在 owner 之上）
-                dummyOwner = new Window
-                {
-                    Width = 240,
-                    Height = 160,
-                    Left = -32000,
-                    Top = -32000,
-                    Opacity = 0,
-                    ShowInTaskbar = false,
-                    ShowActivated = false,
-                    WindowStartupLocation = WindowStartupLocation.Manual,
-                    Title = "reader-owner-probe"
-                };
-                dummyOwner.Show();
-                win = ReaderWindow.Show(dummyOwner, demoDir, csv);
-                r.Check(win.Owner == null, "阅读器为独立顶层窗口（传入 owner 也不建立从属关系）");
-                win.ShowActivated = false;
-                await WaitUntilAsync(() => win.IsLoaded && FindVisual<TablePane>(win) != null);
-                bool loaded = await WaitUntilAsync(() =>
-                {
-                    TablePane? pane = FindVisual<TablePane>(win);
-                    if (pane == null) return false;
-                    var grid = pane.FindName("gridRight") as ListView;
-                    return grid != null && grid.Items.Count > 1;
-                }, 12000);
-                r.Check(loaded, "打开 orders.csv 并加载表格数据行");
-                var tabs = win.FindName("tabs") as TabControl;
-                r.Check(tabs != null && tabs.Items.Count >= 1, $"阅读器页签已创建（{(tabs?.Items.Count ?? 0)} 个）");
-                var tree = win.FindName("tree") as TreeView;
-                r.Check(tree != null && tree.Items.Count >= 1, "左侧目录树已加载根节点");
-                await PumpAsync(300);
-                await CaptureAsync(r, win, "02-reader");
-
-                // 打开第二个文件，确认多页签切换
-                win.OpenFile(Path.Combine(demoDir, "products.csv"));
-                bool second = await WaitUntilAsync(() =>
-                {
-                    var t = win.FindName("tabs") as TabControl;
-                    if (t == null || t.Items.Count < 2) return false;
-                    if (t.SelectedItem is TabItem ti && ti.Content is TablePane p)
-                    {
-                        var grid = p.FindName("gridRight") as ListView;
-                        return grid != null && grid.Items.Count > 1;
-                    }
-                    return false;
-                }, 10000);
-                r.Check(second, "打开第二个文件生成新页签并加载数据");
-                await PumpAsync(250);
-                await CaptureAsync(r, win, "02b-reader-second-tab");
-            }
-            catch (Exception ex)
-            {
-                r.Check(false, "ReaderWindow 异常：" + ex.Message);
-            }
-            finally
-            {
-                await CloseAsync(win);
-                await CloseAsync(dummyOwner);
-            }
+            r.Skip("阅读器已迁为插件，窗口由插件提供，宿主不再验收");
+            return Task.CompletedTask;
         }
 
         private static async Task RunLogsAsync(Report r, string demoDir)
@@ -325,8 +270,12 @@ namespace wxd.files.wpf
                 var contribution = Plugins.PluginHost.Instance
                     .Contributions(Plugins.UiSlot.PaneMoreMenu)
                     .FirstOrDefault(c => c.Id == "loganysis.open.pane");
+                if (contribution == null)
+                {
+                    r.Skip("日志分析插件未安装，跳过日志分析验收");
+                    return;
+                }
                 r.Check(contribution != null, "日志分析插件已注册窗格菜单入口");
-                if (contribution == null) return;
 
                 var context = new Plugins.PluginLaunchContext
                 {
@@ -368,408 +317,195 @@ namespace wxd.files.wpf
             return null;
         }
 
-        private static async Task RunToolboxAsync(Report r)
+        /// <summary>
+        /// 工具插件验收：六个工具已拆成独立插件，默认未安装——装了哪个验哪个，没装的记一行跳过。
+        /// 走契约路径（找贡献 → PluginInvoker 调起），不引用插件程序集，同时覆盖「加载 → 注册 → 启动」整条链路。
+        /// </summary>
+        private static async Task RunToolPluginsAsync(Report r)
         {
-            r.Section("工具箱 ToolboxWindow（六个页签）");
-            ToolboxWindow? win = null;
-            try
+            r.Section("工具插件（JSON / YAML / 时间戳 / 编码 / HTTP / Cron）");
+            (string Id, string Title, string Shot)[] tools =
             {
-                win = new ToolboxWindow { ShowActivated = false };
-                win.Show();
-                await WaitUntilAsync(() => win.IsLoaded);
-                await PumpAsync(200);
-                var tabs = FindVisuals<TabControl>(win).FirstOrDefault(t => t.Items.Count == 6);
-                r.Check(tabs != null, "工具箱存在 6 个页签");
-                if (tabs == null) return;
-                string[] expected = { "JSON", "YAML", "时间戳", "编码", "HTTP", "Cron" };
-                string[] headers = tabs.Items.OfType<TabItem>().Select(t => t.Header as string ?? "").ToArray();
-                r.Check(headers.SequenceEqual(expected), "页签顺序正确：" + string.Join(" / ", headers));
+                ("tool-json.open.pane", "JSON 工具", "04-tool-json"),
+                ("tool-yaml.open.pane", "YAML 工具", "05-tool-yaml"),
+                ("tool-time.open.pane", "时间戳工具", "06-tool-time"),
+                ("tool-encoding.open.pane", "编码工具", "07-tool-encoding"),
+                ("tool-http.open.pane", "HTTP 工具", "08-tool-http"),
+                ("tool-cron.open.pane", "Cron 工具", "09-tool-cron"),
+            };
 
-                // JSON
-                tabs.SelectedIndex = 0;
-                await PumpAsync(220);
-                await CaptureAsync(r, win, "04-toolbox-json");
-                var jsonSrc = FindById(win, "jsonSource") as TextBox;
-                r.Check(jsonSrc != null, "JSON 页签存在源码输入框 jsonSource");
-                if (jsonSrc != null)
+            int tested = 0;
+            foreach (var (id, title, shot) in tools)
+            {
+                var contribution = Plugins.PluginHost.Instance
+                    .Contributions(Plugins.UiSlot.PaneMoreMenu)
+                    .FirstOrDefault(c => c.Id == id);
+                if (contribution == null)
                 {
-                    jsonSrc.Text = "{\"b\":1,\"a\":[2,3]}";
-                    var fmt = FindButtonByContent(win, "格式化");
-                    r.Check(fmt != null, "JSON 页签存在「格式化」按钮");
-                    if (fmt != null) { ClickButton(fmt); await PumpAsync(300); }
-                    r.Check(jsonSrc.Text.Contains('\n') && jsonSrc.Text.Contains("\"a\""), "JSON 格式化输出多行文本");
-                    await CaptureAsync(r, win, "04b-toolbox-json-formatted");
+                    r.Line($"未安装，跳过：{title}（{id}）");
+                    continue;
                 }
 
-                // YAML
-                tabs.SelectedIndex = 1;
-                await PumpAsync(220);
-                await CaptureAsync(r, win, "05-toolbox-yaml");
-                var yamlEd = FindById(win, "yamlEditor") as TextBox;
-                r.Check(yamlEd != null, "YAML 页签存在编辑框 yamlEditor");
-                if (yamlEd != null)
-                {
-                    yamlEd.Text = "name: demo\nitems:\n  - one\n  - two\n";
-                    var y2j = FindButtonByContent(win, "YAML → JSON");
-                    r.Check(y2j != null, "YAML 页签存在「YAML → JSON」按钮");
-                    if (y2j != null) { ClickButton(y2j); await PumpAsync(200); }
-                    r.Check(yamlEd.Text.Contains("\"name\"") && yamlEd.Text.Contains("\"demo\""), "YAML → JSON 转换生效");
-                    await CaptureAsync(r, win, "05b-toolbox-yaml-converted");
-                }
-
-                // 时间戳
-                tabs.SelectedIndex = 2;
-                await PumpAsync(250);
-                await CaptureAsync(r, win, "06-toolbox-time");
-                var secIn = FindById(win, "timeSecInput") as TextBox;
-                var secOut = FindById(win, "timeSecResult") as TextBox;
-                r.Check(secIn != null && secOut != null, "时间戳页签存在秒输入与结果框");
-                if (secIn != null && secOut != null)
-                {
-                    secIn.Text = "1700000000";
-                    var conv = FindVisuals<Button>(win).FirstOrDefault(b => (b.Content as string) == "转换");
-                    r.Check(conv != null, "时间戳页签存在「转换」按钮");
-                    if (conv != null) { ClickButton(conv); await PumpAsync(180); }
-                    r.Check(secOut.Text.Contains("2023"), "时间戳 1700000000 换算为 2023 年（实际：" + secOut.Text + "）");
-                }
-
-                // 编码
-                tabs.SelectedIndex = 3;
-                await PumpAsync(250);
-                await CaptureAsync(r, win, "07-toolbox-encoding");
-                var encIn = FindById(win, "encInput") as TextBox;
-                var encOut = FindById(win, "encOutput") as TextBox;
-                r.Check(encIn != null && encOut != null, "编码页签存在左右编辑框");
-                if (encIn != null && encOut != null)
-                {
-                    encIn.Text = "验收";
-                    var b64 = FindButtonByContent(win, "Base64 编码");
-                    r.Check(b64 != null, "编码页签存在「Base64 编码」按钮");
-                    if (b64 != null) { ClickButton(b64); await PumpAsync(180); }
-                    string expectedB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("验收"));
-                    r.Check(encOut.Text == expectedB64, $"Base64 编码输出正确（实际：{encOut.Text}）");
-                    var md5 = FindButtonByContent(win, "MD5");
-                    r.Check(md5 != null, "编码页签存在「MD5」按钮");
-                    if (md5 != null) { ClickButton(md5); await PumpAsync(180); }
-                    r.Check(encOut.Text.Length == 32, "MD5 输出 32 位十六进制（实际：" + encOut.Text + "）");
-                }
-
-                // HTTP
-                tabs.SelectedIndex = 4;
-                await PumpAsync(250);
-                await CaptureAsync(r, win, "08-toolbox-http");
-                var method = FindById(win, "httpMethod") as ComboBox;
-                r.Check(method != null && method.Items.Count >= 4, "HTTP 页签存在方法下拉（GET/POST/PUT/DELETE）");
-                r.Check(FindById(win, "httpUrl") is TextBox, "HTTP 页签存在 URL 输入框");
-
-                // Cron
-                tabs.SelectedIndex = 5;
-                await PumpAsync(250);
-                await CaptureAsync(r, win, "09-toolbox-cron");
-                var cronIn = FindById(win, "cronExpression") as TextBox;
-                var cronOut = FindById(win, "cronOutput") as TextBox;
-                r.Check(cronIn != null && cronOut != null, "Cron 页签存在表达式输入与解析输出");
-                if (cronIn != null && cronOut != null)
-                {
-                    cronIn.Text = "0 0 12 * * ?";
-                    await PumpAsync(700);
-                    r.Check(cronOut.Text.Length > 20 && cronOut.Text.Contains("12"),
-                        "Cron 表达式解析有输出且包含字段值（长度 " + cronOut.Text.Length + "）");
-                    await CaptureAsync(r, win, "09b-toolbox-cron-parsed");
-                }
-            }
-            catch (Exception ex)
-            {
-                r.Check(false, "ToolboxWindow 异常：" + ex.Message);
-            }
-            finally
-            {
-                // JSON 面板被修改过会标脏，关闭前清掉脏标记以免弹确认框阻塞验收
-                if (win != null)
-                {
-                    try
-                    {
-                        object? json = typeof(ToolboxWindow)
-                            .GetField("_json", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(win);
-                        json?.GetType().GetField("_dirty", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(json, false);
-                    }
-                    catch { }
-                }
-                await CloseAsync(win);
-            }
-        }
-
-        private static async Task RunDbWindowAsync(Report r)
-        {
-            r.Section("数据库窗口 DbWindow（空状态 + SQL 页签）");
-            DbWindow? win = null;
-            try
-            {
-                win = new DbWindow { ShowActivated = false };
-                win.Show();
-                await WaitUntilAsync(() => win.IsLoaded);
-                await PumpAsync(200);
-                r.Check(FindById(win, "dbNewConnection") is Button, "顶栏「新建连接」按钮存在");
-                r.Check(FindById(win, "dbNewQuery") is Button, "顶栏「新建查询」按钮存在");
-                r.Check(FindById(win, "dbDriverManager") is Button, "顶栏「驱动管理」按钮存在");
-                var status = FindById(win, "dbStatus") as TextBlock;
-                r.Check(status != null && !string.IsNullOrWhiteSpace(status.Text), "状态栏有初始提示：" + (status?.Text ?? ""));
-                await CaptureAsync(r, win, "10-db-empty");
-
-                var newQuery = FindById(win, "dbNewQuery") as Button;
-                if (newQuery != null)
-                {
-                    ClickButton(newQuery);
-                    bool toolbar = await WaitUntilAsync(() => FindById(win, "dbSqlQueryBuilder") != null, 5000);
-                    r.Check(toolbar, "新建查询后 SQL 页签工具栏出现「构建查询」");
-                    r.Check(FindById(win, "dbSqlFormat") != null, "SQL 页签工具栏存在「格式化」");
-                    r.Check(FindById(win, "dbSqlDialect") != null, "SQL 页签工具栏存在「方言翻译」");
-                    await PumpAsync(250);
-                    await CaptureAsync(r, win, "11-db-sql-tab");
-                    var tabs = FindById(win, "dbMainTabs") as TabControl;
-                    var tabListBtn = FindById(win, "dbTabList") as Button;
-                    if (tabs != null && tabListBtn != null && newQuery != null)
-                    {
-                        for (int i = 0; i < 4; i++) ClickButton(newQuery);
-                        await WaitUntilAsync(() => tabs.Items.Count >= 5, 4000);
-                        await PumpAsync(350);
-                        if (tabs.SelectedItem is TabItem selectedTab && selectedTab.IsLoaded)
-                        {
-                            Point tabRight = selectedTab.TranslatePoint(new Point(selectedTab.ActualWidth, 0), win);
-                            Point btnLeft = tabListBtn.TranslatePoint(new Point(0, 0), win);
-                            r.Check(tabRight.X <= btnLeft.X + 0.5,
-                                $"页签拥挤时激活页签不压住右上角页签按钮（tabRight={tabRight.X:F0}, btnLeft={btnLeft.X:F0}）");
-                        }
-                        r.Check(FindById(win, "dbSqlConnection") is ComboBox && FindById(win, "dbSqlExecute") is Button,
-                            "SQL 工具栏连接选择器与执行按钮各自可见");
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                r.Check(false, "DbWindow 异常：" + ex.Message);
-            }
-            finally
-            {
-                await CloseAsync(win);
-            }
-        }
-
-        private static async Task RunDbDialogsAsync(Report r)
-        {
-            r.Section("数据库 · 可离线打开的对话框");
-            await RunWindowCaseAsync<DbConnectionDialog>(r, "连接对话框", "12-db-connection",
-                () => new DbConnectionDialog(), (w, rep) =>
-                {
-                    rep.Check(w.Title == "新建连接", "标题为「新建连接」");
-                    rep.Check(FindById(w, "dbTypeCard_mysql") != null && FindById(w, "dbTypeCard_sqlite") != null &&
-                              FindById(w, "dbTypeCard_postgresql") != null && FindById(w, "dbTypeCard_sqlserver") != null &&
-                              FindById(w, "dbTypeCard_hbase") != null && FindById(w, "dbTypeCard_h2") == null,
-                        "新建连接先显示数据库类型选择页（5 种数据库卡片，H2 已移除）");
-                    rep.Check(FindById(w, "dbTypeSearch") is TextBox && FindById(w, "dbTypeNext") is Button,
-                        "类型选择页包含搜索框与「下一步」按钮");
-                });
-
-            await RunWindowCaseAsync<DbDriverDialog>(r, "驱动管理对话框", "13-db-driver",
-                () => new DbDriverDialog(), (w, rep) =>
-                {
-                    rep.Check(w.Title == "MySQL 驱动管理", "标题为「MySQL 驱动管理」");
-                    var list = FindById(w, "dbDriverList") as ListBox;
-                    rep.Check(list != null && list.Items.Count == 4, "驱动管理以列表展示 4 种数据库驱动");
-                    rep.Check(list?.SelectedIndex == 0, "默认选中当前连接的 MySQL 驱动");
-                    var summary = FindById(w, "dbDriverSummary") as TextBlock;
-                    rep.Check(summary?.Text.StartsWith("已安装 ") == true, "列表右上角显示已安装数量汇总");
-                    if (list != null && list.Items.Count >= 2)
-                    {
-                        list.SelectedIndex = 1;
-                        rep.Check(w.Title == "SQLite 驱动管理", "列表切换到 SQLite 后详情与标题同步");
-                        var state = FindById(w, "dbDriverState") as TextBlock;
-                        rep.Check(state?.Text.Contains("8.0.10") == true, "SQLite 详情显示所需驱动版本");
-                        list.SelectedIndex = 0;
-                    }
-                });
-
-            await RunWindowCaseAsync<DbDatabaseDialog>(r, "新建数据库对话框", "14-db-database",
-                () => new DbDatabaseDialog(null,
-                    new[] { "shop", "analytics" },
-                    new List<DbCharsetInfo>
-                    {
-                        new() { Name = "utf8mb4", DefaultCollation = "utf8mb4_0900_ai_ci" },
-                        new() { Name = "latin1", DefaultCollation = "latin1_swedish_ci" },
-                    },
-                    new List<DbCollationInfo>
-                    {
-                        new() { Charset = "utf8mb4", Name = "utf8mb4_0900_ai_ci" },
-                        new() { Charset = "utf8mb4", Name = "utf8mb4_general_ci" },
-                        new() { Charset = "latin1", Name = "latin1_swedish_ci" },
-                    }),
-                (w, rep) =>
-                {
-                    rep.Check(w.Title == "新建数据库", "标题为「新建数据库」");
-                    rep.Check(FindById(w, "dbDatabaseName") is TextBox, "包含数据库名称输入框");
-                    rep.Check(FindById(w, "dbDatabaseCharset") is ComboBox, "包含字符集下拉");
-                });
-
-            await RunWindowCaseAsync<DbDumpDialog>(r, "导出 SQL 对话框", "15-db-dump",
-                () => new DbDumpDialog("shop",
-                    new List<DbDumpTable>
-                    {
-                        new() { Name = "orders" },
-                        new() { Name = "users" },
-                        new() { Name = "v_order_summary", IsView = true },
-                    },
-                    DbDumpContent.StructureAndData, "导出 SQL"),
-                (w, rep) =>
-                {
-                    rep.Check(w.Title == "导出 SQL", "标题为「导出 SQL」");
-                    rep.Check(FindVisuals<CheckBox>(w).Count() >= 2, "包含导出对象勾选项");
-                });
-
-            await RunWindowCaseAsync<DbFilterDialog>(r, "筛选对话框", "16-db-filter",
-                () => new DbFilterDialog("shop", "orders", new[] { "id", "user_id", "amount", "status" }, null, "只看大额"),
-                (w, rep) =>
-                {
-                    rep.Check(w.Title == "筛选 - shop.orders", "标题包含库表名");
-                    rep.Check(FindById(w, "dbFilterName") is TextBox, "包含筛选名称输入框");
-                });
-
-            await RunWindowCaseAsync<DbAddUserDialog>(r, "新建用户对话框", "17-db-add-user",
-                () => new DbAddUserDialog(), (w, rep) =>
-                {
-                    rep.Check(w.Title == "新建用户", "标题为「新建用户」");
-                    rep.Check(FindById(w, "dbUserNewName") is TextBox, "包含用户名输入框");
-                });
-
-            await RunWindowCaseAsync<DbChangePasswordDialog>(r, "修改密码对话框", "18-db-change-password",
-                () => new DbChangePasswordDialog("app@%"), (w, rep) =>
-                {
-                    rep.Check(w.Title == "修改密码 - app@%", "标题包含账号");
-                    rep.Check(FindVisuals<PasswordBox>(w).Count() >= 2, "包含新密码与确认密码框");
-                });
-
-            await RunWindowCaseAsync<DbDumpProgressWindow>(r, "导出进度窗口", "19-db-dump-progress",
-                () => new DbDumpProgressWindow(), (w, rep) =>
-                {
-                    rep.Check(w.Title == "正在导出", "标题为「正在导出」");
-                });
-
-            await RunWindowCaseAsync<DbSavedQueryDialog>(r, "保存的查询对话框", "20-db-saved-query",
-                () => (DbSavedQueryDialog)Activator.CreateInstance(typeof(DbSavedQueryDialog), true)!,
-                (w, rep) => rep.Check(w.Title == "保存的查询", "标题为「保存的查询」"));
-
-            await RunWindowCaseAsync<DbHistoryDialog>(r, "SQL 执行历史对话框", "21-db-history",
-                () => (DbHistoryDialog)Activator.CreateInstance(typeof(DbHistoryDialog), true)!,
-                (w, rep) => rep.Check(w.Title == "SQL 执行历史", "标题为「SQL 执行历史」"));
-
-            await RunWindowCaseAsync<DbDialectDialog>(r, "SQL 方言翻译对话框", "22b-db-dialect",
-                () => DbDialectDialog.CreateForTest(
-                    "SELECT `id`, IFNULL(`name`, 'x') AS `n`, NOW() FROM `users` WHERE `id` > 0 LIMIT 10;",
-                    DbSqlDialect.MySql, DbSqlDialect.PostgreSql),
-                (w, rep) =>
-                {
-                    rep.Check(w.Title == "SQL 方言翻译", "标题为「SQL 方言翻译」");
-                    rep.Check(FindById(w, "dbDialectSource") is ComboBox && FindById(w, "dbDialectTarget") is ComboBox,
-                        "包含源方言与目标方言下拉框");
-                    var output = FindById(w, "dbDialectOutput") as TextBox;
-                    var warnings = FindById(w, "dbDialectWarnings") as TextBox;
-                    rep.Check(output != null && output.Text.Contains("COALESCE(\"name\", 'x') AS \"n\"") &&
-                              output.Text.Contains("CURRENT_TIMESTAMP") && output.Text.Contains("FROM \"users\""),
-                        "MySQL→PostgreSQL 实时翻译结果正确");
-                    rep.Check(warnings != null && warnings.Text.Contains("无"), "无注意项时提示区显示「无」");
-                    rep.Check(FindById(w, "dbDialectInsert") is Button && FindById(w, "dbDialectNewTab") is Button &&
-                              FindById(w, "dbDialectCopy") is Button, "包含插入 / 新建页签 / 复制按钮");
-                    // 切换目标方言后实时重译
-                    if (FindById(w, "dbDialectTarget") is ComboBox target) target.SelectedIndex = 3;
-                    rep.Check(output != null && output.Text.Contains("TOP (10)") && output.Text.Contains("[users]"),
-                        "切换目标方言为 SQL Server 后实时重译");
-                });
-
-            // 查询构建器：模态窗口，在对话框消息循环里截图后点取消
-            r.Section("数据库 · 查询构建器 DbQueryBuilderDialog");
-            await RunQueryBuilderCaptureAsync(r);
-        }
-
-        private static async Task RunQueryBuilderCaptureAsync(Report r)
-        {
-            Exception? driveError = null;
-            bool completed = false;
-            Application.Current.Dispatcher.BeginInvoke(new Action(async () =>
-            {
-                DbQueryBuilderDialog? dlg = null;
+                Window? win = null;
                 try
                 {
-                    var sw = Stopwatch.StartNew();
-                    while (sw.ElapsedMilliseconds < 8000 && dlg == null)
+                    Plugins.PluginInvoker.Launch(contribution,
+                        new Plugins.PluginLaunchContext { Slot = Plugins.UiSlot.PaneMoreMenu });
+                    bool shown = await WaitUntilAsync(() => (win = FindWindowByTitle(title)) != null, 8000);
+                    r.Check(shown, $"{title} 窗口已打开");
+                    if (win == null) continue;
+                    await PumpAsync(250);
+                    await CaptureAsync(r, win, shot);
+
+                    switch (id)
                     {
-                        dlg = Application.Current.Windows.OfType<DbQueryBuilderDialog>().FirstOrDefault();
-                        if (dlg == null)
-                        {
-                            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-                            await Task.Delay(25);
-                        }
+                        case "tool-json.open.pane": await CheckJsonToolAsync(r, win); break;
+                        case "tool-yaml.open.pane": await CheckYamlToolAsync(r, win); break;
+                        case "tool-time.open.pane": await CheckTimeToolAsync(r, win); break;
+                        case "tool-encoding.open.pane": await CheckEncodingToolAsync(r, win); break;
+                        case "tool-http.open.pane": CheckHttpTool(r, win); break;
+                        case "tool-cron.open.pane": await CheckCronToolAsync(r, win); break;
                     }
-                    if (dlg == null)
-                    {
-                        r.Check(false, "查询构建器对话框未显示");
-                        return;
-                    }
-                    await WaitUntilAsync(() => FindById(dlg, "dbQueryTable_orders") != null, 5000);
-                    r.Check(FindById(dlg, "dbQueryTable_orders") != null, "查询构建器加载演示表列表");
-                    await PumpAsync(150);
-                    await CaptureAsync(r, dlg, "22-db-query-builder");
-                    var cancel = FindById(dlg, "dbQueryCancel") as Button;
-                    if (cancel != null) ClickButton(cancel);
-                    else dlg.Close();
-                    await WaitUntilAsync(() => !dlg.IsVisible, 3000);
+                    tested++;
                 }
                 catch (Exception ex)
                 {
-                    driveError = ex;
+                    r.Check(false, $"{title} 异常：" + ex.Message);
                 }
                 finally
                 {
-                    try
-                    {
-                        if (dlg != null && dlg.IsVisible) dlg.Close();
-                    }
-                    catch { }
-                    completed = true;
+                    ResetPanelDirty(win);
+                    await CloseAsync(win);
                 }
-            }), DispatcherPriority.ApplicationIdle);
-
-            var result = DbQueryBuilderDialog.ShowWithSource(null, new AcceptanceSchemaSource(),
-                new[] { "shop", "analytics" }, "shop");
-            var wait = Stopwatch.StartNew();
-            while (!completed && wait.ElapsedMilliseconds < 5000) await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            if (driveError != null) r.Check(false, "查询构建器驱动异常：" + driveError.Message);
-            r.Check(result == null, "查询构建器点击取消返回 null");
+            }
+            r.Line($"本次验收了 {tested} 个工具插件（未安装的不计入）");
         }
 
-        private static async Task RunNotesAsync(Report r)
+        private static async Task CheckJsonToolAsync(Report r, Window win)
         {
-            r.Section("笔记 NoteWindow");
-            NoteWindow? win = null;
+            var src = FindById(win, "jsonSource") as TextBox;
+            r.Check(src != null, "JSON 工具存在源码输入框 jsonSource");
+            if (src == null) return;
+
+            src.Text = "{\"b\":1,\"a\":[2,3]}";
+            var fmt = FindButtonByContent(win, "格式化");
+            r.Check(fmt != null, "JSON 工具存在「格式化」按钮");
+            if (fmt != null) { ClickButton(fmt); await PumpAsync(300); }
+            r.Check(src.Text.Contains('\n') && src.Text.Contains("\"a\""), "JSON 格式化输出多行文本");
+            await CaptureAsync(r, win, "04b-tool-json-formatted");
+        }
+
+        private static async Task CheckYamlToolAsync(Report r, Window win)
+        {
+            var editor = FindById(win, "yamlEditor") as TextBox;
+            r.Check(editor != null, "YAML 工具存在编辑框 yamlEditor");
+            if (editor == null) return;
+
+            editor.Text = "name: demo\nitems:\n  - one\n  - two\n";
+            var toJson = FindButtonByContent(win, "YAML → JSON");
+            r.Check(toJson != null, "YAML 工具存在「YAML → JSON」按钮");
+            if (toJson != null) { ClickButton(toJson); await PumpAsync(200); }
+            r.Check(editor.Text.Contains("\"name\"") && editor.Text.Contains("\"demo\""), "YAML → JSON 转换生效");
+            await CaptureAsync(r, win, "05b-tool-yaml-converted");
+        }
+
+        private static async Task CheckTimeToolAsync(Report r, Window win)
+        {
+            var secIn = FindById(win, "timeSecInput") as TextBox;
+            var secOut = FindById(win, "timeSecResult") as TextBox;
+            r.Check(secIn != null && secOut != null, "时间戳工具存在秒输入与结果框");
+            if (secIn == null || secOut == null) return;
+
+            secIn.Text = "1700000000";
+            var conv = FindVisuals<Button>(win).FirstOrDefault(b => (b.Content as string) == "转换");
+            r.Check(conv != null, "时间戳工具存在「转换」按钮");
+            if (conv != null) { ClickButton(conv); await PumpAsync(180); }
+            r.Check(secOut.Text.Contains("2023"), "时间戳 1700000000 换算为 2023 年（实际：" + secOut.Text + "）");
+        }
+
+        private static async Task CheckEncodingToolAsync(Report r, Window win)
+        {
+            var input = FindById(win, "encInput") as TextBox;
+            var output = FindById(win, "encOutput") as TextBox;
+            r.Check(input != null && output != null, "编码工具存在左右编辑框");
+            if (input == null || output == null) return;
+
+            input.Text = "验收";
+            var b64 = FindButtonByContent(win, "Base64 编码");
+            r.Check(b64 != null, "编码工具存在「Base64 编码」按钮");
+            if (b64 != null) { ClickButton(b64); await PumpAsync(180); }
+            string expected = Convert.ToBase64String(Encoding.UTF8.GetBytes("验收"));
+            r.Check(output.Text == expected, $"Base64 编码输出正确（实际：{output.Text}）");
+
+            var md5 = FindButtonByContent(win, "MD5");
+            r.Check(md5 != null, "编码工具存在「MD5」按钮");
+            if (md5 != null) { ClickButton(md5); await PumpAsync(180); }
+            r.Check(output.Text.Length == 32, "MD5 输出 32 位十六进制（实际：" + output.Text + "）");
+        }
+
+        private static void CheckHttpTool(Report r, Window win)
+        {
+            var method = FindById(win, "httpMethod") as ComboBox;
+            r.Check(method != null && method.Items.Count >= 4, "HTTP 工具存在方法下拉（GET/POST/PUT/DELETE）");
+            r.Check(FindById(win, "httpUrl") is TextBox, "HTTP 工具存在 URL 输入框");
+        }
+
+        private static async Task CheckCronToolAsync(Report r, Window win)
+        {
+            var input = FindById(win, "cronExpression") as TextBox;
+            var output = FindById(win, "cronOutput") as TextBox;
+            r.Check(input != null && output != null, "Cron 工具存在表达式输入与解析输出");
+            if (input == null || output == null) return;
+
+            input.Text = "0 0 12 * * ?";
+            await PumpAsync(700);
+            r.Check(output.Text.Length > 20 && output.Text.Contains("12"),
+                "Cron 表达式解析有输出且包含字段值（长度 " + output.Text.Length + "）");
+            await CaptureAsync(r, win, "09b-tool-cron-parsed");
+        }
+
+        private static Window? FindWindowByTitle(string title)
+        {
+            foreach (Window w in Application.Current.Windows)
+                if (w.IsLoaded && (w.Title ?? "").Contains(title))
+                    return w;
+            return null;
+        }
+
+        /// <summary>面板被验收操作改脏时，关闭前清掉脏标记，避免弹确认框阻塞验收。</summary>
+        private static void ResetPanelDirty(Window? win)
+        {
             try
             {
-                win = new NoteWindow { ShowActivated = false };
-                win.Show();
-                await WaitUntilAsync(() => win.IsLoaded);
-                await PumpAsync(220);
-                r.Check(win.Title.Contains("笔记"), "窗口标题包含「笔记」");
-                r.Check(win.FindName("txtTitle") is TextBox, "标题输入框存在");
-                r.Check(win.FindName("listNotes") is ListBox, "左侧笔记列表存在");
-                r.Check(win.FindName("rtbContent") is RichTextBox, "富文本编辑区存在");
-                r.Check(win.FindName("btnNew") is Button && win.FindName("btnDelete") is Button, "新建/删除按钮存在");
-                await CaptureAsync(r, win, "23-notes");
+                var panel = win?.Content;
+                panel?.GetType().GetField("_dirty", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(panel, false);
             }
-            catch (Exception ex)
-            {
-                r.Check(false, "NoteWindow 异常：" + ex.Message);
-            }
-            finally
-            {
-                await CloseAsync(win);
-            }
+            catch { }
+        }
+
+        private static Task RunDbWindowAsync(Report r)
+        {
+            r.Section("数据库窗口 DbWindow（空状态 + SQL 页签）");
+            // 数据库已迁为插件（database）：窗口类型不在宿主里，宿主自检不再验收它的窗口。
+            // 顶栏入口与托盘项改由插件注入，宿主只保证注入容器可用（见「插件商店」与「已加载插件」两节）。
+            r.Skip("数据库已迁为插件，窗口由插件提供，宿主不再验收");
+            return Task.CompletedTask;
+        }
+
+        private static Task RunDbDialogsAsync(Report r)
+        {
+            r.Section("数据库 · 可离线打开的对话框");
+            r.Skip("数据库已迁为插件，对话框由插件提供，宿主不再验收");
+            return Task.CompletedTask;
+        }
+
+        private static Task RunNotesAsync(Report r)
+        {
+            r.Section("笔记 NoteWindow");
+            // 笔记已迁为插件（notes）：窗口类型不在宿主里，宿主自检不再验收它的窗口。
+            // 顶栏入口与托盘项改由插件注入，宿主只保证注入容器可用（见「插件商店」与「已加载插件」两节）。
+            r.Skip("笔记已迁为插件，窗口由插件提供，宿主不再验收");
+            return Task.CompletedTask;
         }
 
         private static async Task RunPluginStoreAsync(Report r)
@@ -785,11 +521,38 @@ namespace wxd.files.wpf
                 await PumpAsync(220);
                 r.Check(win.Title.Contains("插件"), "窗口标题包含「插件」");
 
-                var grid = FindVisual<WrapPanel>(win);
-                r.Check(grid != null, "卡片网格存在");
-                r.Check(win.RenderedCardCount >= 1, $"商店至少渲染出一张卡片（当前 {win.RenderedCardCount} 张）");
-                r.Check(Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded), "存在已成功加载的插件");
+                // 插件不预装：autoFetch 关闭时商店只列本机已装，一个都没装就没有卡片可渲染
+                if (Plugins.PluginHost.Instance.Results.Count > 0)
+                {
+                    var grid = FindVisual<WrapPanel>(win);
+                    r.Check(grid != null, "卡片网格存在");
+                    r.Check(win.RenderedCardCount >= 1, $"商店至少渲染出一张卡片（当前 {win.RenderedCardCount} 张）");
+                    r.Check(Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded), "存在已成功加载的插件");
+                }
+                else
+                {
+                    r.Skip("本机没有已装插件：商店只列本机已装，卡片与加载相关检查跳过");
+                }
+                r.Check(win.DuplicateCardCount == 0, $"同一插件不会出现在多个分组（重复 {win.DuplicateCardCount}）");
                 await CaptureAsync(r, win, "24-plugin-store");
+
+                // 程序目录带了随包索引时再拉一次本地源：分组互斥要有仓库数据才真正被验证到（全程不联网）
+                if (File.Exists(Plugins.Store.PluginStoreClient.LocalCatalogPath))
+                {
+                    Plugins.Store.PluginStoreService.Instance.SetSources(new[] { "local" });
+                    try
+                    {
+                        await win.RefreshAsync();
+                        await PumpAsync(220);
+                        r.Check(win.RenderedCardCount >= 1, $"拉取随包索引后仍渲染出卡片（当前 {win.RenderedCardCount} 张）");
+                        r.Check(win.DuplicateCardCount == 0, $"有仓库数据时分组仍互斥（重复 {win.DuplicateCardCount}）");
+                        await CaptureAsync(r, win, "24c-plugin-store-catalog");
+                    }
+                    finally
+                    {
+                        Plugins.Store.PluginStoreService.Instance.SetSources(Array.Empty<string>());
+                    }
+                }
 
                 // 详情窗：卸载、启用/禁用、打开目录、主页都收在这里
                 var detail = win.CreateDetailForSelfTest();
@@ -891,15 +654,12 @@ namespace wxd.files.wpf
 
         private static async Task RunSmallDialogsAsync(Report r, string demoDir)
         {
-            r.Section("通用对话框与阅读器对话框");
+            r.Section("通用对话框");
             await RunWindowCaseAsync<InputDialog>(r, "文本输入对话框", "28-input",
                 () => new InputDialog(null, "输入名称", "请输入验收示例文本：", "示例文本"),
                 (w, rep) => rep.Check(FindVisuals<TextBox>(w).Any(t => t.Text == "示例文本"), "初始文本已回填"));
 
-            await RunWindowCaseAsync<JumpDialog>(r, "跳转行号对话框", "29-jump",
-                () => new JumpDialog(null, 1000, 42),
-                (w, rep) => rep.Check(FindVisuals<TextBox>(w).Any(t => t.Text == "42"), "初始行号已回填"));
-
+            // 单元格编辑对话框宿主与阅读器插件各有一份（宿主「命令管理」还在用），这里验宿主这份
             await RunWindowCaseAsync<CellEditDialog>(r, "单元格编辑对话框", "30-cell-edit",
                 () => new CellEditDialog("示例单元格内容\n第二行", 3, 2, "orders.csv", "备注"),
                 (w, rep) =>
@@ -908,60 +668,9 @@ namespace wxd.files.wpf
                     rep.Check(FindVisuals<RichTextBox>(w).Count() >= 1, "包含富文本编辑区");
                 });
 
-            string csv = Path.Combine(demoDir, "orders.csv");
-            var entries = new List<(string display, string fullPath)>
-            {
-                ("orders.csv", csv),
-                ("products.csv", Path.Combine(demoDir, "products.csv")),
-                ("app.log", Path.Combine(demoDir, "app.log")),
-            };
-
-            await RunWindowCaseAsync<ColumnManagerDialog>(r, "列管理对话框", "31-column-manager",
-                () => new ColumnManagerDialog(BuildDemoTable(), new[] { true, true, true, false }, 1, 0,
-                    demoDir, csv, "orders.csv", 0, 0, null, entries),
-                (w, rep) =>
-                {
-                    rep.Check(w.Title == "列管理", "标题为「列管理」");
-                    rep.Check(FindButtonByContent(w, "全选") != null, "存在「全选」按钮");
-                });
-
-            await RunWindowCaseAsync<TargetColumnSelectDialog>(r, "选择目标列对话框", "32-target-column",
-                () => new TargetColumnSelectDialog(BuildDemoTable(), 2, 0, 0, "选择目标列"),
-                (w, rep) =>
-                {
-                    rep.Check(w.Title == "选择目标列", "标题为「选择目标列」");
-                    rep.Check(FindVisuals<ListView>(w).Any(l => l.Items.Count >= 1), "列选项列表已填充");
-                });
-
-            await RunWindowCaseAsync<LinkTableSelectorDialog>(r, "选择关联表对话框", "33-link-selector",
-                () => new LinkTableSelectorDialog(entries),
-                (w, rep) =>
-                {
-                    rep.Check(w.Title == "选择关联表", "标题为「选择关联表」");
-                    rep.Check(FindVisuals<ListBox>(w).Any(l => l.Items.Count == 3), "文件列表有 3 项");
-                });
-
-            await RunWindowCaseAsync<LinkTemplateDialog>(r, "关联配置模板对话框", "34-link-template",
-                () => new LinkTemplateDialog(false, entries, 0, -1, demoDir),
-                (w, rep) => rep.Check(w.Title.Contains("模板"), "标题包含「模板」：" + w.Title));
-
-            await RunWindowCaseAsync<ColumnLinkSetupDialog>(r, "Tips 列关联设置对话框", "35-column-link",
-                () => new ColumnLinkSetupDialog(entries, csv, 1, demoDir, 0, null),
-                (w, rep) => rep.Check(w.Title.StartsWith("Tips"), "标题为 Tips 显示设置：" + w.Title));
-
-            await RunWindowCaseAsync<DuplicateDetailForm>(r, "重复值详情对话框", "36-duplicate-detail",
-                () => new DuplicateDetailForm(
-                    new List<(string Value, int Count, List<int> RowIndices)>
-                    {
-                        ("已支付", 3, new List<int> { 0, 2, 4 }),
-                        ("120.50", 2, new List<int> { 0, 2 }),
-                    },
-                    BuildFileTableData(csv), _ => { }),
-                (w, rep) =>
-                {
-                    rep.Check(w.Title == "重复值详情", "标题为「重复值详情」");
-                    rep.Check(FindVisuals<ListView>(w).Any(l => l.Items.Count >= 1), "重复值列表已填充");
-                });
+            // 跳转行号 / 列管理 / 目标列 / 关联表 / 关联模板 / Tips 列关联 / 重复值详情
+            // 这七个对话框已随阅读器迁为插件，宿主不再验收。
+            r.Skip("阅读器专属对话框已迁为插件（跳转行号/列管理/目标列/关联表/关联模板/Tips 列关联/重复值详情），宿主不再验收");
         }
 
         private static DataTable BuildDemoTable()

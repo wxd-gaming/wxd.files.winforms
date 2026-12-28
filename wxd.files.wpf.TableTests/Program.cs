@@ -1,4 +1,7 @@
-﻿using System.IO;
+﻿extern alias httpplugin;
+extern alias readerplugin;
+
+using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Windows;
@@ -62,76 +65,10 @@ internal static class Program
             }
         }
 
-        // D 盘可能是没插媒体的设备，取到就绪盘就用它，否则退回测试程序目录，别让整条套件崩在建目录上
-        string tempRoot = DriveInfo.GetDrives().FirstOrDefault(d =>
-            d.Name.Equals(@"D:\", StringComparison.OrdinalIgnoreCase) && d.IsReady)?.Name
-            ?? Path.Combine(AppContext.BaseDirectory, "table-tests-temp");
-        Directory.CreateDirectory(tempRoot);
-        var directory = Path.Combine(tempRoot, "wxd-wpf-table-tests-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        var csvPath = Path.Combine(directory, "roundtrip.csv");
-        try
-        {
-            File.WriteAllText(csvPath, "id,text\r\n1,abc\r\n2,\"a\r\nb\"\r\n", new System.Text.UTF8Encoding(false));
-            var loaded = FileDataCache.LoadFileDirect(csvPath);
-            var dialogValue = ReadDialogValue((string)loaded.Item1.Rows[1][1]);
-
-            loaded.Item1.Rows[1][1] = dialogValue;
-            loaded.Item1.Rows[2][1] = ReadDialogValue((string)loaded.Item1.Rows[2][1]);
-            if (!FileDataCache.SaveFileDirect(csvPath, loaded.Item1))
-            {
-                failures.Add("FileDataCache.SaveFileDirect returned false");
-            }
-
-            var savedRaw = File.ReadAllText(csvPath);
-            const string expectedRaw = "id,text\r\n1,abc\r\n2,\"a\nb\"\r\n";
-            if (savedRaw != expectedRaw)
-            {
-                failures.Add($"CSV raw {Escape(savedRaw)}, expected {Escape(expectedRaw)}");
-            }
-
-            var reloaded = FileDataCache.LoadFileDirect(csvPath);
-            if (reloaded.Item1.Rows.Count != 3)
-            {
-                failures.Add($"CSV reload produced {reloaded.Item1.Rows.Count} rows, expected 3");
-            }
-            if ((string)reloaded.Item1.Rows[1][1] != "abc")
-            {
-                failures.Add($"CSV reload single-line value became {Escape((string)reloaded.Item1.Rows[1][1])}");
-            }
-            if ((string)reloaded.Item1.Rows[2][1] != "a\nb")
-            {
-                failures.Add($"CSV reload multiline value became {Escape((string)reloaded.Item1.Rows[2][1])}");
-            }
-        }
-        finally
-        {
-            try { Directory.Delete(directory, true); } catch { }
-        }
-
-        // 保存失败提示：分类要准、要带文件名和原始异常，且不能把权限/路径问题说成"被 Excel 占用"
-        string occupied = FileDataCache.DescribeWriteFailure(
-            new IOException("The process cannot access the file because it is being used by another process.", unchecked((int)0x80070020)),
-            @"D:\cfg\cfg_buff.csv");
-        if (!occupied.Contains("无法保存 cfg_buff.csv") || !occupied.Contains("占用") || !occupied.Contains("used by another process"))
-            failures.Add("占用类失败提示缺少文件名/占用原因/原始详情：" + occupied);
-        if (!occupied.Contains(@"D:\cfg\cfg_buff.csv")) failures.Add("占用类失败提示缺少完整路径：" + occupied);
-
-        string denied = FileDataCache.DescribeWriteFailure(new UnauthorizedAccessException("Access to the path is denied."), @"D:\cfg\cfg_buff.csv");
-        if (denied.Contains("占用")) failures.Add("权限异常被误报为文件占用：" + denied);
-        if (!denied.Contains("权限")) failures.Add("权限类失败提示未说明权限：" + denied);
-
-        string missing = FileDataCache.DescribeWriteFailure(new DirectoryNotFoundException("Could not find a part of the path."), @"D:\gone\cfg_buff.csv");
-        if (missing.Contains("占用")) failures.Add("路径异常被误报为文件占用：" + missing);
-        if (!missing.Contains("路径")) failures.Add("路径类失败提示未说明路径：" + missing);
-
-        string full = FileDataCache.DescribeWriteFailure(
-            new IOException("There is not enough space on the disk.", unchecked((int)0x80070070)), @"D:\cfg\cfg_buff.csv", "备份文件已保留在：x.bak");
-        if (full.Contains("占用")) failures.Add("磁盘满被误报为文件占用：" + full);
-        if (!full.Contains("空间不足") || !full.Contains("备份文件已保留在")) failures.Add("磁盘满提示或补充行缺失：" + full);
-
         VcsRefreshTests.Run(failures);
         TempFallbackTests.Run(failures);
+        // HTTP 工具已拆成独立插件：面板经插件自己的转发层取宿主能力，先绑上真实宿主服务再跑
+        httpplugin::wxd.files.wpf.Host.Bind(wxd.files.wpf.Plugins.HostServices.For("tool-http"));
         HttpParamTests.Run(failures);
         HttpBodySwitchTests.Run(failures);
         DbSqlTests.Run(failures);
@@ -140,7 +77,10 @@ internal static class Program
         DbGridVirtualTests.Run(failures);
         DbConnectionDialogTests.Run(failures);
         DbGroupTests.Run(failures);
-        TablePaneScrollTests.Run(failures);
+        // 阅读器已拆成独立插件：先绑上真实宿主服务（插件的主题/提示/存储都经契约转发），再跑插件自带的回归
+        readerplugin::wxd.files.wpf.Host.Bind(wxd.files.wpf.Plugins.HostServices.For("reader"));
+        readerplugin::wxd.files.wpf.Plugin.Reader.SelfTest.ReaderRegressionTests.Run(failures);
+        readerplugin::wxd.files.wpf.Plugin.Reader.SelfTest.TablePaneScrollTests.Run(failures);
         if (DbProviderLiveTests.Requested)
         {
             // WXD_LIVE_DB=1 时额外跑 SQLite 真实联调（线程池线程执行，避免与 UI 同步上下文互锁）
@@ -149,7 +89,7 @@ internal static class Program
 
         if (failures.Count == 0)
         {
-            Console.WriteLine("PASS: WPF cell editor newline, CSV roundtrip, VCS 就地刷新, 临时目录兜底, HTTP 参数换算, HTTP 形态切换, 数据库 SQL 逻辑（格式化/脱敏/拆批/导入/导出）, 数据库管理逻辑（进程/KILL、用户权限、运维对象、脚本拆批、备份恢复、查询构建器）, 结果网格窗口化渲染, 表格阅读器列窗口");
+            Console.WriteLine("PASS: WPF cell editor newline, VCS 就地刷新, 临时目录兜底, HTTP 参数换算, HTTP 形态切换, 数据库 SQL 逻辑（格式化/脱敏/拆批/导入/导出）, 数据库管理逻辑（进程/KILL、用户权限、运维对象、脚本拆批、备份恢复、查询构建器）, 结果网格窗口化渲染, 阅读器列窗口（插件自带）");
             return 0;
         }
 

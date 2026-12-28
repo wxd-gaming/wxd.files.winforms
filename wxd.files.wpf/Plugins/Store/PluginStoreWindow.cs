@@ -46,13 +46,17 @@ internal sealed class PluginStoreWindow : Window
         public string ReleaseNotes { get; init; } = "";
         public string Homepage { get; init; } = "";
         public string UpdatedAt { get; init; } = "";
-        public string SizeText { get; init; } = "";
+        public string BundleText { get; init; } = "";
         public string SourceText { get; init; } = "";
         public string SearchText { get; init; } = "";
         public string StateText { get; init; } = "";
         public string Initial { get; init; } = "";
         public bool UpdateAvailable { get; init; }
         public bool Enabled { get; init; } = true;
+
+        /// <summary>基础组件：随主程序附带、宿主强依赖，商店不提供卸载与禁用。</summary>
+        public bool Required { get; init; }
+
         public Brush FallbackBrush { get; init; } = Brushes.Gray;
 
         /// <summary>名称右侧的小标签（内置 / 本地导入 / 已禁用 / 待重启…），空则不显示。</summary>
@@ -120,18 +124,21 @@ internal sealed class PluginStoreWindow : Window
     private readonly HashSet<string> _expanded = new(StringComparer.OrdinalIgnoreCase);
 
     private CatalogIndex? _catalog;
-    private PluginStoreClient? _client;
+    private StoreSource? _source;
     private List<Row> _rows = new();
     private bool _busy;
 
     /// <summary>自检用：当前渲染出来的卡片数。</summary>
     internal int RenderedCardCount { get; private set; }
 
+    /// <summary>自检用：同一条插件被放进多个分组的次数，必须恒为 0。</summary>
+    internal int DuplicateCardCount { get; private set; }
+
     /// <summary>自检用：按第一行造一个详情窗（不弹模态，方便离屏截图）。</summary>
     internal PluginDetailWindow? CreateDetailForSelfTest()
     {
         var row = _rows.FirstOrDefault();
-        return row == null ? null : new PluginDetailWindow(row, _client);
+        return row == null ? null : new PluginDetailWindow(row, _catalog, _source);
     }
 
     public PluginStoreWindow(bool autoFetch = true)
@@ -177,8 +184,13 @@ internal sealed class PluginStoreWindow : Window
         actionRow.Children.Add(MakeBarButton("仓库设置…", OnSources));
         actionRow.Children.Add(MakeBarButton("导入本地插件…", OnImport));
         actionRow.Children.Add(MakeBarButton("打开插件目录", OnOpenPluginsRoot));
-        _btnRestart = MakeBarButton("立即重启", OnRestart);
-        _btnRestart.Visibility = Visibility.Collapsed;
+        var btnOrder = MakeBarButton("调整顺序…", OnOrder);
+        btnOrder.ToolTip = "拖拽调整插件在顶栏、窗格底栏、窗格菜单与托盘菜单里的先后顺序";
+        actionRow.Children.Add(btnOrder);
+        _btnRestart = MakeBarButton("重启程序", OnRestart);
+        // 常驻显示：刚安装/刚启用禁用的插件同样是「待重启」，但它们不进待生效队列
+        // （本次启动没加载过，不存在运行期替换问题），只看队列的话按钮会一直不出现。
+        _btnRestart.ToolTip = "重启主程序，让新安装、更新、卸载或启用/禁用的插件生效";
         actionRow.Children.Add(_btnRestart);
 
         topStack.Children.Add(searchRow);
@@ -259,7 +271,8 @@ internal sealed class PluginStoreWindow : Window
 
     // ==================== 数据 ====================
 
-    private async Task RefreshAsync()
+    /// <summary>拉仓库索引并重建卡片。自检也会直接调它（配合只留本地源，全程不联网）。</summary>
+    internal async Task RefreshAsync()
     {
         if (_busy) return;
         _busy = true;
@@ -269,10 +282,10 @@ internal sealed class PluginStoreWindow : Window
             var fetched = await PluginStoreService.Instance.FetchCatalogAsync();
 
             _catalog = fetched.Index;
-            _client = fetched.Client;
+            _source = fetched.Source;
 
             _status.Text = fetched.Ok
-                ? $"来源：{fetched.SourceName}，仓库共 {_catalog!.Plugins.Count} 个插件"
+                ? $"来源：{fetched.SourceName}，仓库共 {_catalog!.Plugins.Count} 个插件{BuildBundleNote(_catalog)}"
                 : "未能获取仓库索引（仍可管理本机已装插件）：" + string.Join("；", fetched.Errors);
         }
         catch (Exception ex)
@@ -324,13 +337,9 @@ internal sealed class PluginStoreWindow : Window
         _rows = rows;
         RebuildCategories();
         ApplyFilter();
-
-        _btnRestart.Visibility = PluginStoreService.Instance.Pending.Count > 0
-            ? Visibility.Visible
-            : Visibility.Collapsed;
     }
 
-    private static Row MakeRow(CatalogEntry? entry, PluginLoadResult? installed)
+    private Row MakeRow(CatalogEntry? entry, PluginLoadResult? installed)
     {
         var service = PluginStoreService.Instance;
         string id = entry?.Id ?? installed?.Manifest?.Id ?? "";
@@ -350,7 +359,8 @@ internal sealed class PluginStoreWindow : Window
         string category = entry?.Category ?? (installed != null ? "本地导入" : "未分类");
         string author = entry?.Author ?? installed?.Manifest?.Author ?? "";
         string description = entry?.Description ?? installed?.Manifest?.Description ?? "";
-        bool enabled = string.IsNullOrEmpty(id) || PluginStateStore.IsEnabled(id);
+        bool required = installed?.Manifest?.Required == true;
+        bool enabled = required || string.IsNullOrEmpty(id) || PluginStateStore.IsEnabled(id);
 
         var search = new StringBuilder();
         search.Append(name).Append(' ').Append(author).Append(' ').Append(description)
@@ -372,15 +382,16 @@ internal sealed class PluginStoreWindow : Window
             ReleaseNotes = entry?.ReleaseNotes ?? "",
             Homepage = entry?.Homepage ?? "",
             UpdatedAt = entry?.UpdatedAt ?? "",
-            SizeText = entry != null && entry.Size > 0 ? FormatSize(entry.Size) : "",
+            BundleText = entry != null ? BuildBundleNote(_catalog) : "",
             SourceText = record != null ? record.Source : (installed != null ? "本地导入" : ""),
             SearchText = search.ToString().ToLowerInvariant(),
             StateText = BuildStateText(installed, pending, updateAvailable, enabled),
             Initial = string.IsNullOrEmpty(name) ? "?" : name.Substring(0, 1).ToUpperInvariant(),
             UpdateAvailable = updateAvailable,
             Enabled = enabled,
+            Required = required,
             FallbackBrush = PickBrush(id),
-            TagText = BuildTagText(entry, installed, pending, enabled),
+            TagText = BuildTagText(entry, installed, pending, enabled, required),
             ActionText = installed == null ? "+" : (updateAvailable ? "更新" : "✓"),
             ActionWidth = installed == null || !updateAvailable ? 28 : 56,
             ActionEnabled = entry != null && (installed == null || updateAvailable),
@@ -405,7 +416,7 @@ internal sealed class PluginStoreWindow : Window
         };
     }
 
-    private static string BuildTagText(CatalogEntry? entry, PluginLoadResult? installed, PendingOp? pending, bool enabled)
+    private static string BuildTagText(CatalogEntry? entry, PluginLoadResult? installed, PendingOp? pending, bool enabled, bool required)
     {
         if (installed == null) return "";
         if (!enabled) return "已禁用";
@@ -415,6 +426,7 @@ internal sealed class PluginStoreWindow : Window
             or PluginLoadState.EntryNotFound
             or PluginLoadState.ManifestInvalid
             or PluginLoadState.Failed) return "异常";
+        if (required) return "基础组件";
         if (entry == null) return "本地导入";
         return installed.Manifest?.BuiltIn == true ? "内置" : "";
     }
@@ -469,32 +481,45 @@ internal sealed class PluginStoreWindow : Window
 
     // ==================== 分组与卡片 ====================
 
+    /// <summary>
+    /// 分组**互斥**：一条插件只出现在一个分组里。
+    /// 同一个插件既「可更新」又「已安装」还进「新品推荐」，会被读成三个插件——所以按
+    /// 可更新 → 已安装 → 新品推荐 → 各分类 的优先级依次认领，认领过的行不再参与后面的分组。
+    /// 「新品推荐」只在未安装插件多于预览数时才出现，否则它们直接按分类分组。
+    /// </summary>
     private static List<Section> BuildSections(List<Row> rows)
     {
         var sections = new List<Section>();
+        var claimed = new HashSet<Row>();
 
-        var updatable = rows.Where(r => r.UpdateAvailable).ToList();
-        if (updatable.Count > 0) sections.Add(new Section { Title = "可更新", Rows = updatable });
+        void Claim(string title, List<Row> group)
+        {
+            if (group.Count == 0) return;
+            foreach (var row in group) claimed.Add(row);
+            sections.Add(new Section { Title = title, Rows = group });
+        }
 
-        var installed = rows.Where(r => r.Installed != null).ToList();
-        if (installed.Count > 0) sections.Add(new Section { Title = "已安装", Rows = installed });
+        Claim("可更新", rows.Where(r => r.UpdateAvailable).ToList());
+        Claim("已安装", rows.Where(r => r.Installed != null && !claimed.Contains(r)).ToList());
 
-        var store = rows.Where(r => r.Entry != null).ToList();
+        // 认领完上面两组，剩下的只会是「仓库里有、本机没装」的插件
+        var uninstalled = rows.Where(r => r.Entry != null && !claimed.Contains(r)).ToList();
 
-        // 新品推荐：按仓库里的更新日期取最近几个
-        var fresh = store
-            .OrderByDescending(r => r.UpdatedAt, StringComparer.Ordinal)
-            .Take(SectionPreviewCount)
-            .ToList();
-        if (fresh.Count > 0) sections.Add(new Section { Title = "新品推荐", Rows = fresh });
+        if (uninstalled.Count > SectionPreviewCount)
+        {
+            var fresh = uninstalled
+                .OrderByDescending(r => r.UpdatedAt, StringComparer.Ordinal)
+                .Take(SectionPreviewCount)
+                .ToList();
+            Claim("新品推荐", fresh);
+        }
 
-        // 其余按分类分组
-        foreach (var group in store
-                     .Where(r => !fresh.Contains(r))
+        foreach (var group in uninstalled
+                     .Where(r => !claimed.Contains(r))
                      .GroupBy(r => r.Category, StringComparer.OrdinalIgnoreCase)
                      .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
         {
-            sections.Add(new Section { Title = group.Key, Rows = group.ToList() });
+            Claim(group.Key, group.ToList());
         }
 
         return sections;
@@ -507,6 +532,7 @@ internal sealed class PluginStoreWindow : Window
 
         if (rows.Count == 0)
         {
+            DuplicateCardCount = 0;
             var empty = new TextBlock { Text = "没有匹配的插件", Margin = new Thickness(0, 28, 0, 0) };
             empty.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
             empty.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
@@ -515,7 +541,10 @@ internal sealed class PluginStoreWindow : Window
             return;
         }
 
-        foreach (var section in BuildSections(rows))
+        var sections = BuildSections(rows);
+        DuplicateCardCount = sections.Sum(s => s.Rows.Count) - sections.SelectMany(s => s.Rows).Distinct().Count();
+
+        foreach (var section in sections)
         {
             bool expanded = _expanded.Contains(section.Title);
             bool truncated = !expanded && section.Rows.Count > SectionPreviewCount;
@@ -704,7 +733,7 @@ internal sealed class PluginStoreWindow : Window
 
     private void OpenDetail(Row row)
     {
-        var window = new PluginDetailWindow(row, _client) { Owner = this };
+        var window = new PluginDetailWindow(row, _catalog, _source) { Owner = this };
         window.ShowDialog();
         RebuildRows();
     }
@@ -713,7 +742,7 @@ internal sealed class PluginStoreWindow : Window
     private async void OnCardAction(Row row)
     {
         if (_busy) return;
-        if (row.Entry == null || _client == null || !row.ActionEnabled)
+        if (row.Entry == null || _catalog == null || _source == null || !row.ActionEnabled)
         {
             OpenDetail(row);
             return;
@@ -725,14 +754,7 @@ internal sealed class PluginStoreWindow : Window
             _status.Text = $"正在下载 {row.Name}…";
             _progress.Value = 0;
 
-            var result = await PluginStoreService.Instance.InstallAsync(row.Entry, _client, p =>
-            {
-                if (!IsLoaded) return;
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (IsLoaded) _progress.Value = p;
-                }));
-            });
+            var result = await PluginStoreService.Instance.InstallAsync(_catalog, row.Entry, _source, ReportProgress);
 
             _status.Text = result.Message;
             if (!result.Ok) Alert.ShowError(this, result.Message, "安装插件");
@@ -747,6 +769,29 @@ internal sealed class PluginStoreWindow : Window
             _busy = false;
             _progress.Value = 0;
             RebuildRows();
+        }
+    }
+
+    /// <summary>
+    /// 安装进度回调。服务内部用了 ConfigureAwait(false)，回调很可能来自后台线程，
+    /// 而 IsLoaded 这类 UI 成员只能在 UI 线程读——先判线程再碰 UI，窗口已关就丢弃。
+    /// </summary>
+    private void ReportProgress(int percent)
+    {
+        try
+        {
+            if (!Dispatcher.CheckAccess())
+            {
+                if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+                Dispatcher.BeginInvoke(new Action(() => ReportProgress(percent)));
+                return;
+            }
+            if (!IsLoaded) return;
+            _progress.Value = percent;
+        }
+        catch (TaskCanceledException)
+        {
+            // 窗口已关闭、调度器已停：进度条不必再更新，不影响安装本身
         }
     }
 
@@ -785,9 +830,24 @@ internal sealed class PluginStoreWindow : Window
         _ = RefreshAsync();
     }
 
+    /// <summary>调整插件在各注入点里的显示顺序。保存后宿主立即重排，不需要重启。</summary>
+    private void OnOrder()
+    {
+        var window = new PluginOrderWindow { Owner = this };
+        window.ShowDialog();
+    }
+
     private void OnRestart()
     {
-        if (Alert.ShowConfirm(this, "待生效的插件更新/卸载需要重启才生效。\n\n现在重启程序？", "重启程序") != MessageBoxResult.Yes)
+        // 有待生效的操作就说明为什么要重启；没有也允许重启（插件加载状态异常时用户往往就想重启一次）
+        bool needsRestart = PluginStoreService.Instance.Pending.Count > 0
+                            || _rows.Any(r => r.Pending != null
+                                              || r.Installed?.State == PluginLoadState.PendingRestart
+                                              || r.StateText.Contains("重启"));
+        string message = needsRestart
+            ? "有插件操作要重启后才生效（安装、更新、卸载或启用/禁用）。\n\n现在重启程序？"
+            : "当前没有待生效的插件操作。\n\n仍然重启程序？";
+        if (Alert.ShowConfirm(this, message, "重启程序") != MessageBoxResult.Yes)
             return;
 
         PluginStoreService.Instance.RestartApp();
@@ -797,8 +857,8 @@ internal sealed class PluginStoreWindow : Window
 
     private async Task LoadIconsAsync()
     {
-        if (_client == null) return;
-        var client = _client;
+        if (_source == null) return;
+        var client = new PluginStoreClient(_source);
 
         foreach (var row in _rows.ToList())
         {
@@ -838,6 +898,19 @@ internal sealed class PluginStoreWindow : Window
     }
 
     // ==================== 小工具 ====================
+
+    /// <summary>整包说明：装任一插件都要下整包，所以把整包的文件名、大小、版本说清楚。</summary>
+    private static string BuildBundleNote(CatalogIndex? index)
+    {
+        var bundle = index?.Bundle;
+        if (bundle == null) return "";
+
+        string file = string.IsNullOrWhiteSpace(bundle.File) ? PluginStoreClient.BundleAssetName : bundle.File;
+        var parts = new List<string> { "整包 " + file };
+        if (bundle.Size > 0) parts.Add(FormatSize(bundle.Size));
+        if (!string.IsNullOrWhiteSpace(bundle.Version)) parts.Add("v" + bundle.Version.Trim().TrimStart('v', 'V'));
+        return string.Join(" ", parts);
+    }
 
     private static string FormatSize(long bytes)
     {

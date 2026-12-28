@@ -11,6 +11,14 @@ namespace wxd.files.wpf.Plugins;
 /// </summary>
 internal sealed class PluginStorage : IPluginStorage
 {
+    /// <summary>
+    /// 自检用：把插件存储根目录指到别处。插件目录与插件存储目录本来是同一个（<c>.wxd-work/plugins/&lt;id&gt;/</c>），
+    /// 自检从临时目录加载插件时，存储却会落回插件根目录——那会在商店里多出几个没有 plugin.json 的坏条目。
+    /// </summary>
+    internal static string? RootOverride { get; set; }
+
+    private static string Root => RootOverride ?? Path.Combine(AppContext.BaseDirectory, ".wxd-work", "plugins");
+
     private readonly string _dir;
 
     public PluginStorage(string pluginId)
@@ -22,7 +30,7 @@ internal sealed class PluginStorage : IPluginStorage
             if (pluginId.Contains(c))
                 throw new ArgumentException($"插件 Id 含非法字符：{pluginId}", nameof(pluginId));
 
-        _dir = Path.Combine(AppContext.BaseDirectory, ".wxd-work", "plugins", pluginId);
+        _dir = Path.Combine(Root, pluginId);
     }
 
     public string Directory

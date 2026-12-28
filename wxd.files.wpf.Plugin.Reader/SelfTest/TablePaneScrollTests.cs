@@ -1,13 +1,13 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using wxd.files.winforms;
 
-namespace wxd.files.wpf.TableTests;
+namespace wxd.files.wpf.Plugin.Reader.SelfTest;
 
 /// <summary>
-/// 表格阅读器横向列窗口（TableCellText / ColumnWindow）回归：47 列宽表浏览态只给视口内列排版，
+/// 表格阅读器横向列窗口（TableCellText / ColumnWindow）回归（随阅读器插件走，宿主测试工程经别名调用）：47 列宽表浏览态只给视口内列排版，
 /// 横滚、纵滚、过滤切换后每个可见格的文本都必须与行数据一致，不能残留旧行文本或漏填；
 /// 搜索命中/清空、宿主差异着色、选中/整行高亮、编辑态底色都直接刷新已实例化单元格，不再切换整列模板。
 /// </summary>
