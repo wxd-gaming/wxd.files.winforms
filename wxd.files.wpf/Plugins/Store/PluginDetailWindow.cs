@@ -259,11 +259,14 @@ internal sealed class PluginDetailWindow : Window
     private void ApplyButtonStates()
     {
         bool hasSource = _index != null && _source != null && !_busy;
+        // 已登记待生效（刚点过更新/卸载）：按钮要禁用，否则会重复下载、重复登记
+        bool pending = PluginStoreService.Instance.FindPending(_row.Id) != null;
         // 基础组件随主程序附带、宿主强依赖：只留「更新」，不给卸载与禁用
-        bool manageable = _row.Installed != null && !_busy && !_row.Required;
+        bool manageable = _row.Installed != null && !_busy && !_row.Required && !pending;
 
-        _btnInstall.IsEnabled = _row.Entry != null && _row.Installed == null && hasSource;
-        _btnUpdate.IsEnabled = _row.Entry != null && _row.UpdateAvailable && hasSource;
+        _btnInstall.IsEnabled = !pending && _row.Entry != null && _row.Installed == null && hasSource;
+        _btnUpdate.IsEnabled = !pending && _row.Entry != null && _row.UpdateAvailable && hasSource;
+        _btnUpdate.Content = pending ? "待重启" : "更新";
         _btnUninstall.IsEnabled = manageable;
         _btnToggle.IsEnabled = manageable;
         _btnUninstall.Visibility = _row.Required ? Visibility.Collapsed : Visibility.Visible;

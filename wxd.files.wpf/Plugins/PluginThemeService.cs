@@ -101,6 +101,8 @@ internal sealed class PluginThemeService : IThemeService
 
     public Color Signal(Color color) => Theme.Signal(color);
 
+    public Color CellTint(Color pastel) => Theme.CellTint(pastel);
+
     public void AttachWindow(Window window)
     {
         Theme.ApplyCaption(window);

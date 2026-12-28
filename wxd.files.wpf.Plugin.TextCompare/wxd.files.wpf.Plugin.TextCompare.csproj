@@ -1,0 +1,75 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>wxd.files.wpf.Plugin.TextCompare</RootNamespace>
+    <AssemblyName>wxd.files.wpf.Plugin.TextCompare</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
+    <!-- 插件按目录加载：NuGet 依赖（ExcelDataReader）必须随插件目录一起打包，
+         否则运行期找不到程序集。整包脚本会收走插件输出目录下的全部 dll。 -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <!-- 插件只引用契约程序集，不引用宿主：宿主内部重构不会波及插件 -->
+  <ItemGroup>
+    <ProjectReference Include="..\wxd.files.wpf.Plugins.Abstractions\wxd.files.wpf.Plugins.Abstractions.csproj" />
+  </ItemGroup>
+
+  <!-- 宿主测试工程经程序集别名调用本插件的回归用例（SelfTest/），需要看到插件的 internal 类型 -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="wxd.files.wpf.TableTests" />
+  </ItemGroup>
+
+  <!-- 迁过来的文件依赖这两个全局 using；插件工程补齐，迁移 diff 保持为零 -->
+  <ItemGroup>
+    <Using Include="wxd.files.winforms" />
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <!--
+    共享工具包按需链接（不整体导入 Toolkit.props：ToolPanelBase / ToolWindow 是工具面板骨架，比对窗口用不到）：
+      HostKit          —— Host / Theme / AppBackground / Alert 适配，转发到契约服务
+      ToolUiKit        —— ToolUi / ToolField / ToolbarPanel，转发到契约 IUiFactory
+      TextFileReader   —— 按行读文本（严格 UTF-8 采样失败退回 GB18030）
+      JsonToolEngine   —— 「对比前按 key 排序」用它的 Parse / Format(sortKeys)
+      YamlKeySorter    —— YAML 的保守 key 排序（不支持的结构直接放弃）
+      SimpleTableReader —— CSV / Excel 原始单元格读取（表格模式）
+      GlobalConst      —— 换行符与制表符常量
+    只链接 Toolkit 共享源码目录，**不链接宿主工程的任何源文件**。
+  -->
+  <ItemGroup>
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\HostKit.cs" Link="Toolkit\HostKit.cs" />
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\ToolUiKit.cs" Link="Toolkit\ToolUiKit.cs" />
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\TextFileReader.cs" Link="Toolkit\TextFileReader.cs" />
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\JsonToolEngine.cs" Link="Toolkit\JsonToolEngine.cs" />
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\YamlKeySorter.cs" Link="Toolkit\YamlKeySorter.cs" />
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\SimpleTableReader.cs" Link="Toolkit\SimpleTableReader.cs" />
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\GlobalConst.cs" Link="Toolkit\GlobalConst.cs" />
+  </ItemGroup>
+
+  <!-- 表格模式读 xlsx / xls -->
+  <ItemGroup>
+    <PackageReference Include="ExcelDataReader" Version="3.7.0" />
+  </ItemGroup>
+
+  <!-- 开发期可选：把插件投到宿主的 .wxd-work\plugins\text-compare，本机直接验收「已安装」状态。
+       默认不投：随主程序发布时是「未安装」状态，只出现在商店里。
+       用法：dotnet build -p:DeployToHost=true -->
+  <PropertyGroup>
+    <DeployToHost Condition="'$(DeployToHost)' == ''">false</DeployToHost>
+  </PropertyGroup>
+  <Target Name="DeployToHostPlugins" AfterTargets="Build" Condition="'$(DeployToHost)' == 'true'">
+    <ItemGroup>
+      <PluginDeployFiles Include="$(TargetDir)*.dll" />
+      <PluginDeployFiles Include="plugin.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PluginDeployFiles)"
+          DestinationFolder="$(MSBuildThisFileDirectory)..\wxd.files.wpf\bin\$(Configuration)\net10.0-windows7.0\.wxd-work\plugins\text-compare"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

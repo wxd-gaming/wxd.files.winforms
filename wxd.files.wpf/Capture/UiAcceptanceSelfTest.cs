@@ -119,6 +119,7 @@ namespace wxd.files.wpf
                 await RunReaderAsync(r, demoDir);
                 await RunLogsAsync(r, demoDir);
                 await RunToolPluginsAsync(r);
+                await RunTextCompareAsync(r, demoDir);
                 await RunDbWindowAsync(r);
                 await RunDbDialogsAsync(r);
                 await RunNotesAsync(r);
@@ -184,10 +185,24 @@ namespace wxd.files.wpf
 
                 int panes = FindVisuals<FilePane>(win).Count();
                 r.Check(panes >= 1, $"主窗口窗格已创建（{panes} 个）");
-                // 工具箱、笔记、数据库、阅读器都已迁成插件：顶栏只剩这一个内置入口，其余由插件注入
-                foreach (string id in new[] { "btnCompare" })
-                    r.Check(FindById(win, id) is Button, "顶栏入口存在：" + id);
+                // 工具箱、文本比对、笔记、数据库、阅读器都已迁成插件：顶栏不再有内置动作按钮，入口全部由插件注入
                 // 插件现在不预装：装了才断言它的入口，没装就跳过（商店里用户自己装）
+                bool textCompareLoaded = Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded
+                    && string.Equals(x.Manifest?.Id, "text-compare", StringComparison.OrdinalIgnoreCase));
+                if (textCompareLoaded)
+                {
+                    r.Check(Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TopBarButton)
+                                .Any(c => c.Id == "text-compare.open.topbar"),
+                            "文本比对插件已注册顶栏入口");
+                    r.Check(Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.TrayMenu)
+                                .Any(c => c.Id == "text-compare.open.tray"),
+                            "文本比对插件已注册托盘入口");
+                }
+                else
+                {
+                    r.Skip("文本比对插件未安装，跳过顶栏/托盘入口检查");
+                    r.Check(FindButtonByContent(win, "文本比对") == null, "顶栏已无内置「文本比对」按钮（已迁成插件）");
+                }
                 bool logAnalysisLoaded = Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded
                     && string.Equals(x.Manifest?.Id, "log-analysis", StringComparison.OrdinalIgnoreCase));
                 if (logAnalysisLoaded)
@@ -483,6 +498,147 @@ namespace wxd.files.wpf
             catch { }
         }
 
+        /// <summary>
+        /// 文本比对插件验收：走契约路径调起顶栏入口，验证窗口能开、文本与表格两种模式都能比、
+        /// 「只保留差异行」能筛、列结构与标题后缀符合规格。宿主不引用插件程序集，
+        /// 全部按窗口标题 / 控件类型 / 按钮内容定位。
+        /// </summary>
+        private static async Task RunTextCompareAsync(Report r, string demoDir)
+        {
+            r.Section("文本比对插件");
+
+            var contribution = Plugins.PluginHost.Instance
+                .Contributions(Plugins.UiSlot.TopBarButton)
+                .FirstOrDefault(c => c.Id == "text-compare.open.topbar");
+            if (contribution == null)
+            {
+                r.Skip("文本比对插件未安装，跳过文本比对验收");
+                return;
+            }
+
+            Window? win = null;
+            try
+            {
+                var utf8 = new UTF8Encoding(false);
+                string leftText = Path.Combine(demoDir, "compare-left.txt");
+                string rightText = Path.Combine(demoDir, "compare-right.txt");
+                File.WriteAllText(leftText, "alpha\nbeta\ngamma\ndelta\n", utf8);
+                File.WriteAllText(rightText, "alpha\nBETA\ngamma\nepsilon\ndelta\n", utf8);
+
+                string leftCsv = Path.Combine(demoDir, "compare-left.csv");
+                string rightCsv = Path.Combine(demoDir, "compare-right.csv");
+                File.WriteAllText(leftCsv, "id,name,hp\r\n1,slime,10\r\n2,goblin,20\r\n", utf8);
+                File.WriteAllText(rightCsv, "id,name,hp\r\n1,slime,12\r\n2,goblin,20\r\n3,boss,100\r\n", utf8);
+
+                Plugins.PluginInvoker.Launch(contribution,
+                    new Plugins.PluginLaunchContext { Slot = Plugins.UiSlot.TopBarButton });
+
+                bool shown = await WaitUntilAsync(() => (win = FindWindowByTitle("文本比对")) != null, 8000);
+                r.Check(shown, "文本比对窗口已打开");
+                if (win == null) return;
+                await PumpAsync(250);
+
+                var grids = FindVisuals<DataGrid>(win).ToList();
+                r.Check(grids.Count == 2, $"左右各一个网格（找到 {grids.Count} 个）");
+                if (grids.Count < 2) return;
+
+                // 路径输入框在顶栏，视觉顺序就是左、右；网格单元格是 TextBlock，不会混进来
+                var fields = FindVisuals<TextBox>(win).Take(2).ToList();
+                r.Check(fields.Count == 2, $"左右各一个路径输入框（找到 {fields.Count} 个）");
+                if (fields.Count < 2) return;
+
+                var compare = FindButtonByContent(win, "比对");
+                r.Check(compare != null, "存在「比对」按钮");
+                if (compare == null) return;
+
+                // ---------- 文本模式 ----------
+                fields[0].Text = leftText;
+                fields[1].Text = rightText;
+                ClickButton(compare);
+
+                bool textDone = await WaitUntilAsync(() => grids.All(g => g.Items.Count > 0), 8000);
+                r.Check(textDone, $"文本模式比对出结果（左 {grids[0].Items.Count} 行 / 右 {grids[1].Items.Count} 行）");
+                r.Check(grids[0].Items.Count == grids[1].Items.Count, "两侧行数一致（共用同一份对齐结果）");
+                r.Check(grids.All(g => g.Columns.Count == 2), $"文本模式列结构：行号 + 内容（实际 {grids[0].Columns.Count} 列）");
+
+                string? status = FindVisuals<TextBlock>(win).Select(t => t.Text ?? "")
+                    .FirstOrDefault(t => t.Contains("修改") || t.Contains("新增") || t.Contains("删除"));
+                r.Check(!string.IsNullOrEmpty(status), "状态栏给出差异统计：" + status);
+
+                // 内容列必须真的有文字且前景色非空：把 Foreground 绑成 null 会断掉继承链，文字整片看不见
+                var contentCells = FindVisuals<DataGridCell>(win)
+                    .Where(c => (c.Column?.Header as string) == "内容")
+                    .Take(2)
+                    .ToList();
+                r.Check(contentCells.Count == 2 && contentCells.All(c =>
+                            FindVisuals<TextBlock>(c).FirstOrDefault() is { } tb
+                            && !string.IsNullOrEmpty(tb.Text)
+                            && tb.Foreground is SolidColorBrush { Opacity: > 0 }),
+                    "内容列有文字且前景色非空（" + string.Join(" / ",
+                        contentCells.Select(c => FindVisuals<TextBlock>(c).FirstOrDefault()?.Text)) + "）");
+
+                // 逐行核对内容：行虚拟化用回收容器时会带上批行的状态，偶发「底色对、文字却是别的行」。
+                // 现在网格改成 Standard 虚拟化且列只在结构变化时重建，这里把结果固化成断言防回归。
+                static List<string> RowTexts(DataGrid grid) => FindVisuals<DataGridRow>(grid)
+                    .Select(row => FindVisuals<DataGridCell>(row).Skip(1).FirstOrDefault())
+                    .Select(cell => cell == null ? "?" : FindVisuals<TextBlock>(cell).FirstOrDefault()?.Text ?? "")
+                    .ToList();
+
+                var leftTexts = RowTexts(grids[0]);
+                var rightTexts = RowTexts(grids[1]);
+                r.Check(leftTexts.SequenceEqual(new[] { "alpha", "beta", "gamma", "", "delta" }),
+                    "左侧逐行内容正确（" + string.Join(" / ", leftTexts) + "）");
+                r.Check(rightTexts.SequenceEqual(new[] { "alpha", "BETA", "gamma", "epsilon", "delta" }),
+                    "右侧逐行内容正确（" + string.Join(" / ", rightTexts) + "）");
+
+                // 差异行必须带底色：左侧第 2 行是修改，右侧第 4 行是新增
+                bool leftTinted = FindVisuals<DataGridRow>(grids[0]).Skip(1).FirstOrDefault() is { } tintRow
+                    && FindVisuals<DataGridCell>(tintRow).Skip(1).FirstOrDefault()?.Background
+                        is SolidColorBrush { Color.A: > 0 };
+                bool rightTinted = FindVisuals<DataGridRow>(grids[1]).Skip(3).FirstOrDefault() is { } addRow
+                    && FindVisuals<DataGridCell>(addRow).Skip(1).FirstOrDefault()?.Background
+                        is SolidColorBrush { Color.A: > 0 };
+                r.Check(leftTinted && rightTinted, "差异行有底色标记（左侧修改行 / 右侧新增行）");
+
+                await CaptureAsync(r, win, "10-text-compare-text");
+
+                // 只保留差异行：行数应减少
+                var onlyDiff = FindVisuals<CheckBox>(win).FirstOrDefault(c => (c.Content as string) == "只保留差异行");
+                r.Check(onlyDiff != null, "存在「只保留差异行」复选框");
+                if (onlyDiff != null)
+                {
+                    int before = grids[0].Items.Count;
+                    onlyDiff.IsChecked = true;
+                    await PumpAsync(250);
+                    int after = grids[0].Items.Count;
+                    r.Check(after > 0 && after < before, $"勾选后只剩差异行（{before} → {after}）");
+                    onlyDiff.IsChecked = false;
+                    await PumpAsync(200);
+                }
+
+                // ---------- 表格模式 ----------
+                fields[0].Text = leftCsv;
+                fields[1].Text = rightCsv;
+                ClickButton(compare);
+
+                bool tableDone = await WaitUntilAsync(() => grids.All(g => g.Columns.Count >= 4), 8000);
+                r.Check(tableDone, $"表格模式列结构：行号 + A/B/C（实际 {grids[0].Columns.Count} 列）");
+                r.Check(grids.All(g => g.Items.Count == 4), $"表格按行号对齐（左右各 3/4 行 → 4 行，实际 {grids[0].Items.Count} 行）");
+                r.Check(FindVisuals<TextBlock>(win).Any(t => (t.Text ?? "").Contains("（表格）")),
+                    "两侧标题带「（表格）」后缀");
+
+                await CaptureAsync(r, win, "11-text-compare-table");
+            }
+            catch (Exception ex)
+            {
+                r.Check(false, "文本比对插件异常：" + ex.Message);
+            }
+            finally
+            {
+                await CloseAsync(win);
+            }
+        }
+
         private static Task RunDbWindowAsync(Report r)
         {
             r.Section("数据库窗口 DbWindow（空状态 + SQL 页签）");
@@ -528,15 +684,20 @@ namespace wxd.files.wpf
                     r.Check(grid != null, "卡片网格存在");
                     r.Check(win.RenderedCardCount >= 1, $"商店至少渲染出一张卡片（当前 {win.RenderedCardCount} 张）");
                     r.Check(Plugins.PluginHost.Instance.Results.Any(x => x.IsLoaded), "存在已成功加载的插件");
+
+                    // 卡片上要能看出当前版本与安装时间（可更新时版本行会带 → 目标版本）
+                    var cardTexts = FindVisuals<TextBlock>(win).Select(t => t.Text ?? "").ToList();
+                    r.Check(cardTexts.Any(t => t.StartsWith("v") && t.Contains('.')), "卡片显示版本号");
+                    r.Check(cardTexts.Any(t => t.Contains("安装于")), "已安装插件卡片显示安装时间");
                 }
                 else
                 {
                     r.Skip("本机没有已装插件：商店只列本机已装，卡片与加载相关检查跳过");
                 }
-                r.Check(win.DuplicateCardCount == 0, $"同一插件不会出现在多个分组（重复 {win.DuplicateCardCount}）");
+                r.Check(win.DuplicateCardCount == 0, $"同一插件只出现一次（重复 {win.DuplicateCardCount}）");
                 await CaptureAsync(r, win, "24-plugin-store");
 
-                // 程序目录带了随包索引时再拉一次本地源：分组互斥要有仓库数据才真正被验证到（全程不联网）
+                // 程序目录带了随包索引时再拉一次本地源：按分类分组、已安装留在原分类里要有仓库数据才真正被验证到（全程不联网）
                 if (File.Exists(Plugins.Store.PluginStoreClient.LocalCatalogPath))
                 {
                     Plugins.Store.PluginStoreService.Instance.SetSources(new[] { "local" });
@@ -545,7 +706,7 @@ namespace wxd.files.wpf
                         await win.RefreshAsync();
                         await PumpAsync(220);
                         r.Check(win.RenderedCardCount >= 1, $"拉取随包索引后仍渲染出卡片（当前 {win.RenderedCardCount} 张）");
-                        r.Check(win.DuplicateCardCount == 0, $"有仓库数据时分组仍互斥（重复 {win.DuplicateCardCount}）");
+                        r.Check(win.DuplicateCardCount == 0, $"有仓库数据时同一插件只出现一次（重复 {win.DuplicateCardCount}）");
                         await CaptureAsync(r, win, "24c-plugin-store-catalog");
                     }
                     finally

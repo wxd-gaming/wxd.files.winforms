@@ -30,6 +30,7 @@
       HostKit    —— Host / Theme / AppBackground / Alert 适配，转发到契约服务
       ToolUiKit  —— ToolUi / ToolField / ToolbarPanel，转发到契约 IUiFactory
       AtomicFileWriter / TextFileReader —— 存储与文本读取
+      SimpleTableReader / GlobalConst —— 原始单元格读取（导入用）与换行/分隔符常量
     只链接 Toolkit 共享源码目录，**不链接宿主工程的任何源文件**。
   -->
   <ItemGroup>
@@ -37,6 +38,8 @@
     <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\ToolUiKit.cs" Link="Toolkit\ToolUiKit.cs" />
     <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\AtomicFileWriter.cs" Link="Toolkit\AtomicFileWriter.cs" />
     <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\TextFileReader.cs" Link="Toolkit\TextFileReader.cs" />
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\SimpleTableReader.cs" Link="Toolkit\SimpleTableReader.cs" />
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\GlobalConst.cs" Link="Toolkit\GlobalConst.cs" />
   </ItemGroup>
 
   <!-- 导入导出走 Excel：读用 ExcelDataReader，写用 MiniExcel -->
@@ -47,9 +50,10 @@
   </ItemGroup>
 
   <!--
-    Kit/ 是插件自带的宿主基础设施副本（DialogUi / InputDialog / ThemeProgressBar / SimpleTableReader /
-    GlobalConst）：宿主其它模块还在用它们，所以不能从宿主移走，只能各带一份。
+    Kit/ 是插件自带的宿主基础设施副本（DialogUi / InputDialog / ThemeProgressBar）：
+    宿主其它模块还在用它们，所以不能从宿主移走，只能各带一份。
     插件是独立程序集，同名类型与宿主互不可见，不会冲突。
+    （SimpleTableReader 与 GlobalConst 已提到 Toolkit 共享目录，这里不再自带副本。）
   -->
 
   <!-- 开发期可选：把插件投到宿主的 .wxd-work\plugins\database，本机直接验收「已安装」状态。

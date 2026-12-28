@@ -679,12 +679,22 @@ internal sealed class PluginStoreService
 
     private void AddPending(PendingOp op)
     {
+        var staleDirs = new List<string>();
         lock (_lock)
         {
+            // 同一个插件重复登记（用户连点两次「更新」）：旧的暂存目录要一并清掉，否则永远留在 plugin-stage
+            foreach (var old in _pending.Items)
+            {
+                if (!string.Equals(old.Id, op.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(old.StagingDir)
+                    && !string.Equals(old.StagingDir, op.StagingDir, StringComparison.OrdinalIgnoreCase))
+                    staleDirs.Add(old.StagingDir);
+            }
             _pending.Items.RemoveAll(p => string.Equals(p.Id, op.Id, StringComparison.OrdinalIgnoreCase));
             _pending.Items.Add(op);
             SavePending();
         }
+        foreach (string dir in staleDirs) TryDeleteDirectory(dir);
     }
 
     // ==================== 静默更新检查 ====================

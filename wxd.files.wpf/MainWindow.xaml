@@ -36,9 +36,7 @@
                     <ScrollViewer Grid.Column="2" HorizontalScrollBarVisibility="Auto"
                                   VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
                         <StackPanel x:Name="actionPanel" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="btnCompare" Content="文本比对" Style="{StaticResource TkRaisedButton}"
-                                    Margin="0,0,6,0" Click="OnCompareText" />
-                            <!-- 笔记与数据库已迁为插件：装上后由 pluginPanel 注入顶栏独立按钮 -->
+                            <!-- 文本比对、笔记、数据库、阅读器都已迁为插件：装上后由 pluginPanel 注入顶栏独立按钮 -->
                             <!-- 插件注入区（Global 作用域，无参数注入）；内置按钮之后、自定义命令按钮之前 -->
                             <StackPanel x:Name="pluginPanel" Orientation="Horizontal" VerticalAlignment="Center" />
                         </StackPanel>

@@ -58,18 +58,16 @@ namespace wxd.files.wpf
         private readonly IntPtr _hIcon;
         private readonly bool _ownIcon;
         private readonly Action _showMain;
-        private readonly Action _openCompare;
         private readonly Action _openShot;
         private readonly Action _exit;
         private bool _disposed;
         private bool _hintShown;
 
         public TrayIcon(Window window, Action showMain,
-            Action openCompare, Action openShot, Action exit)
+            Action openShot, Action exit)
         {
             _window = window;
             _showMain = showMain;
-            _openCompare = openCompare;
             _openShot = openShot;
             _exit = exit;
             _hwnd = new WindowInteropHelper(window).Handle;
@@ -157,7 +155,6 @@ namespace wxd.files.wpf
             show.Click += (_, _) => _showMain();
             menu.Items.Add(show);
             menu.Items.Add(new Separator());
-            menu.Items.Add(ActionItem("文本比对", _openCompare));
             menu.Items.Add(ActionItem("截屏标注", _openShot));
 
             // 插件项：托盘是全局槽位，不注入目录与选中项，Owner 恒为 null

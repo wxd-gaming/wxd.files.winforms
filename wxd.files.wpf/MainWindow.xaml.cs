@@ -197,27 +197,12 @@ namespace wxd.files.wpf
             AppStateStore.Save();
         }
 
-        /// <summary>动作按钮统一宽度 = max(文字宽 + 24, 84)，对应 WinForms FitWidth(text, 84)。</summary>
+        /// <summary>
+        /// 顶栏高度随主题按钮高度走（对齐 WinForms LayoutTopBar：BarHeight+6）。
+        /// 内置动作按钮已全部迁成插件，插件按钮宽度由 MakeCommandButton 自算，这里不再统一宽度。
+        /// </summary>
         private void EqualizeActionWidths()
         {
-            string[] texts = { "文本比对" };
-            Button[] buttons = { btnCompare };
-            var typeface = new Typeface(Theme.Ui, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-            double max = 84;
-            foreach (var t in texts)
-            {
-                var ft = new FormattedText(t, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                    typeface, Theme.BodySize, Brushes.Black, 96);
-                double w = Math.Max(84, Math.Ceiling(ft.WidthIncludingTrailingWhitespace) + 28);
-                if (w > max) max = w;
-            }
-            // 对齐 WinForms LayoutTopBar：主操作按钮统一宽度、高度 RowH+4；顶栏高 BarHeight+6
-            double actionH = Theme.P.ButtonHeight + 4;
-            foreach (var b in buttons)
-            {
-                b.Width = max;
-                b.Height = actionH;
-            }
             topBar.Height = Theme.P.ButtonHeight + 22;
             segSettings.InvalidateMeasure();
         }
@@ -335,10 +320,7 @@ namespace wxd.files.wpf
             BuildPanes();
         }
 
-        // ============ 独立窗口入口（尚未移植，先明确反馈） ============
-
-        private void OnCompareText(object sender, RoutedEventArgs e)
-            => Toast.ShowToast("文本比对窗口（WPF 版）待接入", ToastKind.Info, 1600);
+        // ============ 独立窗口入口 ============
 
         private void OnOpenSettings(object sender, RoutedEventArgs e)
         {
@@ -366,7 +348,6 @@ namespace wxd.files.wpf
                 try
                 {
                     _trayIcon = new TrayIcon(this, ShowMainWindow,
-                        () => OnCompareText(this, new RoutedEventArgs()),
                         StartShot,
                         ExitFromTray);
                 }

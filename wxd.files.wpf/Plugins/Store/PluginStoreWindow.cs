@@ -19,7 +19,7 @@ using wxd.files.wpf.Plugins.Store;
 namespace wxd.files.wpf;
 
 /// <summary>
-/// 插件商店：卡片网格 + 分组（可更新 / 已安装 / 新品推荐 / 各分类），搜索与筛选实时生效。
+/// 插件商店：卡片网格 + 按分类分组（已安装/可更新的插件留在原分类里，状态标在卡片上），搜索与筛选实时生效。
 ///
 /// 数据是「仓库条目 ∪ 本机已装插件」的并集——仓库拉不到时（断网、没发布索引）本机插件照样能管理。
 /// 卡片右侧按钮直接装或更新；点卡片本身打开详情（卸载、启用/禁用、目录、主页都在详情里）。
@@ -61,6 +61,9 @@ internal sealed class PluginStoreWindow : Window
 
         /// <summary>名称右侧的小标签（内置 / 本地导入 / 已禁用 / 待重启…），空则不显示。</summary>
         public string TagText { get; init; } = "";
+
+        /// <summary>版本与安装时间：v1.0.0 · 安装于 2026-12-28 16:29；可更新时 v1.0.0 → v1.2.0。</summary>
+        public string MetaText { get; init; } = "";
 
         /// <summary>卡片右侧按钮：未安装是「+」，可更新是「更新」，已装最新是「✓」（不可点）。</summary>
         public string ActionText { get; init; } = "";
@@ -356,6 +359,16 @@ internal sealed class PluginStoreWindow : Window
             ? $"{installedVersion} → {entry!.Version}"
             : (installedVersion.Length > 0 ? installedVersion : entry?.Version ?? "-");
 
+        // 卡片上的版本行：当前版本（已装取清单版本，未装取仓库版本）；可更新时带上目标版本
+        string currentVersion = installedVersion.Length > 0 ? installedVersion : entry?.Version ?? "";
+        string versionPart = currentVersion.Length == 0
+            ? ""
+            : updateAvailable ? $"v{currentVersion} → v{entry!.Version}" : $"v{currentVersion}";
+        string installedAt = BuildInstalledAt(record, installed);
+        string metaText = versionPart
+                          + (versionPart.Length > 0 && installedAt.Length > 0 ? " · " : "")
+                          + (installedAt.Length > 0 ? "安装于 " + installedAt : "");
+
         string category = entry?.Category ?? (installed != null ? "本地导入" : "未分类");
         string author = entry?.Author ?? installed?.Manifest?.Author ?? "";
         string description = entry?.Description ?? installed?.Manifest?.Description ?? "";
@@ -391,10 +404,13 @@ internal sealed class PluginStoreWindow : Window
             Enabled = enabled,
             Required = required,
             FallbackBrush = PickBrush(id),
-            TagText = BuildTagText(entry, installed, pending, enabled, required),
-            ActionText = installed == null ? "+" : (updateAvailable ? "更新" : "✓"),
-            ActionWidth = installed == null || !updateAvailable ? 28 : 56,
-            ActionEnabled = entry != null && (installed == null || updateAvailable),
+            TagText = BuildTagText(entry, installed, pending, enabled, required, updateAvailable),
+            MetaText = metaText,
+            ActionText = pending != null
+                ? (pending.Op == "uninstall" ? "待卸载" : "待重启")
+                : (installed == null ? "+" : (updateAvailable ? "更新" : "✓")),
+            ActionWidth = pending != null ? 56 : (installed == null || !updateAvailable ? 28 : 56),
+            ActionEnabled = pending == null && entry != null && (installed == null || updateAvailable),
         };
     }
 
@@ -416,7 +432,7 @@ internal sealed class PluginStoreWindow : Window
         };
     }
 
-    private static string BuildTagText(CatalogEntry? entry, PluginLoadResult? installed, PendingOp? pending, bool enabled, bool required)
+    private static string BuildTagText(CatalogEntry? entry, PluginLoadResult? installed, PendingOp? pending, bool enabled, bool required, bool updateAvailable)
     {
         if (installed == null) return "";
         if (!enabled) return "已禁用";
@@ -426,9 +442,32 @@ internal sealed class PluginStoreWindow : Window
             or PluginLoadState.EntryNotFound
             or PluginLoadState.ManifestInvalid
             or PluginLoadState.Failed) return "异常";
+        if (updateAvailable) return "可更新";
         if (required) return "基础组件";
         if (entry == null) return "本地导入";
-        return installed.Manifest?.BuiltIn == true ? "内置" : "";
+        return installed.Manifest?.BuiltIn == true ? "内置" : "已安装";
+    }
+
+    /// <summary>
+    /// 安装时间：取安装记录里的 InstalledAt；内置与本地导入没有安装记录，
+    /// 用插件目录的创建时间兜底。输出到分钟（yyyy-MM-dd HH:mm），拿不到返回空。
+    /// </summary>
+    private static string BuildInstalledAt(InstallRecord? record, PluginLoadResult? installed)
+    {
+        string raw = record?.InstalledAt ?? "";
+        if (raw.Length == 0 && installed != null && !string.IsNullOrEmpty(installed.Directory))
+        {
+            try
+            {
+                if (Directory.Exists(installed.Directory))
+                    raw = Directory.GetCreationTime(installed.Directory).ToString("yyyy-MM-dd HH:mm:ss");
+            }
+            catch
+            {
+                raw = "";
+            }
+        }
+        return raw.Length >= 16 ? raw.Substring(0, 16) : "";
     }
 
     private void RebuildCategories()
@@ -482,47 +521,17 @@ internal sealed class PluginStoreWindow : Window
     // ==================== 分组与卡片 ====================
 
     /// <summary>
-    /// 分组**互斥**：一条插件只出现在一个分组里。
-    /// 同一个插件既「可更新」又「已安装」还进「新品推荐」，会被读成三个插件——所以按
-    /// 可更新 → 已安装 → 新品推荐 → 各分类 的优先级依次认领，认领过的行不再参与后面的分组。
-    /// 「新品推荐」只在未安装插件多于预览数时才出现，否则它们直接按分类分组。
+    /// 只按分类分组：已安装、可更新的插件都留在它本来的分类里，安装与更新状态标在卡片上。
+    /// 不再单列「可更新」「已安装」「新品推荐」这些汇总分组——同一个插件在汇总组和分类组
+    /// 各出现一次，会被读成两个插件。
     /// </summary>
     private static List<Section> BuildSections(List<Row> rows)
     {
-        var sections = new List<Section>();
-        var claimed = new HashSet<Row>();
-
-        void Claim(string title, List<Row> group)
-        {
-            if (group.Count == 0) return;
-            foreach (var row in group) claimed.Add(row);
-            sections.Add(new Section { Title = title, Rows = group });
-        }
-
-        Claim("可更新", rows.Where(r => r.UpdateAvailable).ToList());
-        Claim("已安装", rows.Where(r => r.Installed != null && !claimed.Contains(r)).ToList());
-
-        // 认领完上面两组，剩下的只会是「仓库里有、本机没装」的插件
-        var uninstalled = rows.Where(r => r.Entry != null && !claimed.Contains(r)).ToList();
-
-        if (uninstalled.Count > SectionPreviewCount)
-        {
-            var fresh = uninstalled
-                .OrderByDescending(r => r.UpdatedAt, StringComparer.Ordinal)
-                .Take(SectionPreviewCount)
-                .ToList();
-            Claim("新品推荐", fresh);
-        }
-
-        foreach (var group in uninstalled
-                     .Where(r => !claimed.Contains(r))
-                     .GroupBy(r => r.Category, StringComparer.OrdinalIgnoreCase)
-                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
-        {
-            Claim(group.Key, group.ToList());
-        }
-
-        return sections;
+        return rows
+            .GroupBy(r => string.IsNullOrWhiteSpace(r.Category) ? "未分类" : r.Category, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new Section { Title = g.Key, Rows = g.ToList() })
+            .ToList();
     }
 
     private void RenderSections(List<Row> rows)
@@ -700,7 +709,19 @@ internal sealed class PluginStoreWindow : Window
         description.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
         description.SetBinding(TextBlock.TextProperty, new Binding(nameof(Row.Description)));
 
+        // 版本与安装时间一行：v1.0.0 · 安装于 2026-12-28 16:29（可更新时 v1.0.0 → v1.2.0）
+        var meta = new TextBlock
+        {
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 2, 0, 0),
+        };
+        meta.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+        meta.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
+        meta.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+        meta.SetBinding(TextBlock.TextProperty, new Binding(nameof(Row.MetaText)));
+
         textStack.Children.Add(nameGrid);
+        textStack.Children.Add(meta);
         textStack.Children.Add(description);
         Grid.SetColumn(textStack, 1);
 

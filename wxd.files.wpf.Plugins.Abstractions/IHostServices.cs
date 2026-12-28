@@ -192,6 +192,13 @@ public interface IThemeService
     /// <summary>语义前景色：深色模式下提亮，保持和底色的对比。</summary>
     Color Signal(Color color);
 
+    /// <summary>
+    /// 语义单元格底色：把一个「浅色皮肤下好看」的高亮色（改过的浅红、重复的浅黄等）
+    /// 向当前表面色靠拢，直到压在其上的正文与选中文字都达到 AA 4.6:1（浅色提亮、深色压暗）。
+    /// 插件自己做差异着色、标记底色时一律过这一道，不要写死颜色——否则换皮肤后文字会糊在底色上。
+    /// </summary>
+    Color CellTint(Color pastel);
+
     /// <summary>给窗口套用宿主的深色标题栏与背景规则。插件窗口创建后应调用一次。</summary>
     void AttachWindow(Window window);
 

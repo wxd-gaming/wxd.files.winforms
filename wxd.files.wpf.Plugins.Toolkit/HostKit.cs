@@ -125,6 +125,9 @@ namespace wxd.files.wpf
         public static Color Signal(Color c) => Host.Services.Theme.Signal(c);
 
         public static Color BestTextOn(Color bg) => Host.Services.Theme.BestTextOn(bg);
+
+        /// <summary>语义单元格底色：差异着色、标记底色一律过这一道，不要写死颜色。</summary>
+        public static Color CellTint(Color pastel) => Host.Services.Theme.CellTint(pastel);
     }
 
     /// <summary>壁纸遮罩适配：宿主已把它并入外观事件，这里只保留窗口挂载入口。</summary>

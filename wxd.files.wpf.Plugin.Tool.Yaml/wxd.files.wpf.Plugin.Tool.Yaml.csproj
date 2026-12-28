@@ -25,10 +25,11 @@
   <!-- 共享工具包只放源码、不建工程：公共部分由 Toolkit.props 导入，链接后编译进自己的程序集 -->
   <Import Project="..\wxd.files.wpf.Plugins.Toolkit\Toolkit.props" />
 
-  <!-- 本插件额外用到的共享件：文本转换结果（YAML 引擎的返回值）与 JSON 引擎（YAML→JSON 走它格式化） -->
+  <!-- 本插件额外用到的共享件：文本转换结果（YAML 引擎的返回值）、JSON 引擎（YAML→JSON 走它格式化）与 key 排序器 -->
   <ItemGroup>
     <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\TextToolResult.cs" Link="Toolkit\TextToolResult.cs" />
     <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\JsonToolEngine.cs" Link="Toolkit\JsonToolEngine.cs" />
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\YamlKeySorter.cs" Link="Toolkit\YamlKeySorter.cs" />
   </ItemGroup>
 
   <!-- YAML 解析依赖；随插件目录一起分发（宿主自己那份与此互不可见） -->

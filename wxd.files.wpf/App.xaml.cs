@@ -82,6 +82,39 @@ namespace wxd.files.wpf
             if (result is Task task) await task;
         }
 
+        /// <summary>
+        /// 文本比对插件自检入口。比对引擎与窗口里的纯函数都迁进了插件（text-compare），
+        /// 宿主不引用插件——按类型全名反射找到 <c>TextCompareSelfTest.Run</c> 后调用；
+        /// 插件没装或找不到入口就提示并返回 1。
+        /// </summary>
+        private static int RunPluginTextCompareSelfTest(string? dir)
+        {
+            bool loaded = Plugins.PluginHost.Instance.Results.Any(r => r.IsLoaded
+                && string.Equals(r.Manifest?.Id, "text-compare", StringComparison.OrdinalIgnoreCase));
+            if (!loaded)
+            {
+                Console.WriteLine("文本比对插件未安装，无法运行 --text-compare-selftest：先在插件商店安装「文本比对」再试。");
+                return 1;
+            }
+
+            Type? type = null;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                type = asm.GetType("wxd.files.wpf.Plugin.TextCompare.SelfTest.TextCompareSelfTest", throwOnError: false);
+                if (type != null) break;
+            }
+
+            var run = type?.GetMethod("Run",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            if (run == null)
+            {
+                Console.WriteLine("文本比对插件里没有找到 TextCompareSelfTest.Run。");
+                return 1;
+            }
+
+            return run.Invoke(null, new object?[] { dir }) is int code ? code : 1;
+        }
+
         protected override async void OnStartup(StartupEventArgs e)
         {
             EnsureWritableTemp();
@@ -181,6 +214,21 @@ namespace wxd.files.wpf
                 Theme.Initialize();
                 AppBackground.Initialize();
                 Environment.ExitCode = Plugins.PluginOrderSelfTest.Run(dir);
+                Shutdown();
+                return;
+            }
+
+            // 文本比对插件自检：引擎与窗口纯函数的回归用例在插件程序集里，
+            // 宿主不引用插件——先加载插件，再按类型全名反射调用
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--text-compare-selftest", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                Plugins.PluginHost.Instance.LoadAll(); // 自检要用的类型在插件程序集里，先把插件加载起来
+                Environment.ExitCode = RunPluginTextCompareSelfTest(dir);
                 Shutdown();
                 return;
             }

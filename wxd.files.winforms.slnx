@@ -17,6 +17,8 @@
   <Project Path="wxd.files.wpf.Plugin.Database/wxd.files.wpf.Plugin.Database.csproj" />
   <!-- 阅读器：ReaderWindow / TablePane 与一批阅读器专属对话框整体迁出的独立插件，默认未安装 -->
   <Project Path="wxd.files.wpf.Plugin.Reader/wxd.files.wpf.Plugin.Reader.csproj" />
+  <!-- 文本比对：TextDiffEngine / TableDiffEngine 与比对窗口整体迁出的独立插件，默认未安装 -->
+  <Project Path="wxd.files.wpf.Plugin.TextCompare/wxd.files.wpf.Plugin.TextCompare.csproj" />
   <!-- 零引用示例：csproj 里没有任何 ProjectReference，只作约定模式的样板与自检对象，不随发布打包 -->
   <Project Path="wxd.files.wpf.SampleZeroRef/wxd.files.wpf.SampleZeroRef.csproj" />
   <Project Path="wxd.files.wpf.ContrastTests/wxd.files.wpf.ContrastTests.csproj" />
