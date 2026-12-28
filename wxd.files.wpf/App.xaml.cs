@@ -115,6 +115,35 @@ namespace wxd.files.wpf
             return run.Invoke(null, new object?[] { dir }) is int code ? code : 1;
         }
 
+        /// <summary>日志分析插件自检：按类型全名反射调用插件里的 LogAnalysisSelfTest.Run（宿主不引用插件）。</summary>
+        private static int RunPluginLogAnalysisSelfTest(string? dir)
+        {
+            bool loaded = Plugins.PluginHost.Instance.Results.Any(r => r.IsLoaded
+                && string.Equals(r.Manifest?.Id, "log-analysis", StringComparison.OrdinalIgnoreCase));
+            if (!loaded)
+            {
+                Console.WriteLine("日志分析插件未安装，无法运行 --log-analysis-selftest：先在插件商店安装「日志分析」再试。");
+                return 1;
+            }
+
+            Type? type = null;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                type = asm.GetType("wxd.files.wpf.Plugin.LogAnalysis.SelfTest.LogAnalysisSelfTest", throwOnError: false);
+                if (type != null) break;
+            }
+
+            var run = type?.GetMethod("Run",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            if (run == null)
+            {
+                Console.WriteLine("日志分析插件里没有找到 LogAnalysisSelfTest.Run。");
+                return 1;
+            }
+
+            return run.Invoke(null, new object?[] { dir }) is int code ? code : 1;
+        }
+
         protected override async void OnStartup(StartupEventArgs e)
         {
             EnsureWritableTemp();
@@ -229,6 +258,20 @@ namespace wxd.files.wpf
                 AppBackground.Initialize();
                 Plugins.PluginHost.Instance.LoadAll(); // 自检要用的类型在插件程序集里，先把插件加载起来
                 Environment.ExitCode = RunPluginTextCompareSelfTest(dir);
+                Shutdown();
+                return;
+            }
+
+            // 日志分析插件自检：大文件行索引关闭后是否真正释放（8GB 日志关闭后残留 1.1GB 的回归）
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--log-analysis-selftest", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                Plugins.PluginHost.Instance.LoadAll(); // 自检要用的类型在插件程序集里，先把插件加载起来
+                Environment.ExitCode = RunPluginLogAnalysisSelfTest(dir);
                 Shutdown();
                 return;
             }

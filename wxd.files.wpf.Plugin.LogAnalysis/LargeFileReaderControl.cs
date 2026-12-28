@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -96,6 +97,9 @@ namespace wxd.files.wpf.Plugin.LogAnalysis
         }
 
         private FileStream? _readStream;
+        private Task? _indexTask;
+        /// <summary>关闭时释放的索引超过这个大小才强制回收（小文件交给 GC 自己处理，不制造无谓停顿）。</summary>
+        private const long ReleaseMemoryThresholdBytes = 8L * 1024 * 1024;
         private readonly object _readLock = new();
         private readonly ConcurrentDictionary<int, string> _cache = new();
         private volatile int _cS = -1, _cE = -1;
@@ -628,7 +632,7 @@ namespace wxd.files.wpf.Plugin.LogAnalysis
             _lblFileLines.Text = "行数：索引中...";
             _lstContent.InvalidateLineList();
             _timer.Start();
-            _ = Task.Run(() => BuildIndex());
+            _indexTask = Task.Run(() => BuildIndex());
         }
 
         // ==================== 索引构建 ====================
@@ -659,13 +663,14 @@ namespace wxd.files.wpf.Plugin.LogAnalysis
                     {
                         if (_cancel) return;
                         var result = BuildBlockIndex(blockId, bounds[blockId].start, bounds[blockId].end, token);
-                        if (result == null) return;
+                        // 关窗后不要再把块结果塞回控件：_blockResults 里的 List<long> 加起来就是整份索引
+                        if (result == null || _cancel) return;
                         _blockResults[blockId] = result;
                         UpdatePartialIndex();
                     });
                 }
-                catch (OperationCanceledException) { return; }
-                if (_cancel) return;
+                catch (OperationCanceledException) { _blockResults.Clear(); return; }
+                if (_cancel) { _blockResults.Clear(); return; }
                 _lineOffsets = MergeBlockResults();
                 _idxCount = _lineOffsets.Length;
                 _indexBytesDone = _fileLength;
@@ -866,16 +871,27 @@ namespace wxd.files.wpf.Plugin.LogAnalysis
             long count = 1;
             for (int i = 0; i < perBlock.Count; i++)
                 if (perBlock[i] != null) count += perBlock[i]!.Count;
-            var merged = new long[count];
+            // 末尾那个等于文件长度的偏移不算一行：提前扣掉长度，填充时跳过，
+            // 免得先分配 count 再 Array.Resize 整份拷一遍（1 亿行就是 800MB 的白拷，峰值直接翻倍）
+            long last = -1;
+            for (int i = perBlock.Count - 1; i >= 0; i--)
+            {
+                var starts = perBlock[i];
+                if (starts == null || starts.Count == 0) continue;
+                last = starts[starts.Count - 1];
+                break;
+            }
+            if (last >= fileLength && count > 1) count--;
+            var merged = new long[Math.Max(1, count)];
             int w = 1;
             for (int i = 0; i < perBlock.Count; i++)
             {
                 var starts = perBlock[i];
                 if (starts == null) continue;
                 foreach (var off in starts)
-                    if (off > merged[w - 1]) merged[w++] = off;
+                    if (off > merged[w - 1] && off < fileLength) merged[w++] = off;
             }
-            if (w > 1 && merged[w - 1] >= fileLength) w--;
+            // 正常情况下 w 已等于长度；有重复/乱序导致少写时才需要缩一下
             if (w < merged.Length) Array.Resize(ref merged, w);
             return merged;
         }
@@ -1334,6 +1350,13 @@ namespace wxd.files.wpf.Plugin.LogAnalysis
             try { _timerScroll?.Stop(); } catch { }
             try { _indexCts?.Cancel(); } catch { }
             try { _exportCts?.Cancel(); } catch { }
+            // 行偏移是 LOH 上的大数组（8GB 日志约 1GB）：先量出这次要释放多少，
+            // 置空后若够大就安排一次强制回收——只置 null 不触发 Gen2 回收的话，
+            // 任务管理器里进程还占着这块内存，看着像没释放。
+            // 测量放在独立方法里：不让 Cleanup 的栈帧继续捏着数组，否则后台回收跑起来时数组还有根。
+            long releasedIndexBytes = MeasureIndexBytes(_lineOffsets, _blockResults);
+            Task? indexTask = _indexTask;
+            _indexTask = null;
             string? oldPath = _filePath;
             _indexReady = false;
             _partialMaxLine = 0;
@@ -1363,6 +1386,67 @@ namespace wxd.files.wpf.Plugin.LogAnalysis
                 _lblCurLine.Text = "行：1";
                 _txtDetail.Text = "";
                 _txtDetail.ToolTip = null;
+            }
+            catch { }
+            // 索引还在构建中就关窗：单线程路径（<=100MB）没有块结果可量，按文件大小兜底触发
+            bool bigIndexPending = indexTask is { IsCompleted: false } && _fileLength >= 64L * 1024 * 1024;
+            if (releasedIndexBytes >= ReleaseMemoryThresholdBytes || bigIndexPending)
+                ReleaseLargeMemoryAsync(indexTask);
+        }
+
+        /// <summary>估算当前索引占用：行偏移数组 + 尚未合并的块结果（只返回字节数，不把数组带出栈帧）。</summary>
+        private static long MeasureIndexBytes(long[]? offsets, ConcurrentDictionary<int, BlockIndexResult> blocks)
+        {
+            long total = offsets == null ? 0 : (long)offsets.Length * sizeof(long);
+            foreach (var block in blocks.Values)
+            {
+                var starts = block?.LineStarts;
+                if (starts != null) total += (long)starts.Capacity * sizeof(long);
+            }
+            return total;
+        }
+
+        /// <summary>
+        /// 大索引释放：等取消中的索引任务退出后，做一次压缩回收，再把工作集还给系统。
+        /// 放后台线程做，避免关窗时卡 UI；小文件不触发（阈值见 <see cref="ReleaseMemoryThresholdBytes"/>）。
+        /// </summary>
+        private static void ReleaseLargeMemoryAsync(Task? indexTask)
+        {
+            _ = Task.Run(async () =>
+            {
+                try { if (indexTask != null) await Task.WhenAny(indexTask, Task.Delay(8000)); } catch { }
+                // 关窗调用栈（Close → Closed → CloseTab → Cleanup）还没完全退出时，数组可能还被栈帧临时引用着，
+                // 立刻回收会白跑一次：先让收尾跑完再压缩回收；没降下来就再试一次
+                long before = GC.GetTotalMemory(false);
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    await Task.Delay(250);
+                    try
+                    {
+                        // 第一次先做普通强制回收（便宜，不搬动其它页签还在用的活数组）；没降下来再压缩回收
+                        bool compacting = attempt > 0;
+                        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: compacting);
+                        GC.WaitForPendingFinalizers();
+                        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: compacting);
+                    }
+                    catch { break; }
+                    long now = GC.GetTotalMemory(false);
+                    if (now <= before - ReleaseMemoryThresholdBytes / 2) break;
+                    before = now;
+                }
+                TrimWorkingSet();
+            });
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr minimumWorkingSetSize, IntPtr maximumWorkingSetSize);
+
+        private static void TrimWorkingSet()
+        {
+            try
+            {
+                using var p = Process.GetCurrentProcess();
+                SetProcessWorkingSetSize(p.Handle, new IntPtr(-1), new IntPtr(-1));
             }
             catch { }
         }
