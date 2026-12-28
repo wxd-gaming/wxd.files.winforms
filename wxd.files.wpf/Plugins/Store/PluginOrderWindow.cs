@@ -35,12 +35,36 @@ internal sealed class PluginOrderWindow : Window
         {
             Box = box;
             box.AllowDrop = true;
-            box.DisplayMemberPath = nameof(PluginOrderItem.Display);
+            box.ItemTemplate = CreateItemTemplate();
             box.ItemsSource = Items;
+            // 整行都能拖，光标就整块都给移动光标：只放在手柄上的话，用户得先瞄准那小格子才会出现
+            box.Cursor = Cursors.SizeAll;
             box.PreviewMouseLeftButtonDown += OnPreviewMouseLeftButtonDown;
             box.PreviewMouseMove += OnPreviewMouseMove;
             box.Drop += OnDrop;
             box.DragOver += (_, e) => { e.Effects = DragDropEffects.Move; e.Handled = true; };
+        }
+
+        /// <summary>
+        /// 条目模板：最左侧 2×2 四个小圆点作为拖动手柄——光靠说明文字用户看不出条目能拖，
+        /// 手柄是「可拖动」的通用视觉暗示；文字仍绑定 <see cref="PluginOrderItem.Display"/>。
+        /// 整行都可拖，手柄只是暗示（按下位置在条目任意处都能拖起来）。
+        /// </summary>
+        private static DataTemplate CreateItemTemplate()
+        {
+            const string dot = "<Ellipse Width='3' Height='3' Fill='{DynamicResource Tk.Muted}' " +
+                               "HorizontalAlignment='Center' VerticalAlignment='Center'/>";
+            string xaml =
+                "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'>" +
+                "<StackPanel Orientation='Horizontal' Background='Transparent'>" +
+                // 四个点排成 2×2，手柄区 14×14，圆点之间留出间距
+                "<UniformGrid Rows='2' Columns='2' Width='14' Height='14' Margin='0,0,6,0' " +
+                "VerticalAlignment='Center' Cursor='SizeAll' ToolTip='按住拖动调整顺序'>" +
+                dot + dot + dot + dot +
+                "</UniformGrid>" +
+                "<TextBlock Text='{Binding Display}' VerticalAlignment='Center'/>" +
+                "</StackPanel></DataTemplate>";
+            return (DataTemplate)System.Windows.Markup.XamlReader.Parse(xaml);
         }
 
         private void OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -126,7 +150,7 @@ internal sealed class PluginOrderWindow : Window
         title.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.FontHead");
         title.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeTitle");
         title.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Text");
-        var hint = ToolUi.MakeHint("按住条目拖动即可调整先后；保存后顶栏与窗格菜单立即重排，不用重启。\n" +
+        var hint = ToolUi.MakeHint("拖动条目左侧的小方格即可调整先后；保存后顶栏与窗格菜单立即重排，不用重启。\n" +
                                    "同一插件的多个入口会一起移动；只列出已安装并加载的插件。",
                                    new Thickness(0));
         hint.TextWrapping = TextWrapping.Wrap;
