@@ -120,6 +120,7 @@ namespace wxd.files.wpf
                 await RunLogsAsync(r, demoDir);
                 await RunToolPluginsAsync(r);
                 await RunTextCompareAsync(r, demoDir);
+                await RunThemeAndBackgroundAsync(r, demoDir);
                 await RunDbWindowAsync(r);
                 await RunDbDialogsAsync(r);
                 await RunNotesAsync(r);
@@ -637,6 +638,226 @@ namespace wxd.files.wpf
             {
                 await CloseAsync(win);
             }
+        }
+
+        /// <summary>
+        /// 主题与背景图对插件是否生效：打开文本比对插件窗口并比对出差异行后切换皮肤/明暗，
+        /// 断言插件窗口里由代码算出的画刷（正文色、差异底色）与 DynamicResource 令牌都跟着变；
+        /// 再设置背景图，断言插件窗口铺上壁纸、网格底色令牌换成半透明遮罩、纯色皮肤不叠壁纸、移除后恢复。
+        /// 主题切换走主窗右键菜单调用的同一个入口 <see cref="Theme.Set"/>，背景图走设置页调用的 <see cref="AppBackground"/> 入口。
+        /// </summary>
+        private static async Task RunThemeAndBackgroundAsync(Report r, string demoDir)
+        {
+            r.Section("主题与背景图（对插件生效）");
+
+            var contribution = Plugins.PluginHost.Instance
+                .Contributions(Plugins.UiSlot.TopBarButton)
+                .FirstOrDefault(c => c.Id == "text-compare.open.topbar");
+            if (contribution == null)
+            {
+                r.Skip("文本比对插件未安装，跳过主题/背景对插件生效的验收");
+                return;
+            }
+
+            UiSkin originalSkin = Theme.Skin;
+            bool originalDark = Theme.Dark;
+            bool hadImage = AppBackground.HasImage;
+            bool imageSet = false;
+            Window? win = null;
+            try
+            {
+                var utf8 = new UTF8Encoding(false);
+                string left = Path.Combine(demoDir, "theme-left.txt");
+                string right = Path.Combine(demoDir, "theme-right.txt");
+                File.WriteAllText(left, "alpha\nbeta\ngamma\ndelta\n", utf8);
+                File.WriteAllText(right, "alpha\nBETA\ngamma\nepsilon\ndelta\n", utf8);
+
+                Plugins.PluginInvoker.Launch(contribution,
+                    new Plugins.PluginLaunchContext { Slot = Plugins.UiSlot.TopBarButton });
+                bool shown = await WaitUntilAsync(() => (win = FindWindowByTitle("文本比对")) != null, 8000);
+                r.Check(shown, "文本比对插件窗口已打开");
+                if (win == null) return;
+                await PumpAsync(250);
+
+                var grids = FindVisuals<DataGrid>(win).ToList();
+                var fields = FindVisuals<TextBox>(win).Take(2).ToList();
+                var compare = FindButtonByContent(win, "比对");
+                if (grids.Count < 2 || fields.Count < 2 || compare == null)
+                {
+                    r.Check(false, "文本比对窗口缺少必要控件");
+                    return;
+                }
+                fields[0].Text = left;
+                fields[1].Text = right;
+                ClickButton(compare);
+                bool done = await WaitUntilAsync(() => grids.All(g => g.Items.Count > 0), 8000);
+                r.Check(done, "比对出差异行（主题切换前）");
+                if (!done) return;
+                await PumpAsync(200);
+
+                // 切换前基准：正文前景色（插件按 Theme.P.Text 算）、差异底色（插件按 Theme.CellTint 算）、网格底色（DynamicResource Tk.Surface）
+                Color? text0 = ContentTextColor(win);
+                Color? diff0 = DiffCellColor(win);
+                Color? grid0 = GridSurfaceColor(win);
+                r.Check(text0 != null && diff0 != null && grid0 != null,
+                    $"切换前取到基准颜色（正文 {text0} / 差异底 {diff0} / 网格底 {grid0}）");
+                Color? unchanged0 = UnchangedRowBackColor(win);
+                r.Check(unchanged0 is { } u0 && !Theme.IsDark(u0), $"浅色主题下未修改行底色为浅色（{unchanged0}）");
+
+                // ---------- 切换主题：德古拉紫 + 深色 ----------
+                Theme.Set(UiSkin.Dracula, true);
+                await PumpAsync(350);
+                r.Check(Theme.Skin == UiSkin.Dracula && Theme.Dark, "主题已切到「德古拉紫」深色");
+
+                bool pluginRepainted = await WaitUntilAsync(() =>
+                {
+                    Color? t = ContentTextColor(win);
+                    Color? d = DiffCellColor(win);
+                    return t != null && d != null && t != text0 && d != diff0;
+                }, 3000);
+                Color? text1 = ContentTextColor(win);
+                Color? diff1 = DiffCellColor(win);
+                Color? grid1 = GridSurfaceColor(win);
+                r.Check(pluginRepainted, $"插件窗口跟随换肤：正文色与差异底色都变了（{text0}→{text1}，{diff0}→{diff1}）");
+                r.Check(grid1 == Theme.P.Surface && grid1 != grid0,
+                    $"插件网格底色跟随主题令牌 Tk.Surface（{grid0}→{grid1}）");
+                r.Check(ContentTextColor(win) is { } tc && DiffCellColor(win) is { } dc && tc != dc,
+                    "深色主题下差异行文字与底色仍可区分");
+                Color? unchanged1 = UnchangedRowBackColor(win);
+                r.Check(unchanged1 is { } u1 && Theme.IsDark(u1),
+                    $"深色主题下未修改行底色随主题变深（{unchanged0}→{unchanged1}）");
+                await CaptureAsync(r, win, "12-theme-dark-compare");
+
+                // ---------- 背景图 ----------
+                if (hadImage)
+                {
+                    r.Skip("本机已配置背景图，跳过背景图验收（避免改动用户设置）");
+                }
+                else
+                {
+                    string wallpaper = MakeTestWallpaper(demoDir);
+                    string? error = AppBackground.TrySetImage(wallpaper);
+                    r.Check(error == null, "设置测试背景图成功" + (error == null ? "" : "：" + error));
+                    if (error == null) imageSet = true;
+                    await PumpAsync(350);
+                    r.Check(AppBackground.IsActive, "背景图服务进入激活状态");
+
+                    bool bgApplied = await WaitUntilAsync(() =>
+                        win.Background is ImageBrush && GridSurfaceColor(win) is { } c && c.A < 255, 3000);
+                    r.Check(bgApplied, "插件窗口铺上背景图（Window.Background 为 ImageBrush）");
+                    r.Check(GridSurfaceColor(win) is { A: < 255 }, "插件网格底色令牌换成半透明遮罩（透出壁纸）");
+                    r.Check(win.Resources.Contains("Tk.Surface") && win.Resources["Tk.Surface"] is SolidColorBrush { Color.A: < 255 },
+                        "窗口作用域 Tk.Surface 为半透明 Veil");
+                    await CaptureAsync(r, win, "13-bg-compare");
+
+                    // 不透明度联动：调到 100% 时遮罩更透（alpha 更小）
+                    byte alpha70 = GridSurfaceColor(win)?.A ?? 255;
+                    AppBackground.SetOpacity(100);
+                    await PumpAsync(300);
+                    byte alpha100 = GridSurfaceColor(win)?.A ?? 255;
+                    r.Check(alpha100 < alpha70, $"不透明度调到 100% 后遮罩更透（alpha {alpha70} → {alpha100}）");
+                    AppBackground.SetOpacity(70);
+                    await PumpAsync(250);
+
+                    // 纯色皮肤不叠壁纸
+                    Theme.Set(UiSkin.Solid, true);
+                    await PumpAsync(350);
+                    bool solidCleared = await WaitUntilAsync(() =>
+                        win.Background is not ImageBrush && !win.Resources.Contains("Tk.Surface"), 3000);
+                    r.Check(solidCleared, "纯色皮肤不叠背景图（插件窗口恢复纯色底）");
+                    r.Check(AppBackground.IsActive, "纯色皮肤下背景图设置保留（切回其他皮肤可恢复）");
+                    await CaptureAsync(r, win, "13b-solid-compare");
+
+                    // 切回非纯色皮肤，背景图自动恢复
+                    Theme.Set(UiSkin.Dracula, true);
+                    await PumpAsync(350);
+                    bool bgBack = await WaitUntilAsync(() => win.Background is ImageBrush, 3000);
+                    r.Check(bgBack, "切回德古拉紫后插件窗口重新铺上背景图");
+
+                    // 移除背景图
+                    AppBackground.Clear();
+                    await PumpAsync(350);
+                    bool bgCleared = await WaitUntilAsync(() =>
+                        win.Background is not ImageBrush && !win.Resources.Contains("Tk.Surface"), 3000);
+                    r.Check(bgCleared && !AppBackground.IsActive, "移除背景图后插件窗口恢复主题底色");
+                    imageSet = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                r.Check(false, "主题/背景验收异常：" + ex.Message);
+            }
+            finally
+            {
+                if (imageSet && !hadImage)
+                {
+                    try { AppBackground.Clear(); } catch { }
+                }
+                try { Theme.Set(originalSkin, originalDark); } catch { }
+                await PumpAsync(200);
+                r.Check(Theme.Skin == originalSkin && Theme.Dark == originalDark, "验收结束恢复原主题");
+                await CloseAsync(win);
+            }
+        }
+
+        private static Color? ContentTextColor(Window win)
+        {
+            foreach (var cell in FindVisuals<DataGridCell>(win))
+            {
+                if ((cell.Column?.Header as string) != "内容") continue;
+                if (FindVisuals<TextBlock>(cell).FirstOrDefault()?.Foreground is SolidColorBrush b) return b.Color;
+            }
+            return null;
+        }
+
+        private static Color? DiffCellColor(Window win)
+        {
+            var grid = FindVisuals<DataGrid>(win).FirstOrDefault();
+            if (grid == null) return null;
+            // 左侧第 2 行是修改行（beta → BETA），差异底色非透明
+            var row = FindVisuals<DataGridRow>(grid).Skip(1).FirstOrDefault();
+            var cell = row == null ? null : FindVisuals<DataGridCell>(row).Skip(1).FirstOrDefault();
+            return cell?.Background is SolidColorBrush b && b.Color.A > 0 ? b.Color : null;
+        }
+
+        private static Color? GridSurfaceColor(Window win)
+            => FindVisuals<DataGrid>(win).FirstOrDefault()?.Background is SolidColorBrush b ? b.Color : null;
+
+        /// <summary>未修改行的实际底色：单元格透明时依次取行底色、网格底色（DataGrid 默认行底色是白色，深色主题会露白）。</summary>
+        private static Color? UnchangedRowBackColor(Window win)
+        {
+            var grid = FindVisuals<DataGrid>(win).FirstOrDefault();
+            if (grid == null) return null;
+            var row = FindVisuals<DataGridRow>(grid).FirstOrDefault();
+            var cell = row == null ? null : FindVisuals<DataGridCell>(row).Skip(1).FirstOrDefault();
+            if (cell == null) return null;
+            if (cell.Background is SolidColorBrush cb && cb.Color.A > 0) return cb.Color;
+            if (row!.Background is SolidColorBrush rb && rb.Color.A > 0) return rb.Color;
+            return grid.Background is SolidColorBrush gb ? gb.Color : null;
+        }
+
+        private static string MakeTestWallpaper(string dir)
+        {
+            string path = Path.Combine(dir, "wallpaper-test.png");
+            const int w = 160, h = 100;
+            var visual = new DrawingVisual();
+            using (var dc = visual.RenderOpen())
+            {
+                var brush = new LinearGradientBrush(new GradientStopCollection
+                {
+                    new GradientStop(Color.FromRgb(0x2B, 0x6C, 0xB0), 0),
+                    new GradientStop(Color.FromRgb(0xF2, 0xA9, 0x3B), 0.55),
+                    new GradientStop(Color.FromRgb(0xC0, 0x39, 0x2B), 1),
+                }, new Point(0, 0), new Point(1, 1));
+                dc.DrawRectangle(brush, null, new Rect(0, 0, w, h));
+                dc.DrawEllipse(Brushes.White, null, new Point(40, 30), 14, 14);
+            }
+            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(visual);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write)) enc.Save(fs);
+            return path;
         }
 
         private static Task RunDbWindowAsync(Report r)

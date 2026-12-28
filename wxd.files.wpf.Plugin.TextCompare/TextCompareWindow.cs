@@ -285,6 +285,9 @@ internal sealed class TextCompareWindow : Window
             EnableColumnVirtualization = false,
             ItemsSource = rows,
             AllowDrop = true,
+            // DataGrid 默认行底色是白色：未修改的单元格底色是 Transparent，深色主题下就会露出白条，
+            // 配上提亮后的正文色几乎看不见。设成透明，让底色透出网格的 Tk.Surface（含背景图的半透明遮罩）。
+            RowBackground = Brushes.Transparent,
         };
         // 行虚拟化用 Standard 而不是 Recycling：回收容器会把上一批行的单元格状态带过来，
         // 配合「每次绑定都重建列」会偶发出现整行底色对、文字却是旧的（截图里单行灰底无字）。
