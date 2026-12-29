@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -40,6 +41,7 @@ namespace wxd.files.wpf
             {
                 Theme.Changed -= OnThemeChanged;
                 Plugins.PluginHost.Instance.OrderChanged -= RebuildPluginButtons;
+                Plugins.Store.PluginStoreService.Instance.UpdatesChanged -= OnPluginStoreUpdatesChanged;
                 _shotHotkey?.Dispose();
                 _shotHotkey = null;
                 _shotKeyHook?.Dispose();
@@ -58,6 +60,9 @@ namespace wxd.files.wpf
             EqualizeActionWidths();
             // 用户在「调整插件显示顺序」里保存后，顶栏按钮立即重排，不用重启
             Plugins.PluginHost.Instance.OrderChanged += RebuildPluginButtons;
+            // 有可更新插件时在「插件商店」按钮上显示数量角标（启动后的静默检查、商店里的安装/跳过都会触发）
+            Plugins.Store.PluginStoreService.Instance.UpdatesChanged += OnPluginStoreUpdatesChanged;
+            UpdatePluginStoreBadge();
         }
 
         /// <summary>启动首屏异步初始化窗格：逐个创建并等待目录列表加载完成，中间让出 UI 线程驱动启动动画。</summary>
@@ -416,6 +421,39 @@ namespace wxd.files.wpf
             var dlg = new PluginStoreWindow { Owner = this };
             dlg.ShowDialog();
             // 启用状态、导入与商店安装都只写磁盘，运行期不卸载；这里无需重建任何 UI
+            // 商店里可能刚装完/跳过更新，回来后把角标同步一次
+            UpdatePluginStoreBadge();
+        }
+
+        private void OnPluginStoreUpdatesChanged()
+        {
+            if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+            if (!Dispatcher.CheckAccess())
+            {
+                try { Dispatcher.BeginInvoke(new Action(UpdatePluginStoreBadge)); } catch { }
+                return;
+            }
+            UpdatePluginStoreBadge();
+        }
+
+        /// <summary>主界面「插件商店」按钮的更新角标：有可更新插件时显示数量，悬停提示具体是哪些插件。</summary>
+        private void UpdatePluginStoreBadge()
+        {
+            var service = Plugins.Store.PluginStoreService.Instance;
+            int count = service.UpdateCount;
+            if (count > 0)
+            {
+                pluginStoreBadgeText.Text = count > 99 ? "99+" : count.ToString();
+                pluginStoreBadge.Visibility = Visibility.Visible;
+                string names = string.Join("、", service.KnownUpdates
+                    .Select(u => $"{u.Entry.Name} v{u.InstalledVersion} → v{u.Entry.Version}"));
+                btnPluginStore.ToolTip = $"有 {count} 个插件可更新：{names}";
+            }
+            else
+            {
+                pluginStoreBadge.Visibility = Visibility.Collapsed;
+                btnPluginStore.ToolTip = "打开插件商店，安装、更新与管理插件";
+            }
         }
 
         /// <summary>插件更新/卸载需要重启才生效：允许真正退出（跳过"收起到托盘"）。</summary>

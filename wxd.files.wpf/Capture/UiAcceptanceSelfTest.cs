@@ -125,6 +125,7 @@ namespace wxd.files.wpf
                 await RunDbDialogsAsync(r);
                 await RunNotesAsync(r);
                 await RunPluginStoreAsync(r);
+                await RunMainBadgeAsync(r);
                 await RunSettingsAsync(r);
                 await RunCustomCommandsAsync(r);
                 await RunHelpAndAboutAsync(r);
@@ -603,6 +604,23 @@ namespace wxd.files.wpf
 
                 await CaptureAsync(r, win, "10-text-compare-text");
 
+                // 交换左右：路径对调并按新方向重新比对，网格内容与左右标题跟着换
+                var swap = FindButtonByContent(win, "交换左右");
+                r.Check(swap != null, "存在「交换左右」按钮");
+                if (swap != null)
+                {
+                    ClickButton(swap);
+                    bool swapped = await WaitUntilAsync(() =>
+                        fields[0].Text.EndsWith("compare-right.txt", StringComparison.OrdinalIgnoreCase)
+                        && fields[1].Text.EndsWith("compare-left.txt", StringComparison.OrdinalIgnoreCase)
+                        && grids[0].Items.Count > 0
+                        && RowTexts(grids[0]).SequenceEqual(new[] { "alpha", "BETA", "gamma", "epsilon", "delta" }));
+                    r.Check(swapped, "点「交换左右」后路径对调并按新方向重新比对");
+                    r.Check(FindVisuals<TextBlock>(win).Any(t => (t.Text ?? "").StartsWith("左：compare-right.txt")),
+                        "左侧标题跟随交换更新");
+                    await PumpAsync(200);
+                }
+
                 // 只保留差异行：行数应减少
                 var onlyDiff = FindVisuals<CheckBox>(win).FirstOrDefault(c => (c.Content as string) == "只保留差异行");
                 r.Check(onlyDiff != null, "存在「只保留差异行」复选框");
@@ -952,6 +970,85 @@ namespace wxd.files.wpf
             catch (Exception ex)
             {
                 r.Check(false, "插件商店异常：" + ex.Message);
+            }
+            finally
+            {
+                await CloseAsync(win);
+            }
+        }
+
+        /// <summary>
+        /// 主窗口「插件商店」按钮的更新角标：拉到带新版本的索引后，角标要显示可更新数量、悬停提示列出插件；
+        /// 更新全部待生效（可更新数量归零）后角标要收起。全程只读程序目录随包索引，不联网。
+        /// </summary>
+        private static async Task RunMainBadgeAsync(Report r)
+        {
+            r.Section("主窗口 · 插件商店更新角标");
+            MainWindow? win = null;
+            try
+            {
+                if (!File.Exists(Plugins.Store.PluginStoreClient.LocalCatalogPath))
+                {
+                    r.Skip("程序目录没有随包索引 plugins.json，跳过角标检查");
+                    return;
+                }
+                var service = Plugins.Store.PluginStoreService.Instance;
+                service.SetSources(new[] { "local" });
+                Plugins.Store.CatalogFetchResult fetched;
+                try { fetched = await service.FetchCatalogAsync(); }
+                finally { service.SetSources(Array.Empty<string>()); }
+                if (!fetched.Ok)
+                {
+                    r.Skip("本地随包索引拉取失败，跳过角标检查：" + string.Join("；", fetched.Errors));
+                    return;
+                }
+                int expected = service.UpdateCount;
+                if (expected == 0)
+                {
+                    r.Skip("随包索引里没有比本机更新的插件版本，跳过角标检查");
+                    return;
+                }
+                r.Check(expected >= 1, $"拉到索引后可更新插件数量为 {expected}");
+
+                win = new MainWindow();
+                await win.InitializePanesAsync(null);
+                win.Show();
+                await WaitUntilAsync(() => win.IsLoaded);
+                await PumpAsync(300);
+
+                var badge = win.FindName("pluginStoreBadge") as Border;
+                var badgeText = win.FindName("pluginStoreBadgeText") as TextBlock;
+                var button = win.FindName("btnPluginStore") as Button;
+                r.Check(badge != null, "主窗口存在插件商店角标");
+                r.Check(button != null, "主窗口存在「插件商店」按钮");
+                r.Check(badge != null && badge.Visibility == Visibility.Visible, "有可更新插件时角标可见");
+                string expectedText = expected > 99 ? "99+" : expected.ToString();
+                r.Check(badgeText != null && badgeText.Text == expectedText,
+                    $"角标数量显示为 {expectedText}（实际 {badgeText?.Text}）");
+                string tip = button?.ToolTip as string ?? "";
+                r.Check(tip.Contains("可更新") && tip.Contains(service.KnownUpdates[0].Entry.Name),
+                    "按钮悬停提示列出可更新插件：" + tip);
+                await CaptureAsync(r, win, "01b-main-badge");
+
+                // 模拟更新已全部下载待生效：可更新数量归零，角标应随之收起（不真正写盘，只改服务内部状态）
+                var publish = typeof(Plugins.Store.PluginStoreService).GetMethod("PublishKnownUpdates",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                var lastFetched = typeof(Plugins.Store.PluginStoreService).GetField("_lastFetched",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                r.Check(publish != null && lastFetched != null, "找到角标刷新入口（PublishKnownUpdates/_lastFetched）");
+                if (publish != null && lastFetched != null)
+                {
+                    lastFetched.SetValue(service, null);
+                    publish.Invoke(service, new object?[] { null });
+                    await PumpAsync(150);
+                    r.Check(service.UpdateCount == 0, "索引清空后可更新数量归零");
+                    r.Check(badge != null && badge.Visibility != Visibility.Visible, "没有可更新插件时角标收起");
+                    r.Check(!(button?.ToolTip as string ?? "").Contains("可更新"), "没有可更新插件时悬停提示恢复默认文案");
+                }
+            }
+            catch (Exception ex)
+            {
+                r.Check(false, "插件商店更新角标异常：" + ex.Message);
             }
             finally
             {

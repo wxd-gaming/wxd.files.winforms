@@ -52,6 +52,9 @@ internal sealed class PluginStoreWindow : Window
         public string StateText { get; init; } = "";
         public string Initial { get; init; } = "";
         public bool UpdateAvailable { get; init; }
+
+        /// <summary>仓库有更新版本且还没下载待重启——需要用户点「更新」的行。</summary>
+        public bool NeedsUpdate => UpdateAvailable && Pending == null;
         public bool Enabled { get; init; } = true;
 
         /// <summary>基础组件：随主程序附带、宿主强依赖，商店不提供卸载与禁用。</summary>
@@ -120,6 +123,8 @@ internal sealed class PluginStoreWindow : Window
     private readonly StackPanel _sectionsHost = new();
     private readonly TextBlock _status = new();
     private readonly TextBlock _count = new();
+    private readonly Border _updateBanner;
+    private readonly TextBlock _updateBannerText;
     private readonly ThemeProgressBar _progress = new();
     private readonly Button _btnRestart;
 
@@ -200,6 +205,50 @@ internal sealed class PluginStoreWindow : Window
         topStack.Children.Add(actionRow);
         top.Child = topStack;
         root.Children.Add(top);
+
+        // ==================== 更新提示条：有可更新插件时常驻在顶栏下方 ====================
+        // 卡片本身也在原分类里，但「有没有更新」要一眼能看到：提示条列出数量与插件名，并提供一键全部更新
+        _updateBanner = new Border
+        {
+            Visibility = Visibility.Collapsed,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(16, 7, 16, 7),
+        };
+        _updateBanner.SetResourceReference(Border.BackgroundProperty, "Tk.Selection");
+        _updateBanner.SetResourceReference(Border.BorderBrushProperty, "Tk.Accent");
+        DockPanel.SetDock(_updateBanner, Dock.Top);
+
+        var bannerGrid = new Grid();
+        bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _updateBannerText = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 12, 0),
+        };
+        _updateBannerText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
+        _updateBannerText.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSize");
+        _updateBannerText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.SelectionText");
+        Grid.SetColumn(_updateBannerText, 0);
+
+        var bannerButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var btnUpdateAll = ToolUi.MakeButton("全部更新", primary: true, margin: new Thickness(0, 0, 6, 0));
+        btnUpdateAll.ToolTip = "依次下载并校验所有可更新插件的整包，重启后生效";
+        btnUpdateAll.Click += (_, _) => _ = UpdateAllAsync();
+        var btnOnlyUpdates = ToolUi.MakeButton("只看可更新", margin: new Thickness(0));
+        btnOnlyUpdates.ToolTip = "把列表筛选为「可更新」";
+        btnOnlyUpdates.Click += (_, _) => ShowOnlyUpdates();
+        bannerButtons.Children.Add(btnUpdateAll);
+        bannerButtons.Children.Add(btnOnlyUpdates);
+        Grid.SetColumn(bannerButtons, 1);
+
+        bannerGrid.Children.Add(_updateBannerText);
+        bannerGrid.Children.Add(bannerButtons);
+        _updateBanner.Child = bannerGrid;
+        root.Children.Add(_updateBanner);
 
         // ==================== 底栏：状态 + 进度 ====================
         var bottom = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(16, 8, 16, 8) };
@@ -339,7 +388,36 @@ internal sealed class PluginStoreWindow : Window
 
         _rows = rows;
         RebuildCategories();
+        UpdateBanner();
         ApplyFilter();
+    }
+
+    /// <summary>更新提示条：只统计还没下载待重启的可更新插件，隐藏时整条不占位。</summary>
+    private void UpdateBanner()
+    {
+        var updates = _rows.Where(r => r.NeedsUpdate).ToList();
+        if (updates.Count == 0)
+        {
+            _updateBanner.Visibility = Visibility.Collapsed;
+            _updateBanner.ToolTip = null;
+            return;
+        }
+
+        var parts = updates.Take(3).Select(r =>
+            $"{r.Name} v{r.Installed?.Manifest?.Version} → v{r.Entry?.Version}");
+        string list = string.Join("、", parts) + (updates.Count > 3 ? $" 等 {updates.Count} 个" : "");
+        _updateBannerText.Text = $"有 {updates.Count} 个插件可更新：{list}";
+        _updateBanner.ToolTip = string.Join("\n", updates.Select(r =>
+            $"{r.Name}：v{r.Installed?.Manifest?.Version} → v{r.Entry?.Version}"));
+        _updateBanner.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>把筛选切到「可更新」，同时清掉搜索与分类过滤，免得其它条件把更新项挡掉。</summary>
+    private void ShowOnlyUpdates()
+    {
+        if ((_search.Edit.Text ?? "").Length > 0) _search.Edit.Text = "";
+        if (_category.SelectedIndex > 0) _category.SelectedIndex = 0;
+        _state.SelectedItem = "可更新";
     }
 
     private Row MakeRow(CatalogEntry? entry, PluginLoadResult? installed)
@@ -631,6 +709,12 @@ internal sealed class PluginStoreWindow : Window
         {
             if (!e.Handled) OpenDetail(row);
         };
+        if (row.UpdateAvailable)
+        {
+            // 可更新的卡片加一圈强调色边框，和普通已安装卡片区分开
+            card.BorderThickness = new Thickness(1);
+            card.SetResourceReference(Border.BorderBrushProperty, "Tk.Accent");
+        }
 
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -694,6 +778,14 @@ internal sealed class PluginStoreWindow : Window
             var tagText = new TextBlock { Text = row.TagText, FontSize = 10 };
             tagText.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
             tagText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.SelectionText");
+            // 「可更新」「待重启更新」用强调色实底标签，扫一眼就能看到
+            bool highlightTag = row.TagText is "可更新" or "待重启更新";
+            if (highlightTag)
+            {
+                tag.SetResourceReference(Border.BackgroundProperty, "Tk.Accent");
+                tagText.SetResourceReference(TextBlock.ForegroundProperty, "Tk.AccentText");
+                tagText.FontWeight = FontWeights.SemiBold;
+            }
             tag.Child = tagText;
             Grid.SetColumn(tag, 1);
             nameGrid.Children.Add(tag);
@@ -717,7 +809,8 @@ internal sealed class PluginStoreWindow : Window
         };
         meta.SetResourceReference(TextBlock.FontFamilyProperty, "Tk.Font");
         meta.SetResourceReference(TextBlock.FontSizeProperty, "Tk.FontSizeCaption");
-        meta.SetResourceReference(TextBlock.ForegroundProperty, "Tk.Muted");
+        meta.SetResourceReference(TextBlock.ForegroundProperty, row.UpdateAvailable ? "Tk.AccentFg" : "Tk.Muted");
+        if (row.UpdateAvailable) meta.FontWeight = FontWeights.SemiBold;
         meta.SetBinding(TextBlock.TextProperty, new Binding(nameof(Row.MetaText)));
 
         textStack.Children.Add(nameGrid);
@@ -735,7 +828,7 @@ internal sealed class PluginStoreWindow : Window
             IsEnabled = row.ActionEnabled,
             Padding = new Thickness(0),
         };
-        action.SetResourceReference(FrameworkElement.StyleProperty, "TkGhostButton");
+        action.SetResourceReference(FrameworkElement.StyleProperty, row.NeedsUpdate ? "TkButton" : "TkGhostButton");
         action.Click += (_, e) =>
         {
             e.Handled = true; // 别让卡片再弹详情
@@ -791,6 +884,46 @@ internal sealed class PluginStoreWindow : Window
             _progress.Value = 0;
             RebuildRows();
         }
+    }
+
+    /// <summary>提示条上的「全部更新」：依次安装所有可更新插件，单个失败不影响其余。</summary>
+    internal async Task UpdateAllAsync()
+    {
+        if (_busy || _catalog == null || _source == null) return;
+        var targets = _rows.Where(r => r.NeedsUpdate && r.Entry != null).ToList();
+        if (targets.Count == 0) return;
+
+        _busy = true;
+        var done = new List<string>();
+        var failed = new List<string>();
+        try
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                var row = targets[i];
+                _status.Text = $"正在更新 {row.Name}（{i + 1}/{targets.Count}）…";
+                _progress.Value = 0;
+                var result = await PluginStoreService.Instance.InstallAsync(_catalog, row.Entry!, _source, ReportProgress);
+                if (result.Ok) done.Add($"{row.Name} v{row.Entry!.Version}");
+                else failed.Add($"{row.Name}：{result.Message}");
+            }
+        }
+        catch (Exception ex)
+        {
+            failed.Add("更新过程异常：" + ex.Message);
+        }
+        finally
+        {
+            _busy = false;
+            _progress.Value = 0;
+            RebuildRows();
+        }
+
+        var sb = new StringBuilder();
+        if (done.Count > 0) sb.Append($"已下载并校验通过，重启后生效：{string.Join("、", done)}");
+        if (failed.Count > 0) sb.Append((sb.Length > 0 ? "；" : "") + "未完成：" + string.Join("；", failed));
+        _status.Text = sb.ToString();
+        if (failed.Count > 0) Alert.ShowError(this, _status.Text, "更新插件");
     }
 
     /// <summary>

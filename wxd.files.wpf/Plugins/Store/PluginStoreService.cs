@@ -44,6 +44,25 @@ internal sealed class PluginStoreService
     private readonly InstallRecords _records;
     private readonly PendingOps _pending;
 
+    /// <summary>最近一次成功拉到的仓库索引：安装/更新/跳过之后据此重算可更新列表，不必重新联网。</summary>
+    private CatalogFetchResult? _lastFetched;
+
+    private List<PluginUpdateInfo> _knownUpdates = new();
+
+    /// <summary>已知的可更新插件（排除已跳过与已下载待重启的）。主界面「插件商店」角标据此显示数量。</summary>
+    public int UpdateCount
+    {
+        get { lock (_lock) return _knownUpdates.Count; }
+    }
+
+    public IReadOnlyList<PluginUpdateInfo> KnownUpdates
+    {
+        get { lock (_lock) return _knownUpdates.ToList(); }
+    }
+
+    /// <summary>可更新插件集合发生变化（拉到索引、安装/更新/跳过之后）。可能来自后台线程，订阅方自行切回 UI 线程。</summary>
+    public event Action? UpdatesChanged;
+
     private PluginStoreService()
     {
         _config = LoadJson(ConfigPath, () => new StoreConfig());
@@ -190,13 +209,15 @@ internal sealed class PluginStoreService
             {
                 var index = await new PluginStoreClient(source).FetchCatalogAsync(ct).ConfigureAwait(false);
                 PluginLog.Write($"仓库索引命中 {source.Name}（{index.Plugins.Count} 个插件）：{source.CatalogUrl}");
-                return new CatalogFetchResult
+                var result = new CatalogFetchResult
                 {
                     Index = index,
                     Source = source,
                     SourceName = source.Name,
                     Errors = errors,
                 };
+                PublishKnownUpdates(result);
+                return result;
             }
             catch (Exception ex)
             {
@@ -265,6 +286,40 @@ internal sealed class PluginStoreService
         return list;
     }
 
+    /// <summary>
+    /// 按最近一次拉到的索引重算「可更新插件」并通知订阅方（主界面角标）。
+    /// 排除已跳过版本的、已登记待生效更新的、待重启卸载的——这些都不该再催用户更新。
+    /// </summary>
+    private void PublishKnownUpdates(CatalogFetchResult? fetched = null)
+    {
+        if (fetched != null) _lastFetched = fetched;
+        var source = _lastFetched;
+
+        List<PluginUpdateInfo> updates;
+        if (source == null || !source.Ok)
+        {
+            updates = new List<PluginUpdateInfo>();
+        }
+        else
+        {
+            updates = FindUpdates(source)
+                .Where(u => !IsSkipped(u.Entry.Id, u.Entry.Version))
+                .Where(u => !HasPending(u.Entry.Id, "uninstall"))
+                .ToList();
+        }
+
+        bool changed;
+        lock (_lock)
+        {
+            changed = _knownUpdates.Count != updates.Count
+                      || _knownUpdates.Zip(updates).Any(p =>
+                          !string.Equals(p.First.Entry.Id, p.Second.Entry.Id, StringComparison.OrdinalIgnoreCase)
+                          || !string.Equals(p.First.Entry.Version, p.Second.Entry.Version, StringComparison.OrdinalIgnoreCase));
+            _knownUpdates = updates;
+        }
+        if (changed) UpdatesChanged?.Invoke();
+    }
+
     public bool IsSkipped(string id, string version)
         => _config.SkippedVersions.TryGetValue(id, out var list)
            && list.Any(v => string.Equals(v, version, StringComparison.OrdinalIgnoreCase));
@@ -279,6 +334,8 @@ internal sealed class PluginStoreService
                 list.Add(version);
             SaveConfig();
         }
+        // 跳过之后角标要马上少一个
+        PublishKnownUpdates();
     }
 
     // ==================== 整包 ====================
@@ -421,6 +478,7 @@ internal sealed class PluginStoreService
 
                 onProgress?.Invoke(100);
                 PluginLog.Write($"已下载 {entry.Id} v{entry.Version}，登记为待生效更新");
+                PublishKnownUpdates();
                 return StoreOperationResult.Success(
                     $"「{entry.Name}」v{entry.Version} 已下载并校验通过，重启后生效（插件本次启动已加载，不能运行期替换）");
             }
@@ -439,6 +497,7 @@ internal sealed class PluginStoreService
 
             onProgress?.Invoke(100);
             PluginLog.Write($"已安装 {entry.Id} v{entry.Version}（{source.Name}）");
+            PublishKnownUpdates();
             return StoreOperationResult.Success($"「{entry.Name}」v{entry.Version} 安装完成，重启后生效");
         }
         catch (OperationCanceledException)
@@ -480,6 +539,7 @@ internal sealed class PluginStoreService
         {
             AddPending(new PendingOp { Id = id, Op = "uninstall", DirName = dirName, CreatedAt = Now });
             PluginLog.Write($"已登记卸载 {id}（本次启动已加载）");
+            PublishKnownUpdates();
             return StoreOperationResult.Success($"已登记卸载「{existing.DisplayName}」，重启后生效（插件本次启动已加载）");
         }
 
@@ -489,6 +549,7 @@ internal sealed class PluginStoreService
             RemoveRecord(id);
             PluginStateStore.SetEnabled(id, true);
             PluginLog.Write($"已卸载 {id}");
+            PublishKnownUpdates();
             return StoreOperationResult.Success($"已卸载「{existing.DisplayName}」");
         }
         catch (Exception ex)
@@ -700,7 +761,8 @@ internal sealed class PluginStoreService
     // ==================== 静默更新检查 ====================
 
     /// <summary>
-    /// 启动后延迟触发一次：跨天只查一次，查到更新弹三按钮提示窗（立即更新 / 跳过此版本 / 取消）。
+    /// 启动后延迟触发一次：每次启动都拉一次索引刷新主界面「插件商店」的更新角标；
+    /// 跨天第一次发现更新（且没被跳过）才弹三按钮提示窗（立即更新 / 跳过此版本 / 取消）。
     /// 必须在 UI 线程调用；任何失败都静默，不阻塞启动。
     /// </summary>
     public async Task CheckSilentAsync()
@@ -708,17 +770,21 @@ internal sealed class PluginStoreService
         try
         {
             if (!_config.CheckOnStartup) return;
-            if (DateTime.TryParse(_config.LastCheckTime, out var last) && last.Date == DateTime.Now.Date) return;
+            bool firstToday = !(DateTime.TryParse(_config.LastCheckTime, out var last) && last.Date == DateTime.Now.Date);
 
             // 检查时间放在拉取之前：拉不到也不至于每次启动都重试一整轮
-            lock (_lock)
+            if (firstToday)
             {
-                _config.LastCheckTime = Now;
-                SaveConfig();
+                lock (_lock)
+                {
+                    _config.LastCheckTime = Now;
+                    SaveConfig();
+                }
             }
 
+            // FetchCatalogAsync 成功后会把可更新列表推到 UpdateCount/UpdatesChanged，主界面角标随之出现
             var fetched = await FetchCatalogAsync().ConfigureAwait(true);
-            if (!fetched.Ok) return;
+            if (!fetched.Ok || !firstToday) return;
 
             var updates = FindUpdates(fetched)
                 .Where(u => !IsSkipped(u.Entry.Id, u.Entry.Version))

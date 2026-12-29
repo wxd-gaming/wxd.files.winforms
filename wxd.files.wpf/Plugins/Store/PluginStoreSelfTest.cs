@@ -169,9 +169,25 @@ internal static class PluginStoreSelfTest
             PluginStoreService.Instance.SetSources(new[] { indexPath });
 
             // ==================== 3. 拉索引 ====================
-            var fetched = await PluginStoreService.Instance.FetchCatalogAsync();
+            int updateEvents = 0;
+            void OnUpdatesChanged() => updateEvents++;
+            PluginStoreService.Instance.UpdatesChanged += OnUpdatesChanged;
+            CatalogFetchResult fetched;
+            try
+            {
+                fetched = await PluginStoreService.Instance.FetchCatalogAsync();
+            }
+            finally
+            {
+                PluginStoreService.Instance.UpdatesChanged -= OnUpdatesChanged;
+            }
             Check(fetched.Ok, "本地仓库索引可拉取" + (fetched.Ok ? "" : "：" + string.Join("；", fetched.Errors)));
             if (!fetched.Ok) return Finish(lines, failures, outDir);
+
+            // 主界面「插件商店」角标的数据源：拉到索引后应算出 1 个可更新，并通知订阅方
+            Check(PluginStoreService.Instance.UpdateCount == 1,
+                $"拉到索引后可更新数量为 1（实际 {PluginStoreService.Instance.UpdateCount}）");
+            Check(updateEvents > 0, $"可更新变化事件已触发（{updateEvents} 次）");
 
             Check(fetched.Index!.Plugins.Count == 1, "索引解析出 1 条");
             Check(fetched.Index.Bundle != null
@@ -314,6 +330,8 @@ internal static class PluginStoreSelfTest
                 {
                     var pendingResult = await PluginStoreService.Instance.InstallAsync(fetched.Index, entry, fetched.Source!);
                     Check(pendingResult.Ok, "已加载插件的更新被登记为待生效：" + pendingResult.Message);
+                    Check(PluginStoreService.Instance.UpdateCount == 0,
+                        $"更新已下载待重启后可更新数量归零（实际 {PluginStoreService.Instance.UpdateCount}）");
 
                     var pending = PluginStoreService.Instance.FindPending(sampleId);
                     Check(pending != null && pending.Op == "update", "待生效记录已写入 plugin-pending.json");

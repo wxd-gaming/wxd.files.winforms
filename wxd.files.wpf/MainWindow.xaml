@@ -47,8 +47,20 @@
                                 Margin="6,0,0,0" Click="OnSaveState" />
                         <Button Content="命令管理" Style="{StaticResource TkFlatGhostButton}"
                                 Margin="6,0,0,0" Click="OnOpenCommands" />
-                        <Button Content="插件商店" Style="{StaticResource TkFlatGhostButton}"
-                                Margin="6,0,0,0" Click="OnOpenPluginStore" />
+                        <Grid Margin="6,0,0,0" VerticalAlignment="Center">
+                            <Button x:Name="btnPluginStore" Content="插件商店" Style="{StaticResource TkFlatGhostButton}"
+                                    Click="OnOpenPluginStore" />
+                            <!-- 可更新插件数量角标：有更新时显示，悬停按钮可看具体哪些插件 -->
+                            <Border x:Name="pluginStoreBadge" Visibility="Collapsed"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                                    Margin="0,-5,-5,0" Padding="4,0,4,1"
+                                    CornerRadius="7" IsHitTestVisible="False"
+                                    Background="{DynamicResource Tk.Accent}">
+                                <TextBlock x:Name="pluginStoreBadgeText" Text="1"
+                                           FontFamily="{DynamicResource Tk.Font}" FontSize="10" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Tk.AccentText}" />
+                            </Border>
+                        </Grid>
                         <Button Content="设置" Style="{StaticResource TkFlatGhostButton}"
                                 Margin="6,0,0,0" Click="OnOpenSettings" />
                         <Button Content="关于" Style="{StaticResource TkFlatGhostButton}"
