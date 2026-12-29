@@ -48,6 +48,8 @@ internal sealed class PluginAlertService : IAlertService
     public void ShowError(string message, string title = "错误", Exception? exception = null, Window? owner = null)
         => Alert.ShowError(owner, message, title, exception);
 
+    // Alert.ShowConfirm 走 YesNo 按钮组：确定 = Yes(6)、取消 = No(7)，不是 OK(1)。
+    // 之前按 OK 比较，弹窗点「确定」也返回 false，插件里的保存/删除/提交确认全部被当成取消。
     public bool Confirm(string message, string title = "确认", Window? owner = null)
-        => Alert.ShowConfirm(owner, message, title) == MessageBoxResult.OK;
+        => Alert.ShowConfirm(owner, message, title) == MessageBoxResult.Yes;
 }
