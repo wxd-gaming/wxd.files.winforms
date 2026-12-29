@@ -1,0 +1,12 @@
+{
+  "Id": "tool-encoding",
+  "Name": "编码工具",
+  "Version": "1.0.0",
+  "Description": "Unicode/UTF-8 Hex/Base64/URL/HTML 编解码，MD5 与 SHA256 哈希",
+  "Author": "wxd-gaming",
+  "EntryAssembly": "wxd.files.wpf.Plugin.Tool.Encoding.dll",
+  "EntryType": "wxd.files.wpf.Plugin.Tool.Encoding.EncodingToolPlugin",
+  "ApiVersion": 1,
+  "Enabled": true,
+  "BuiltIn": false
+}

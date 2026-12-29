@@ -1,0 +1,12 @@
+{
+  "Id": "tool-time",
+  "Name": "时间戳工具",
+  "Version": "1.0.0",
+  "Description": "秒/毫秒/纳秒时间戳换算，日期时间与时间戳互转",
+  "Author": "wxd-gaming",
+  "EntryAssembly": "wxd.files.wpf.Plugin.Tool.Time.dll",
+  "EntryType": "wxd.files.wpf.Plugin.Tool.Time.TimeToolPlugin",
+  "ApiVersion": 1,
+  "Enabled": true,
+  "BuiltIn": false
+}

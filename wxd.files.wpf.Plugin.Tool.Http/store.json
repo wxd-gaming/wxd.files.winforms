@@ -1,0 +1,13 @@
+{
+  "category": "网络",
+  "tags": [
+    "http",
+    "请求",
+    "接口",
+    "调试",
+    "压测",
+    "rest"
+  ],
+  "releaseNotes": "从工具箱拆出的独立插件：请求编辑、响应查看、请求存档与并发压测；旧版存档自动迁移。",
+  "defaultInstall": false
+}

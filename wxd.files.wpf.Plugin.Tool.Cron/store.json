@@ -1,0 +1,13 @@
+{
+  "category": "时间与调度",
+  "tags": [
+    "cron",
+    "定时",
+    "调度",
+    "quartz",
+    "spring",
+    "表达式"
+  ],
+  "releaseNotes": "从工具箱拆出的独立插件：Cron 表达式解析、下次执行时间预览与可视化生成。",
+  "defaultInstall": false
+}

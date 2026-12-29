@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>wxd.files.wpf.Plugin.LogAnalysis</RootNamespace>
+    <AssemblyName>wxd.files.wpf.Plugin.LogAnalysis</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
+  </PropertyGroup>
+
+  <!-- 插件只引用契约程序集，不引用宿主：宿主内部重构不会波及插件 -->
+  <ItemGroup>
+    <ProjectReference Include="..\wxd.files.wpf.Plugins.Abstractions\wxd.files.wpf.Plugins.Abstractions.csproj" />
+  </ItemGroup>
+
+  <!-- 构建后把程序集与清单投到宿主的 .wxd-work\plugins\log-analysis\，
+       宿主运行时从那里按统一路径加载（默认插件与第三方插件走同一套加载逻辑）。
+       契约程序集不投：宿主自己带一份，插件目录里再放一份会各加载各的。 -->
+  <Target Name="DeployToHostPlugins" AfterTargets="Build">
+    <ItemGroup>
+      <PluginDeployFiles Include="$(TargetPath)" />
+      <PluginDeployFiles Include="plugin.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PluginDeployFiles)"
+          DestinationFolder="$(MSBuildThisFileDirectory)..\wxd.files.wpf\bin\$(Configuration)\net10.0-windows7.0\.wxd-work\plugins\log-analysis"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

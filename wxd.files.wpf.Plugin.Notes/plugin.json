@@ -1,0 +1,12 @@
+{
+  "Id": "notes",
+  "Name": "笔记",
+  "Version": "1.0.0",
+  "Description": "富文本笔记：标题 + RTF 正文，支持粘贴截图、搜索与自动保存",
+  "Author": "wxd-gaming",
+  "EntryAssembly": "wxd.files.wpf.Plugin.Notes.dll",
+  "EntryType": "wxd.files.wpf.Plugin.Notes.NotesPlugin",
+  "ApiVersion": 1,
+  "Enabled": true,
+  "BuiltIn": false
+}

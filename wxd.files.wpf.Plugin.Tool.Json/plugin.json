@@ -1,0 +1,12 @@
+{
+  "Id": "tool-json",
+  "Name": "JSON 工具",
+  "Version": "1.0.0",
+  "Description": "JSON 格式化、压缩、key 排序、树形预览与搜索，可打开与保存文件",
+  "Author": "wxd-gaming",
+  "EntryAssembly": "wxd.files.wpf.Plugin.Tool.Json.dll",
+  "EntryType": "wxd.files.wpf.Plugin.Tool.Json.JsonToolPlugin",
+  "ApiVersion": 1,
+  "Enabled": true,
+  "BuiltIn": false
+}

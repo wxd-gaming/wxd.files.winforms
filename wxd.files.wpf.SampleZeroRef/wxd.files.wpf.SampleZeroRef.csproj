@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ZeroRefSample</RootNamespace>
+    <AssemblyName>Wxd.Sample.ZeroRef</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!--
+    零引用：**这里没有任何 ProjectReference / Reference**。
+    插件不引用宿主，也不引用契约程序集 Plugins.Abstractions；宿主只在运行时按约定反射驱动入口类型。
+    注入点不在代码里注册，全部写在 plugin.json 的 Contributions 里。
+  -->
+
+  <!--
+    开发期：把示例投到宿主输出目录的 sample-zeroref\（**不在** .wxd-work\plugins 下，宿主不会自动加载），
+    供约定模式自检与人工验收使用。发布脚本只收 wxd.files.wpf.Plugin.* 目录，不会带上它。
+  -->
+  <PropertyGroup>
+    <DeploySampleToHost Condition="'$(DeploySampleToHost)' == ''">true</DeploySampleToHost>
+  </PropertyGroup>
+  <Target Name="DeploySampleToHost" AfterTargets="Build" Condition="'$(DeploySampleToHost)' == 'true'">
+    <ItemGroup>
+      <SampleDeployFiles Include="$(TargetPath)" />
+      <SampleDeployFiles Include="plugin.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(SampleDeployFiles)"
+          DestinationFolder="$(MSBuildThisFileDirectory)..\wxd.files.wpf\bin\$(Configuration)\$(TargetFramework)\sample-zeroref"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

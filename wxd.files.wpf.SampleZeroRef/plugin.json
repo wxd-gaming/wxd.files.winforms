@@ -1,0 +1,52 @@
+{
+  "Id": "sample-zeroref",
+  "Name": "零引用示例",
+  "Version": "1.0.0",
+  "Description": "不引用宿主、不引用契约程序集的零引用插件示例：注入点写在清单里，入口按约定反射调用",
+  "Author": "wxd-gaming",
+  "EntryAssembly": "Wxd.Sample.ZeroRef.dll",
+  "EntryType": "ZeroRefSample.SamplePlugin",
+  "ApiVersion": 1,
+  "Enabled": true,
+  "BuiltIn": false,
+  "Theme": {
+    "Colors": ["Window", "Surface", "Text", "Muted", "Accent", "Danger"],
+    "Subscribe": true,
+    "Metrics": true
+  },
+  "Contributions": [
+    {
+      "Id": "sample-zeroref.hello",
+      "Slot": "TopBarButton",
+      "Title": "零引用示例",
+      "Group": "工具",
+      "Tooltip": "零引用插件：只写一条记录，不弹界面",
+      "Order": 900
+    },
+    {
+      "Id": "sample-zeroref.pane",
+      "Slot": "PaneMoreMenu",
+      "Title": "零引用示例（当前目录）",
+      "Group": "工具",
+      "Tooltip": "仅在页签有有效目录时出现",
+      "RequireDirectory": true,
+      "Order": 900
+    },
+    {
+      "Id": "sample-zeroref.sel",
+      "Slot": "PaneContextMenu",
+      "Title": "零引用示例（选中项）",
+      "Tooltip": "仅在有选中项时出现",
+      "RequireSelection": true,
+      "Order": 900
+    },
+    {
+      "Id": "sample-zeroref.window",
+      "Slot": "TopBarButton",
+      "Title": "零引用窗口",
+      "Group": "工具",
+      "Tooltip": "用宿主控件工厂拼一个窗口",
+      "Order": 901
+    }
+  ]
+}

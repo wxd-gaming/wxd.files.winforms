@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>wxd.files.wpf.Plugin.Tool.Encoding</RootNamespace>
+    <AssemblyName>wxd.files.wpf.Plugin.Tool.Encoding</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
+  </PropertyGroup>
+
+  <!-- 插件只引用契约程序集，不引用宿主：宿主内部重构不会波及插件 -->
+  <ItemGroup>
+    <ProjectReference Include="..\wxd.files.wpf.Plugins.Abstractions\wxd.files.wpf.Plugins.Abstractions.csproj" />
+  </ItemGroup>
+
+  <!-- 宿主工程里有这两个全局 using，迁过来的文件依赖它们；插件工程补齐，迁移 diff 保持为零 -->
+  <ItemGroup>
+    <Using Include="wxd.files.winforms" />
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <!-- 共享工具包只放源码、不建工程：公共部分由 Toolkit.props 导入，链接后编译进自己的程序集 -->
+  <Import Project="..\wxd.files.wpf.Plugins.Toolkit\Toolkit.props" />
+
+  <!-- 本插件额外用到的共享件：文本转换结果（编码引擎的返回值） -->
+  <ItemGroup>
+    <Compile Include="..\wxd.files.wpf.Plugins.Toolkit\TextToolResult.cs" Link="Toolkit\TextToolResult.cs" />
+  </ItemGroup>
+
+  <!-- 开发期可选：把插件投到宿主的 .wxd-work\plugins\tool-encoding，本机直接验收「已安装」状态。
+       默认不投：工具插件随主程序发布时是「未安装」状态，只出现在商店里。
+       用法：dotnet build -p:DeployToHost=true -->
+  <PropertyGroup>
+    <DeployToHost Condition="'$(DeployToHost)' == ''">false</DeployToHost>
+  </PropertyGroup>
+  <Target Name="DeployToHostPlugins" AfterTargets="Build" Condition="'$(DeployToHost)' == 'true'">
+    <ItemGroup>
+      <PluginDeployFiles Include="$(TargetPath)" />
+      <PluginDeployFiles Include="plugin.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PluginDeployFiles)"
+          DestinationFolder="$(MSBuildThisFileDirectory)..\wxd.files.wpf\bin\$(Configuration)\net10.0-windows7.0\.wxd-work\plugins\tool-encoding"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

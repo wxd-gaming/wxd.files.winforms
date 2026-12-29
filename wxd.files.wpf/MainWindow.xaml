@@ -1,4 +1,4 @@
-<Window x:Class="wxd.files.wpf.MainWindow"
+﻿<Window x:Class="wxd.files.wpf.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:wxd.files.wpf"
@@ -36,18 +36,9 @@
                     <ScrollViewer Grid.Column="2" HorizontalScrollBarVisibility="Auto"
                                   VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
                         <StackPanel x:Name="actionPanel" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="btnReader" Content="阅读器" Style="{StaticResource TkRaisedButton}"
-                                    Margin="0,0,6,0" Click="OnOpenReader" />
-                            <Button x:Name="btnLogs" Content="日志分析" Style="{StaticResource TkRaisedButton}"
-                                    Margin="0,0,6,0" Click="OnOpenLogs" />
-                            <Button x:Name="btnCompare" Content="文本比对" Style="{StaticResource TkRaisedButton}"
-                                    Margin="0,0,6,0" Click="OnCompareText" />
-                            <Button x:Name="btnToolbox" Content="工具箱" Style="{StaticResource TkRaisedButton}"
-                                    Margin="0,0,6,0" Click="OnOpenToolbox" />
-                            <Button x:Name="btnDatabase" Content="数据库" Style="{StaticResource TkRaisedButton}"
-                                    Margin="0,0,6,0" Click="OnOpenDatabase" />
-                            <Button x:Name="btnNotes" Content="笔记" Style="{StaticResource TkRaisedButton}"
-                                    Click="OnOpenNotes" />
+                            <!-- 文本比对、笔记、数据库、阅读器都已迁为插件：装上后由 pluginPanel 注入顶栏独立按钮 -->
+                            <!-- 插件注入区（Global 作用域，无参数注入）；内置按钮之后、自定义命令按钮之前 -->
+                            <StackPanel x:Name="pluginPanel" Orientation="Horizontal" VerticalAlignment="Center" />
                         </StackPanel>
                     </ScrollViewer>
 
@@ -56,6 +47,8 @@
                                 Margin="6,0,0,0" Click="OnSaveState" />
                         <Button Content="命令管理" Style="{StaticResource TkFlatGhostButton}"
                                 Margin="6,0,0,0" Click="OnOpenCommands" />
+                        <Button Content="插件商店" Style="{StaticResource TkFlatGhostButton}"
+                                Margin="6,0,0,0" Click="OnOpenPluginStore" />
                         <Button Content="设置" Style="{StaticResource TkFlatGhostButton}"
                                 Margin="6,0,0,0" Click="OnOpenSettings" />
                         <Button Content="关于" Style="{StaticResource TkFlatGhostButton}"

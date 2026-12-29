@@ -123,7 +123,13 @@ namespace wxd.files.wpf
             lst.AlternationCount = 0;
             _detailsContainerStyle = lst.ItemContainerStyle;
             Theme.Changed += OnThemeChanged;
-            Unloaded += (_, _) => { Theme.Changed -= OnThemeChanged; VcsStatusCache.RemoveListener(OnVcsRefreshed); _loadCts?.Cancel(); };
+            Unloaded += (_, _) =>
+            {
+                Theme.Changed -= OnThemeChanged;
+                Plugins.PluginHost.Instance.OrderChanged -= BuildPluginBar;
+                VcsStatusCache.RemoveListener(OnVcsRefreshed);
+                _loadCts?.Cancel();
+            };
 
             // 焦点窗格描边（M1.30b）
             DependencyPropertyDescriptor
@@ -141,6 +147,102 @@ namespace wxd.files.wpf
             PreviewKeyDown += OnPaneKeyDown; // M2.44 快捷键（文本编辑时让位）
             Focusable = true;
             VcsStatusCache.AddListener(OnVcsRefreshed);
+            BuildPluginBar();
+            // 用户在「调整插件显示顺序」里保存后，各窗格底栏立即重排（菜单是打开时才构建，天然跟随）
+            Plugins.PluginHost.Instance.OrderChanged += BuildPluginBar;
+        }
+
+        // ==================== 插件注入（PerPane 作用域） ====================
+
+        /// <summary>
+        /// 按当前目录与选中项组装插件上下文。必须在点击时调用而不是注册时——
+        /// 窗格的当前目录与选中项随时会变，注册时算好的上下文到点击时可能已经过期。
+        /// </summary>
+        private Plugins.PluginLaunchContext BuildPluginContext(Plugins.UiSlot slot)
+        {
+            var selected = new List<string>();
+            foreach (var item in lst.SelectedItems)
+                if (item is Entry entry) selected.Add(entry.FullPath);
+            return new Plugins.PluginLaunchContext
+            {
+                Slot = slot,
+                CurrentDirectory = _currentDir,
+                SelectedPaths = selected,
+                Owner = Window.GetWindow(this)
+            };
+        }
+
+        /// <summary>底栏插件按钮区：每窗格一份实例，各自持有自己的上下文。</summary>
+        private void BuildPluginBar()
+        {
+            pluginBar.Children.Clear();
+            foreach (var contribution in Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.PaneBottomButton))
+            {
+                var btn = new Button
+                {
+                    Content = contribution.Title,
+                    Style = (Style)FindResource("TkButton"),
+                    Height = Theme.P.ButtonHeight,
+                    Margin = new Thickness(0, 0, 6, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                if (!string.IsNullOrEmpty(contribution.Tooltip)) btn.ToolTip = contribution.Tooltip;
+                var captured = contribution;
+                btn.Click += (_, _) =>
+                    Plugins.PluginInvoker.Launch(captured, BuildPluginContext(Plugins.UiSlot.PaneBottomButton));
+                pluginBar.Children.Add(btn);
+            }
+        }
+
+        /// <summary>
+        /// 往「···」更多菜单里追加插件项。Group 为"工具"时并入现有子菜单，
+        /// 其它分组名各自新建子菜单，留空则直接挂在菜单根部。
+        /// </summary>
+        private void AppendPluginMoreItems(ContextMenu menu, MenuItem toolsMenu)
+        {
+            var contributions = Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.PaneMoreMenu);
+            if (contributions.Count == 0) return;
+
+            var extraGroups = new Dictionary<string, MenuItem>(StringComparer.OrdinalIgnoreCase);
+            bool toolsSeparatorAdded = false;
+            bool rootAdded = false;
+
+            foreach (var contribution in contributions)
+            {
+                if (!Plugins.PluginInvoker.CanShow(contribution, BuildPluginContext(Plugins.UiSlot.PaneMoreMenu)))
+                    continue;
+
+                var item = Plugins.PluginInvoker.MakeMenuItem(
+                    contribution, () => BuildPluginContext(Plugins.UiSlot.PaneMoreMenu));
+
+                if (string.IsNullOrWhiteSpace(contribution.Group))
+                {
+                    menu.Items.Add(item);
+                    rootAdded = true;
+                    continue;
+                }
+
+                if (string.Equals(contribution.Group, "工具", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!toolsSeparatorAdded)
+                    {
+                        toolsMenu.Items.Add(new Separator());
+                        toolsSeparatorAdded = true;
+                    }
+                    toolsMenu.Items.Add(item);
+                    continue;
+                }
+
+                if (!extraGroups.TryGetValue(contribution.Group, out var sub))
+                {
+                    sub = new MenuItem { Header = contribution.Group };
+                    extraGroups[contribution.Group] = sub;
+                    menu.Items.Add(sub);
+                }
+                sub.Items.Add(item);
+            }
+
+            if (rootAdded) menu.Items.Add(new Separator());
         }
 
         private void SetFocusRing(bool on)
@@ -897,6 +999,17 @@ namespace wxd.files.wpf
             menu.Items.Add(new Separator());
             menu.Items.Add(MenuItem("复制路径", () => CopyPaths(sel), sel.Count > 0));
             menu.Items.Add(MenuItem("新建文件夹", NewFolder));
+
+            // 单项与空白处的右键走的是 Windows 原生 shell 菜单，插件项注不进去；
+            // 只有多选时的这个内置菜单能承载 PaneContextMenu 贡献。
+            foreach (var contribution in Plugins.PluginHost.Instance.Contributions(Plugins.UiSlot.PaneContextMenu))
+            {
+                if (!Plugins.PluginInvoker.CanShow(contribution, BuildPluginContext(Plugins.UiSlot.PaneContextMenu)))
+                    continue;
+                menu.Items.Add(Plugins.PluginInvoker.MakeMenuItem(
+                    contribution, () => BuildPluginContext(Plugins.UiSlot.PaneContextMenu)));
+            }
+
             menu.PlacementTarget = lst;
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
             menu.IsOpen = true;
@@ -1290,8 +1403,9 @@ namespace wxd.files.wpf
             tools.Items.Add(MenuItem("Git 更新", () => OnVcsUpdateClick(VcsType.Git), vcs == VcsType.Git));
             tools.Items.Add(MenuItem("Git 清理", () => OnVcsCleanupClick(VcsType.Git), vcs == VcsType.Git));
             tools.Items.Add(new Separator());
-            tools.Items.Add(MenuItem("日志分析", OpenLogAnalysis));
             menu.Items.Add(tools);
+
+            AppendPluginMoreItems(menu, tools);
 
             menu.PlacementTarget = btn;
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top; // 底部按钮向上弹
@@ -1324,18 +1438,6 @@ namespace wxd.files.wpf
         private void OpenSearch() => Toast.ShowToast("搜索窗口（WPF 版）待接入", ToastKind.Info, 1600);
         private void OpenBatchRename() => Toast.ShowToast("批量重命名（WPF 版）待接入", ToastKind.Info, 1600);
         private void OpenTransferCenter() => Toast.ShowToast("传输中心（WPF 版）待接入", ToastKind.Info, 1600);
-        private void OpenLogAnalysis()
-        {
-            if (string.IsNullOrEmpty(_currentDir) || !Directory.Exists(_currentDir)) return;
-            try
-            {
-                new LargeFileViewer(_currentDir) { Owner = Window.GetWindow(this) }.Show();
-            }
-            catch (Exception ex)
-            {
-                Toast.ShowToast("无法打开日志分析：" + Toast.Shorten(ex.Message), ToastKind.Error, 5000);
-            }
-        }
 
         // ==================== VCS 更新 / 清理（M2.38） ====================
 
@@ -1432,23 +1534,6 @@ namespace wxd.files.wpf
         private int _paneIndex;
 
         private int PaneIndex() => _paneIndex;
-
-        // ==================== 阅读器入口 ====================
-
-        private void OnOpenReader(object sender, RoutedEventArgs e)
-        {
-            var entry = lst.SelectedItem as Entry;
-            if (entry != null && !entry.IsDir && IsTableFile(entry.RawName)) { OpenInReader(entry.FullPath); return; }
-            ReaderWindow.Show(Window.GetWindow(this), _currentDir);
-        }
-
-        private void OpenInReader(string file) => ReaderWindow.Show(Window.GetWindow(this), _currentDir, file);
-
-        private static bool IsTableFile(string name)
-        {
-            var ext = Path.GetExtension(name).ToLowerInvariant();
-            return ext is ".csv" or ".xlsx" or ".xls" or ".xlsm";
-        }
 
         // SHFileOperation P/Invoke（M2.25 回收站删除）
         [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]

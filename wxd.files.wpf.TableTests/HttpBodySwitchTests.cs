@@ -1,6 +1,11 @@
+extern alias httpplugin;
+
 using System.Reflection;
 using System.Windows.Controls;
 using wxd.files.winforms;
+using HttpBodyType = httpplugin::wxd.files.winforms.HttpBodyType;
+using HttpToolPanel = httpplugin::wxd.files.wpf.HttpToolPanel;
+using KeyValueGrid = httpplugin::wxd.files.wpf.KeyValueGrid;
 
 namespace wxd.files.wpf.TableTests;
 

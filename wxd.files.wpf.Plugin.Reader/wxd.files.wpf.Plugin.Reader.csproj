@@ -1,0 +1,73 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>wxd.files.wpf.Plugin.Reader</RootNamespace>
+    <AssemblyName>wxd.files.wpf.Plugin.Reader</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
+    <!-- 插件按目录加载：NuGet 依赖（ExcelDataReader / MiniExcel）必须随插件目录一起打包，
+         否则运行期找不到程序集。整包脚本会收走插件输出目录下的全部 dll。 -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <!-- 插件只引用契约程序集，不引用宿主：宿主内部重构不会波及插件 -->
+  <ItemGroup>
+    <ProjectReference Include="..\wxd.files.wpf.Plugins.Abstractions\wxd.files.wpf.Plugins.Abstractions.csproj" />
+  </ItemGroup>
+
+  <!-- 宿主测试工程经程序集别名调用本插件的回归用例（SelfTest/），需要看到插件的 internal 类型 -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="wxd.files.wpf.TableTests" />
+  </ItemGroup>
+
+  <!-- 宿主工程里有这两个全局 using，迁过来的文件依赖它们；插件工程补齐，迁移 diff 保持为零 -->
+  <ItemGroup>
+    <Using Include="wxd.files.winforms" />
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <!--
+    基础设施全部在插件自己的 Kit/ 目录下，**不再链接宿主工程的任何源文件**——
+    插件目录自包含，拷走就能单独编译，不依赖宿主目录的存在。
+
+    Kit/ 里有一部分是宿主基础设施的副本（Toast / Alert / DialogUi / InputDialog / ShellImages /
+    CsvSettings / DirectoryFrozenConfig / ColumnLinkConfig / LinkTemplate* / FileTableData /
+    GlobalConst / AtomicFileWriter / VersionControlHelper / VcsStatusCache / VersionHistoryEntry）：
+    宿主其它模块仍在用它们，所以不能从宿主移走，只能各带一份。
+    副本的命名空间与内容与宿主原件保持一致，行为等同；插件是独立程序集，同名类型与宿主互不可见，不会冲突。
+
+    代价：宿主日后修改这些文件时，插件这份不会自动跟随，需要人工同步（改哪边都要记得另一边）。
+    Kit/Theme.cs 与 Kit/Host.cs 不是副本——主题状态转发到契约 IThemeService，宿主换肤即时跟随。
+  -->
+
+  <!-- 表格读取与导出：读用 ExcelDataReader，写用 MiniExcel（宿主迁出后已不再需要这两个包） -->
+  <ItemGroup>
+    <PackageReference Include="ExcelDataReader" Version="3.7.0" />
+    <PackageReference Include="ExcelDataReader.DataSet" Version="3.7.0" />
+    <PackageReference Include="MiniExcel" Version="1.37.0" />
+  </ItemGroup>
+
+  <!--
+    开发期可选：把插件投到宿主的 .wxd-work\plugins\reader，本机直接验收「已安装」状态。
+    默认不投：随主程序发布时是「未安装」状态，只出现在商店里。
+    用法：dotnet build -p:DeployToHost=true
+  -->
+  <PropertyGroup>
+    <DeployToHost Condition="'$(DeployToHost)' == ''">false</DeployToHost>
+  </PropertyGroup>
+  <Target Name="DeployToHostPlugins" AfterTargets="Build" Condition="'$(DeployToHost)' == 'true'">
+    <ItemGroup>
+      <!-- 整个输出目录的 dll 都要带上：插件按目录加载，缺了 ExcelDataReader / MiniExcel 就跑不起来 -->
+      <PluginDeployFiles Include="$(TargetDir)*.dll" />
+      <PluginDeployFiles Include="plugin.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PluginDeployFiles)"
+          DestinationFolder="$(MSBuildThisFileDirectory)..\wxd.files.wpf\bin\$(Configuration)\net10.0-windows7.0\.wxd-work\plugins\reader"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

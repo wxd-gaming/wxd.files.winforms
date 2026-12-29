@@ -5,7 +5,6 @@ using System.IO;
 using System.Threading;
 using System.Reflection;
 using System.Windows;
-using System.Windows.Media;
 using System.Windows.Threading;
 using wxd.files.winforms;
 using wxd.files.wpf;
@@ -75,25 +74,6 @@ internal static class VcsRefreshTests
                 host.Close();
             }
 
-            // 画刷必须按颜色复用，否则每次状态回调都会让整列重绘
-            var brushOf = typeof(ReaderWindow).GetMethod("BrushOf", BindingFlags.Static | BindingFlags.NonPublic);
-            if (brushOf == null) failures.Add("ReaderWindow.BrushOf 找不到，画刷复用没接上");
-            else
-            {
-                var c = Color.FromRgb(12, 34, 56);
-                var a = (Brush?)brushOf.Invoke(null, new object[] { c });
-                var b = (Brush?)brushOf.Invoke(null, new object[] { c });
-                if (!ReferenceEquals(a, b)) failures.Add("ReaderWindow.BrushOf 同色返回了新画刷，VCS 刷新会误报内容变化");
-            }
-
-            var vcsBrush = typeof(ReaderWindow).GetMethod("VcsTextBrush", BindingFlags.Static | BindingFlags.NonPublic);
-            if (vcsBrush == null) failures.Add("ReaderWindow.VcsTextBrush 找不到");
-            else
-            {
-                var first = (Brush?)vcsBrush.Invoke(null, new object[] { FileVcsStatus.Modified });
-                var again = (Brush?)vcsBrush.Invoke(null, new object[] { FileVcsStatus.Modified });
-                if (!ReferenceEquals(first, again)) failures.Add("同一 VCS 状态每次新建画刷，树节点会被判定为已变更并重绘");
-            }
         }
         finally
         {

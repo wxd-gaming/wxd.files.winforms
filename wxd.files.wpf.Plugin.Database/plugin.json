@@ -1,0 +1,12 @@
+{
+  "Id": "database",
+  "Name": "数据库",
+  "Version": "1.0.1",
+  "Description": "数据库客户端：连接管理、对象树、表数据与结构、SQL 编辑器、查询构建器、导入导出与备份、用户权限与运维",
+  "Author": "wxd-gaming",
+  "EntryAssembly": "wxd.files.wpf.Plugin.Database.dll",
+  "EntryType": "wxd.files.wpf.Plugin.Database.DatabasePlugin",
+  "ApiVersion": 1,
+  "Enabled": true,
+  "BuiltIn": false
+}

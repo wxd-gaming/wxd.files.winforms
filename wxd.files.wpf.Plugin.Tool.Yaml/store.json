@@ -1,0 +1,11 @@
+{
+  "category": "数据格式",
+  "tags": [
+    "yaml",
+    "json",
+    "转换",
+    "校验"
+  ],
+  "releaseNotes": "从工具箱拆出的独立插件：YAML ↔ JSON 互转、YAML 语法校验。",
+  "defaultInstall": false
+}

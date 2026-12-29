@@ -1,4 +1,4 @@
-# release.ps1 - wxd.files.winforms Auto Release Tool (dual publish: Gitee + GitHub)
+﻿# release.ps1 - wxd.files.winforms Auto Release Tool (dual publish: Gitee + GitHub)
 # Usage: Double-click release.bat (recommended), or right-click -> Run with PowerShell
 # Prerequisite: On first run, you will be prompted for your Gitee and GitHub personal
 # tokens (GITEE_TOKEN / GITHUB_TOKEN); both are saved to user environment variables.
@@ -156,6 +156,43 @@ function Resolve-GithubRemoteName {
     & git remote add github $GithubRepoUrl 2>&1 | Out-Null
     Write-Host "  [INFO] Added git remote 'github' -> $GithubRepoUrl" -ForegroundColor Gray
     return "github"
+}
+
+# 上传一个附件到已建好的 Gitee Release（与 EXE 同一套 multipart 口径）。
+function Publish-GiteeAttachment {
+    param(
+        [string]$ReleaseId,
+        [string]$FilePath,
+        [string]$FileName
+    )
+
+    $uploadUrl = "https://gitee.com/api/v5/repos/$GiteeOwner/$GiteeRepo/releases/$ReleaseId/attach_files"
+    $null = Invoke-MultipartUpload -Uri $uploadUrl `
+        -Fields @{ access_token = $GiteeToken } `
+        -FileField "file" -FilePath $FilePath -FileName $FileName
+}
+
+# 上传一个附件到已建好的 GitHub Release；同名附件先删再传，脚本重跑不会 422。
+function Publish-GithubAsset {
+    param(
+        [string]$ReleaseId,
+        [string]$FilePath,
+        [string]$FileName,
+        [hashtable]$Headers
+    )
+
+    $api = "https://api.github.com/repos/$GithubOwner/$GithubRepo"
+    $existingAssets = @(Invoke-RestMethod -Uri "$api/releases/$ReleaseId/assets" -Method Get -Headers $Headers)
+    foreach ($asset in $existingAssets) {
+        if ($asset.name -eq $FileName) {
+            Invoke-RestMethod -Uri "$api/releases/assets/$($asset.id)" -Method Delete -Headers $Headers | Out-Null
+        }
+    }
+
+    $uploadUrl = "https://uploads.github.com/repos/$GithubOwner/$GithubRepo/releases/$ReleaseId/assets?name=$FileName"
+    $bytes = [System.IO.File]::ReadAllBytes($FilePath)
+    return Invoke-RestMethod -Uri $uploadUrl -Method Post -Body $bytes `
+        -ContentType "application/octet-stream" -Headers $Headers
 }
 
 # ============================================
@@ -378,6 +415,199 @@ if ([string]::IsNullOrEmpty($md5) -or $md5.Length -ne 32) {
 Write-Host "[3/8] MD5 generated: $md5" -ForegroundColor Green
 
 # ============================================
+# 6b. 打包插件整包（仅 WPF）
+#     一个插件一个模块 → 汇总成一个 plugins.zip + 一个 plugins.json：
+#     商店从临时目录读整包与索引，用户选装时再复制进 .wxd-work\plugins。
+# ============================================
+$PluginZipPath = $null
+$PluginIndexPath = $null
+$PluginCount = 0
+
+if ($Project -eq "wpf") {
+    Write-Host
+    Write-Host "[插件 1/3] 构建插件模块..." -ForegroundColor Cyan
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    $pluginProjects = @(Get-ChildItem -Path $PSScriptRoot -Directory -Filter "wxd.files.wpf.Plugin.*" |
+        Where-Object { Test-Path (Join-Path $_.FullName "plugin.json") } |
+        Sort-Object Name)
+
+    if ($pluginProjects.Count -eq 0) {
+        Write-Host "  [INFO] 没有发现插件模块（wxd.files.wpf.Plugin.*），跳过插件打包" -ForegroundColor Yellow
+    } else {
+        $bundleRoot = Join-Path $PSScriptRoot "dist\plugin-bundle"
+        if (Test-Path $bundleRoot) { Remove-Item -Recurse -Force $bundleRoot }
+        New-Item -ItemType Directory -Path $bundleRoot -Force | Out-Null
+
+        $pluginTime = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+        # 用普通数组而不是 ArrayList：JavaScriptSerializer 序列化嵌套的 ArrayList 会报循环引用
+        $entries = @()
+        # 随主程序预装的插件目录名（store.json 里 defaultInstall=true 的那些）
+        $defaultDirs = @()
+
+        foreach ($proj in $pluginProjects) {
+            $csproj = Get-ChildItem -Path $proj.FullName -Filter "*.csproj" | Select-Object -First 1
+            if (-not $csproj) {
+                Write-Host "  [WARN] $($proj.Name) 下没有 csproj，已跳过" -ForegroundColor Yellow
+                continue
+            }
+
+            Write-Host "  构建 $($proj.Name) ..." -ForegroundColor Gray
+            $buildOutput = & dotnet build $csproj.FullName -c Release -v m 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "[ERROR] 插件构建失败：$($proj.Name)" -ForegroundColor Red
+                $buildOutput | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+                Read-Host "Press any key to exit..."
+                exit 1
+            }
+
+            $manifestPath = Join-Path $proj.FullName "plugin.json"
+            $manifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+
+            # 商店元数据（分类、标签、主页、图标、更新说明）放可选的 store.json，没有就用默认值
+            $storePath = Join-Path $proj.FullName "store.json"
+            $store = $null
+            if (Test-Path $storePath) { $store = Get-Content $storePath -Raw -Encoding UTF8 | ConvertFrom-Json }
+
+            # 包内目录名：store.json 的 path 优先，否则用插件 Id（Id 本身就要能当目录名）
+            $dirName = if ($store -and $store.path) { [string]$store.path } else { [string]$manifest.id }
+            if (-not $dirName -or $dirName -match '[\\/]' -or $dirName -match '\.\.') {
+                Write-Host "[ERROR] 插件 $($proj.Name) 的包内目录名不合法：$dirName" -ForegroundColor Red
+                Read-Host "Press any key to exit..."
+                exit 1
+            }
+
+            $pluginOutDir = Join-Path $proj.FullName "bin\Release\net10.0-windows7.0"
+            $entryAssembly = [string]$manifest.entryAssembly
+            if (-not $entryAssembly -or -not (Test-Path (Join-Path $pluginOutDir $entryAssembly))) {
+                $found = Get-ChildItem -Path (Join-Path $proj.FullName "bin\Release") -Recurse -Filter $entryAssembly -ErrorAction SilentlyContinue |
+                    Select-Object -First 1
+                if (-not $found) {
+                    Write-Host "[ERROR] 找不到插件入口程序集：$entryAssembly（$($proj.Name)）" -ForegroundColor Red
+                    Read-Host "Press any key to exit..."
+                    exit 1
+                }
+                $pluginOutDir = $found.DirectoryName
+            }
+
+            $stageDir = Join-Path $bundleRoot $dirName
+            New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+            Copy-Item $manifestPath (Join-Path $stageDir "plugin.json") -Force
+
+            # 契约程序集不打包：宿主自带一份，插件目录里再放一份会各加载各的
+            Get-ChildItem -Path $pluginOutDir -Filter "*.dll" |
+                Where-Object { $_.Name -notlike "wxd.files.wpf.Plugins.Abstractions*" } |
+                ForEach-Object { Copy-Item $_.FullName (Join-Path $stageDir $_.Name) -Force }
+
+            # 先把可选项算成确定的值再进哈希表：$(if …) 包空数组会变成 $null，
+            # 而 JavaScriptSerializer 序列化到 $null 会在反射里报循环引用
+            $category = "未分类"
+            if ($store -and $store.category) { $category = [string]$store.category }
+
+            $tagList = @()
+            if ($store -and $store.tags) { $tagList = @($store.tags) }
+
+            $notes = ""
+            if ($store -and $store.releaseNotes) { $notes = [string]$store.releaseNotes }
+
+            $homepage = ""
+            if ($store -and $store.homepage) { $homepage = [string]$store.homepage }
+
+            $iconUrl = ""
+            if ($store -and $store.iconUrl) { $iconUrl = [string]$store.iconUrl }
+
+            # 是否随主程序预装由 store.json 的 defaultInstall 决定：
+            # 工具插件默认 false——发布包里只出现在商店里，用户自己装；
+            # 这样装完主程序就能对比「未安装 / 安装 / 安装后」三种状态。
+            $defaultInstall = $false
+            if ($store -and $store.defaultInstall) { $defaultInstall = $true }
+            # 基础组件（plugin.json 里 Required=true）必须随主程序附带：宿主强依赖它，不给卸载与禁用
+            if ($manifest.required) { $defaultInstall = $true }
+            if ($defaultInstall) { $defaultDirs += $dirName }
+
+            $entry = [ordered]@{
+                id           = [string]$manifest.id
+                name         = [string]$manifest.name
+                version      = [string]$manifest.version
+                description  = [string]$manifest.description
+                author       = [string]$manifest.author
+                category     = $category
+                tags         = $tagList
+                apiVersion   = [int]$manifest.apiVersion
+                path         = $dirName
+                updatedAt    = $pluginTime
+                releaseNotes = $notes
+                homepage     = $homepage
+                iconUrl      = $iconUrl
+            }
+            $entries += $entry
+
+            Write-Host "  已收集 $dirName（$($manifest.name) v$($manifest.version)）" -ForegroundColor Gray
+        }
+
+        if ($entries.Count -eq 0) {
+            Write-Host "  [WARN] 没有收集到任何插件，跳过整包打包" -ForegroundColor Yellow
+        } else {
+            Write-Host
+            Write-Host "[插件 2/3] 生成 plugins.zip ..." -ForegroundColor Cyan
+
+            $PluginZipPath = Join-Path $PublishDir "plugins.zip"
+            if (Test-Path $PluginZipPath) { Remove-Item -Force $PluginZipPath }
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($bundleRoot, $PluginZipPath)
+
+            $zipMd5 = (Get-FileHash $PluginZipPath -Algorithm MD5).Hash.ToLower()
+            $zipSha = (Get-FileHash $PluginZipPath -Algorithm SHA256).Hash.ToLower()
+            $zipSize = (Get-Item $PluginZipPath).Length
+
+            Write-Host "[插件 3/3] 生成 plugins.json ..." -ForegroundColor Cyan
+
+            $indexObject = [ordered]@{
+                generatedAt = $pluginTime
+                bundle      = [ordered]@{
+                    file      = "plugins.zip"
+                    md5       = $zipMd5
+                    sha256    = $zipSha
+                    size      = $zipSize
+                    version   = $Version
+                    updatedAt = $pluginTime
+                }
+                plugins     = $entries
+            }
+
+            # 用 ConvertTo-Json 生成索引；再把 \uXXXX 还原成字符，索引文件能直接打开看。
+            # （JavaScriptSerializer 序列化这里的 [ordered] 字典会报循环引用，踩过坑就不再用它）
+            $indexJson = $indexObject | ConvertTo-Json -Depth 8
+            $indexJson = [regex]::Replace($indexJson, '\\u([0-9a-fA-F]{4})', {
+                param($m)
+                [char][Convert]::ToInt32($m.Groups[1].Value, 16)
+            })
+
+            $PluginIndexPath = Join-Path $PublishDir "plugins.json"
+            [System.IO.File]::WriteAllText(
+                $PluginIndexPath,
+                $indexJson,
+                (New-Object System.Text.UTF8Encoding($false)))
+
+            # 随主程序附带一份：只预装标记了 defaultInstall 的插件（默认插件直接就位，商店断网时也能从本地源装）。
+            # 其余插件只进整包与索引，用户在商店里自行安装。
+            $deployRoot = Join-Path $PublishDir ".wxd-work\plugins"
+            New-Item -ItemType Directory -Path $deployRoot -Force | Out-Null
+            foreach ($dir in $defaultDirs) {
+                Copy-Item (Join-Path $bundleRoot $dir) $deployRoot -Recurse -Force
+            }
+
+            $PluginCount = $entries.Count
+            $zipMb = [math]::Round($zipSize / 1MB, 2)
+            Write-Host "[插件] 整包就绪：$PluginCount 个插件，$zipMb MB，MD5 $zipMd5" -ForegroundColor Green
+            $preinstalled = $defaultDirs.Count
+            $optional = $entries.Count - $preinstalled
+            Write-Host "  预装 $preinstalled 个（$($defaultDirs -join ', ')）；其余 $optional 个默认未安装，在插件商店里安装" -ForegroundColor Gray
+        }
+    }
+}
+
+# ============================================
 # 7. Create Git Tag, push master + tag to both remotes
 # ============================================
 Write-Host
@@ -483,6 +713,22 @@ try {
     Write-Host "  You can upload $ExeName manually on the Release page later." -ForegroundColor Yellow
 }
 
+# 插件整包与索引：商店靠这两个附件展示与安装（缺了插件商店就没有远程源）
+if ($PluginZipPath -and $PluginIndexPath) {
+    foreach ($pair in @(
+            @{ Path = $PluginIndexPath; Name = "plugins.json" },
+            @{ Path = $PluginZipPath; Name = "plugins.zip" })) {
+        try {
+            Publish-GiteeAttachment -ReleaseId $releaseId -FilePath $pair.Path -FileName $pair.Name
+            Write-Host "  $($pair.Name) uploaded to Gitee." -ForegroundColor Green
+        } catch {
+            $errorMsg = $_.Exception.Message
+            Write-Host "[WARN] $($pair.Name) upload to Gitee failed: $errorMsg" -ForegroundColor Yellow
+            Write-Host "  You can upload $($pair.Name) manually on the Release page later." -ForegroundColor Yellow
+        }
+    }
+}
+
 # ============================================
 # 10. Publish the same release to GitHub (skipped without token)
 # ============================================
@@ -583,6 +829,26 @@ if (-not $GithubToken) {
             Write-Host "[WARN] GitHub EXE upload failed: $errorMsg" -ForegroundColor Yellow
             Write-Host "  You can upload $ExeName manually on the Release page later." -ForegroundColor Yellow
         }
+
+        # 插件整包与索引：与 Gitee 同一对文件，保证两个镜像内容一致
+        if ($PluginZipPath -and $PluginIndexPath) {
+            foreach ($pair in @(
+                    @{ Path = $PluginIndexPath; Name = "plugins.json" },
+                    @{ Path = $PluginZipPath; Name = "plugins.zip" })) {
+                try {
+                    $asset = Publish-GithubAsset -ReleaseId $ghReleaseId -FilePath $pair.Path -FileName $pair.Name -Headers $ghHeaders
+                    if ($asset.id) {
+                        Write-Host "  $($pair.Name) uploaded to GitHub. ($($asset.size) bytes)" -ForegroundColor Green
+                    } else {
+                        Write-Host "[WARN] GitHub $($pair.Name) upload returned no asset id." -ForegroundColor Yellow
+                    }
+                } catch {
+                    $errorMsg = $_.Exception.Message
+                    Write-Host "[WARN] $($pair.Name) upload to GitHub failed: $errorMsg" -ForegroundColor Yellow
+                    Write-Host "  You can upload $($pair.Name) manually on the Release page later." -ForegroundColor Yellow
+                }
+            }
+        }
     }
 }
 
@@ -596,6 +862,10 @@ Write-Host "========================================" -ForegroundColor Green
 Write-Host "  Version : $TagName" -ForegroundColor White
 Write-Host "  MD5     : $md5" -ForegroundColor White
 Write-Host "  File    : $ExeName (${exeSize} MB)" -ForegroundColor White
+if ($PluginCount -gt 0) {
+    $pluginMb = [math]::Round((Get-Item $PluginZipPath).Length / 1MB, 2)
+    Write-Host "  Plugins : $PluginCount 个，plugins.zip ${pluginMb} MB（已随包附带并上传双镜像）" -ForegroundColor White
+}
 Write-Host "  Gitee   : $releaseUrl" -ForegroundColor Cyan
 if ($githubReleaseUrl) {
     Write-Host "  GitHub  : $githubReleaseUrl" -ForegroundColor Cyan

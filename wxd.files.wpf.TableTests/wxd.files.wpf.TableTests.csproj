@@ -12,5 +12,11 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\wxd.files.wpf\wxd.files.wpf.csproj" />
+    <!-- HTTP 工具已拆成独立插件：参数换算与请求体形态切换的回归跟着它走。
+         用 extern alias 引入，避免插件里的同名内部类型（ToolUi / Theme / ToolField 等）与宿主的撞名。 -->
+    <ProjectReference Include="..\wxd.files.wpf.Plugin.Tool.Http\wxd.files.wpf.Plugin.Tool.Http.csproj" Aliases="httpplugin" />
+    <!-- 阅读器已拆成独立插件：表格列窗口、CSV 往返、保存失败提示与 VCS 画刷复用的回归跟着它走。
+         同样用 extern alias 引入——插件里链接了宿主的 Theme / CsvSettings / Alert 等同名内部类型，不加别名会与宿主撞名。 -->
+    <ProjectReference Include="..\wxd.files.wpf.Plugin.Reader\wxd.files.wpf.Plugin.Reader.csproj" Aliases="readerplugin" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,16 @@
+<Project>
+
+  <!--
+    插件侧共享工具包：只放源码、不建工程。
+    各工具插件导入本文件后，公共部分（宿主服务转发、控件工厂垫片、面板骨架、单工具窗口）编译进自己的程序集，
+    运行期不依赖别的插件；插件之间因此可以各自安装、各自升级。
+    需要额外共享件（JSON 引擎、原子写、文本读取、文本结果）的插件，在自己的 csproj 里再补 <Compile Include>。
+  -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)HostKit.cs" Link="Toolkit\HostKit.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ToolUiKit.cs" Link="Toolkit\ToolUiKit.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ToolPanelBase.cs" Link="Toolkit\ToolPanelBase.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ToolWindow.cs" Link="Toolkit\ToolWindow.cs" />
+  </ItemGroup>
+
+</Project>

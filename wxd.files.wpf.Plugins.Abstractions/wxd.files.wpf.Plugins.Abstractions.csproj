@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>wxd.files.wpf.Plugins</RootNamespace>
+    <AssemblyName>wxd.files.wpf.Plugins.Abstractions</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- 契约程序集是插件与宿主之间唯一的公共语言：只允许出现接口、枚举、数据类，
+         严禁出现任何实现逻辑或对宿主内部类型的引用，否则插件会被绑死在宿主实现细节上。 -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+</Project>
