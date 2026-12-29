@@ -1,7 +1,7 @@
 {
   "Id": "text-compare",
   "Name": "文本比对",
-  "Version": "1.2.1",
+  "Version": "1.2.2",
   "Description": "左右两个文件按行比对：文本走 Myers 行级差分，csv/xlsx/xls 走逐单元格比对，可只看差异行、同步滚动、对比前按 key 排序",
   "Author": "wxd-gaming",
   "EntryAssembly": "wxd.files.wpf.Plugin.TextCompare.dll",

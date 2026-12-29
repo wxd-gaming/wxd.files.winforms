@@ -62,6 +62,7 @@ internal sealed class TextCompareWindow : Window
     private readonly Button _btnBrowseLeft;
     private readonly Button _btnBrowseRight;
     private readonly Button _btnCompare;
+    private readonly Button _btnSwap;
     private readonly CheckBox _chkOnlyDiff;
     private readonly CheckBox _chkSortKeys;
     private readonly TextBlock _lblStatus;
@@ -113,6 +114,8 @@ internal sealed class TextCompareWindow : Window
         _btnBrowseLeft = ToolUi.MakeFlatButton("浏览…", new Thickness(0));
         _btnBrowseRight = ToolUi.MakeFlatButton("浏览…", new Thickness(0));
         _btnCompare = ToolUi.MakeButton("比对", primary: true, margin: new Thickness(0, 0, ToolUi.Group, 0));
+        _btnSwap = ToolUi.MakeFlatButton("交换左右", new Thickness(0, 0, ToolUi.Gap, 0));
+        _btnSwap.ToolTip = "交换左右两侧文件；两侧文件都在时按新方向重新比对";
         _chkOnlyDiff = ToolUi.MakeCheckBox("只保留差异行");
         _chkSortKeys = ToolUi.MakeCheckBox("对比前按 key 排序");
         _chkSortKeys.Visibility = Visibility.Collapsed;
@@ -129,6 +132,7 @@ internal sealed class TextCompareWindow : Window
         _btnBrowseLeft.Click += (_, _) => BrowseInto(left: true);
         _btnBrowseRight.Click += (_, _) => BrowseInto(left: false);
         _btnCompare.Click += (_, _) => BeginCompare();
+        _btnSwap.Click += (_, _) => SwapSides();
         _chkOnlyDiff.Checked += (_, _) => OnFilterChanged();
         _chkOnlyDiff.Unchecked += (_, _) => OnFilterChanged();
         _chkSortKeys.Checked += (_, _) => OnSortKeysChanged();
@@ -215,6 +219,7 @@ internal sealed class TextCompareWindow : Window
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         actions.Children.Add(_btnCompare);
+        actions.Children.Add(_btnSwap);
         actions.Children.Add(_chkOnlyDiff);
         actions.Children.Add(_chkSortKeys);
         actions.Children.Add(_lblStatus);
@@ -541,6 +546,21 @@ internal sealed class TextCompareWindow : Window
         BeginCompare();
     }
 
+    /// <summary>交换左右两侧文件。只有路径，没有别的状态：结果方向由下一次比对按当前路径重新算。</summary>
+    private void SwapSides()
+    {
+        if (_busy) return;
+        string left = _fldLeft.Edit.Text;
+        _fldLeft.Edit.Text = _fldRight.Edit.Text;
+        _fldRight.Edit.Text = left;
+        UpdateSortKeysVisibility();
+
+        // 两侧文件都在就顺手按新方向重比一次：否则界面还留着旧方向的左右网格与标题，看起来像没换
+        string leftPath = _fldLeft.Edit.Text.Trim();
+        string rightPath = _fldRight.Edit.Text.Trim();
+        if (File.Exists(leftPath) && File.Exists(rightPath)) BeginCompare();
+    }
+
     private void OnFilterChanged()
     {
         if (_tableMode ? _tableDiff.Count == 0 : _diff.Count == 0) return;
@@ -714,6 +734,7 @@ internal sealed class TextCompareWindow : Window
     {
         _busy = busy;
         _btnCompare.IsEnabled = !busy;
+        _btnSwap.IsEnabled = !busy;
         _btnBrowseLeft.IsEnabled = !busy;
         _btnBrowseRight.IsEnabled = !busy;
         _chkOnlyDiff.IsEnabled = !busy;
