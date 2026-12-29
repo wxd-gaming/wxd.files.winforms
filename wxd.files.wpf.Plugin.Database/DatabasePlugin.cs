@@ -21,7 +21,7 @@ public sealed class DatabasePlugin : IPlugin
 
     public string Name => "数据库";
 
-    public string Version => "1.0.0";
+    public string Version => "1.0.1";
 
     public string Description =>
         "数据库客户端：连接管理、对象树、表数据与结构、SQL 编辑器、查询构建器、导入导出与备份、用户权限与运维";

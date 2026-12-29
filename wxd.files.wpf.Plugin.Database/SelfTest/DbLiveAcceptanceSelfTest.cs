@@ -488,6 +488,36 @@ namespace wxd.files.wpf
                 await PumpAsync(250);
                 await CaptureAsync(r, win, "db-live-02-tree");
 
+                // 连接节点右键「刷新」：别的客户端新建/删除表后，不必断开重连就能在树里看到
+                r.Section("数据库窗口 · 连接节点刷新");
+                string probeTable = "acc_refresh_probe";
+                try
+                {
+                    await session.ExecuteSqlAsync($"DROP TABLE IF EXISTS `{database}`.`{probeTable}`");
+                    await session.ExecuteSqlAsync($"CREATE TABLE `{database}`.`{probeTable}` (id INT PRIMARY KEY)");
+                    r.Check(FindTreeNode(win, t => t.Kind == "Table" && t.Table == probeTable) == null,
+                        "刷新前树里没有外部新建的表 " + probeTable);
+                    await (Task)InvokePrivate(win, "RefreshConnectionAsync", target)!;
+                    bool probeShown = await WaitUntilAsync(() =>
+                        FindTreeNode(win, t => t.Kind == "Table" && t.Table == probeTable) != null, 10000);
+                    r.Check(probeShown, "连接刷新后树里出现外部新建的表 " + probeTable);
+                    r.Check(FindTreeNode(win, t => t.Kind == "Table" && t.Table == "orders") != null, "刷新后原有表 orders 仍在");
+                    var refreshedOrders = FindTreeNode(win, t => t.Kind == "Table" && t.Table == "orders");
+                    if (refreshedOrders != null) refreshedOrders.IsExpanded = true;
+                    bool colsStill = await WaitUntilAsync(() =>
+                        FindTreeNode(win, t => t.Kind == "Column" && t.Table == "orders" && t.Column == "amount") != null, 8000);
+                    r.Check(colsStill, "刷新后已展开的表仍保留列节点");
+                    await session.ExecuteSqlAsync($"DROP TABLE IF EXISTS `{database}`.`{probeTable}`");
+                    await (Task)InvokePrivate(win, "RefreshConnectionAsync", target)!;
+                    bool probeGone = await WaitUntilAsync(() =>
+                        FindTreeNode(win, t => t.Kind == "Table" && t.Table == probeTable) == null, 10000);
+                    r.Check(probeGone, "再次刷新后已删除的表从树里消失");
+                }
+                finally
+                {
+                    try { await session.ExecuteSqlAsync($"DROP TABLE IF EXISTS `{database}`.`{probeTable}`"); } catch { }
+                }
+
                 // 表数据页签
                 r.Section("数据库窗口 · 表数据与 SQL 页签");
                 await (Task)InvokePrivate(win, "OpenTableTabAsync", database, "orders", false)!;
@@ -1928,9 +1958,11 @@ namespace wxd.files.wpf
 
         private static void ClickButton(Button button)
         {
-            var peer = new ButtonAutomationPeer(button);
-            if (peer.GetPattern(PatternInterface.Invoke) is IInvokeProvider invoke) invoke.Invoke();
-            else button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            // 不能走 ButtonAutomationPeer.Invoke：它把 Click 投递到 Input 优先级的异步操作，
+            // 而弹窗驱动在回调返回后立刻 Close 窗口——确认框的「确定」还没跑窗口就关了，
+            // 弹窗结果变成取消（保存/删除都会失败，后续关窗还会被未保存确认框卡住）。
+            // 直接 RaiseEvent 同步触发 Click，结果在回调返回前就确定。
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         }
     }
 }

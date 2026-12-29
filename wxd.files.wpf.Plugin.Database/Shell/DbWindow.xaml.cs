@@ -1524,6 +1524,7 @@ namespace wxd.files.wpf
                     var activeSession = _session;
                     bool active = activeSession != null && _activeProfile?.Id == profile.Id;
                     menu.Items.Add(ActionItem(active ? "断开" : "连接", () => _ = ToggleConnectionAsync(profile)));
+                    menu.Items.Add(ActionItem("刷新", () => _ = RefreshConnectionAsync(profile)));
                     menu.Items.Add(ActionItem("新建查询", NewSqlTab));
                     if (active && activeSession!.SupportsCreateNamespace)
                         menu.Items.Add(ActionItem("新建数据库…", () => _ = CreateDatabaseAsync()));
@@ -1950,6 +1951,22 @@ namespace wxd.files.wpf
             await RebuildTreePreservingExpansionAsync();
             SetStatus("连接树已刷新", false, true);
             await Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// 连接节点右键「刷新」：重建连接树并恢复展开状态，重新从服务端拉取库/表清单
+        /// （已连接的连接下，别的客户端新建的表/库会在这里出现；未连接时只重绘节点）。
+        /// </summary>
+        private async Task RefreshConnectionAsync(DbConnectionProfile profile)
+        {
+            bool active = _session != null && _activeProfile?.Id == profile.Id;
+            if (active)
+            {
+                await RefreshTreeAsync();
+                return;
+            }
+            await RebuildTreePreservingExpansionAsync();
+            SetStatus($"已刷新 {profile.Name}", false, true);
         }
 
         // ==================== 当前库 ====================
