@@ -20,7 +20,7 @@ public sealed class LogAnalysisPlugin : IPlugin
 
     public string Name => "日志分析";
 
-    public string Version => "1.0.1";
+    public string Version => "1.0.2";
 
     public string Description => "递归扫描文本文件并分页阅读，支持多关键字搜索与命中定位";
 
