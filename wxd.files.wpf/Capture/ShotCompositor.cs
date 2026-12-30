@@ -172,9 +172,10 @@ namespace wxd.files.wpf
                     int a = src.Pixels[si + 3];
                     if (a == 255)
                     {
+                        // 源/目标各用各的下标：si 指向窗口位图（可能远小于选区），di 指向合成缓冲
                         dst.Pixels[di] = src.Pixels[si];
-                        dst.Pixels[di + 1] = src.Pixels[di + 1];
-                        dst.Pixels[di + 2] = src.Pixels[di + 2];
+                        dst.Pixels[di + 1] = src.Pixels[si + 1];
+                        dst.Pixels[di + 2] = src.Pixels[si + 2];
                         dst.Pixels[di + 3] = 255;
                         continue;
                     }

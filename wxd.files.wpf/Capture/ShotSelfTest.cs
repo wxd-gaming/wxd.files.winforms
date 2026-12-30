@@ -28,6 +28,11 @@ namespace wxd.files.wpf
             log.AppendLine($"时间 {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
             log.AppendLine($"进程 {(Environment.Is64BitProcess ? "x64" : "x86")}  路径 {AppContext.BaseDirectory}");
 
+            // 纯函数自检先跑：不依赖真实屏幕，任何环境都能复现合成器的越界/混色问题
+            log.AppendLine("== 合成器单元检查 ==");
+            RunCompositorChecks(log);
+            log.AppendLine("== 屏幕实测 ==");
+
             var (bx, by, bw, bh) = ShotNative.VirtualBounds();
             log.AppendLine($"虚拟桌面（物理像素） {bx},{by} {bw}x{bh}");
             if (bw <= 0 || bh <= 0) { return Finish(outDir, log, null); }
@@ -170,6 +175,104 @@ namespace wxd.files.wpf
             finally { try { ov.Close(); } catch { } }
 
             return Finish(outDir, log, bits, "ui-report.txt");
+        }
+
+        /// <summary>
+        /// 合成器纯函数自检：分层窗口的 alpha 叠加必须按源位图自身坐标取色。
+        /// 这里用远小于选区的分层窗口复现旧缺陷——目标缓冲下标被当成源下标，越界抛 IndexOutOfRangeException
+        /// （截图选区内有别的进程弹出的自定义菜单/分层弹层时就会触发「合成失败」）。
+        /// </summary>
+        private static int RunCompositorChecks(StringBuilder log)
+        {
+            int checks = 0, failures = 0;
+            void Check(bool ok, string what)
+            {
+                checks++;
+                if (!ok) failures++;
+                log.AppendLine((ok ? "  [通过] " : "  [失败] ") + what);
+            }
+
+            // 底图 200x100：整片 BGRA(10,20,30,255)
+            var raw = new byte[200 * 100 * 4];
+            for (int i = 0; i < raw.Length; i += 4) { raw[i] = 10; raw[i + 1] = 20; raw[i + 2] = 30; raw[i + 3] = 255; }
+
+            static ShotBits MakeClean(byte b, byte g, byte r, byte a)
+            {
+                var buf = new byte[8 * 8 * 4];
+                for (int i = 0; i < buf.Length; i += 4) { buf[i] = b; buf[i + 1] = g; buf[i + 2] = r; buf[i + 3] = a; }
+                return new ShotBits(buf, 8, 8);
+            }
+
+            static ShotWindowInfo MakeWindow(ShotBits clean, bool layered) => new()
+            {
+                X = 10, Y = 10, W = 8, H = 8, RawX = 10, RawY = 10, RawW = 8, RawH = 8,
+                Class = "TestLayered", Title = "测试分层窗口", Layered = layered, Clean = clean,
+            };
+
+            static ShotFrame MakeFrame(ShotWindowInfo w, byte[] raw) => new()
+            {
+                Bounds = new ShotRect(0, 0, 200, 100), Bits = new ShotBits(raw, 200, 100),
+                Windows = new List<ShotWindowInfo> { w },
+            };
+
+            var sel = new ShotRect(0, 0, 200, 100);
+
+            // 1) 不透明分层窗口：窗口位图 8x8 远小于选区，目标下标会超出源位图长度
+            try
+            {
+                var (bits, report) = ShotCompositor.Composite(MakeFrame(MakeWindow(MakeClean(50, 100, 200, 255), true), raw), sel);
+                int i = (10 * 200 + 10) * 4;
+                Check(bits.Pixels[i] == 50 && bits.Pixels[i + 1] == 100 && bits.Pixels[i + 2] == 200 && bits.Pixels[i + 3] == 255,
+                    $"分层窗口不透明像素按源坐标叠入（得到 {bits.Pixels[i]},{bits.Pixels[i + 1]},{bits.Pixels[i + 2]}）");
+                int o = (9 * 200 + 9) * 4;
+                Check(bits.Pixels[o] == 10 && bits.Pixels[o + 1] == 20 && bits.Pixels[o + 2] == 30, "窗口外区域保持冻结帧原图");
+                Check(report.CleanWindows == 1 && report.KeptRaw.Count == 0, "分层窗口计入干净合成");
+            }
+            catch (Exception ex)
+            {
+                Check(false, "分层窗口不透明像素合成抛异常：" + ex.GetType().Name + "：" + ex.Message);
+            }
+
+            // 2) 半透明分层窗口：按 alpha 与底图混合
+            try
+            {
+                var (bits, _) = ShotCompositor.Composite(MakeFrame(MakeWindow(MakeClean(50, 100, 200, 128), true), raw), sel);
+                int i = (10 * 200 + 10) * 4;
+                int expB = (50 * 128 + 10 * 127) / 255, expG = (100 * 128 + 20 * 127) / 255, expR = (200 * 128 + 30 * 127) / 255;
+                Check(Math.Abs(bits.Pixels[i] - expB) <= 1 && Math.Abs(bits.Pixels[i + 1] - expG) <= 1 && Math.Abs(bits.Pixels[i + 2] - expR) <= 1,
+                    $"半透明像素按 alpha 混合（得到 {bits.Pixels[i]},{bits.Pixels[i + 1]},{bits.Pixels[i + 2]}，期望 {expB},{expG},{expR}）");
+            }
+            catch (Exception ex)
+            {
+                Check(false, "半透明像素合成抛异常：" + ex.GetType().Name + "：" + ex.Message);
+            }
+
+            // 3) 全透明像素跳过，底图不变
+            try
+            {
+                var (bits, _) = ShotCompositor.Composite(MakeFrame(MakeWindow(MakeClean(50, 100, 200, 0), true), raw), sel);
+                int i = (10 * 200 + 10) * 4;
+                Check(bits.Pixels[i] == 10 && bits.Pixels[i + 1] == 20 && bits.Pixels[i + 2] == 30, "全透明像素不改变底图");
+            }
+            catch (Exception ex)
+            {
+                Check(false, "全透明像素合成抛异常：" + ex.GetType().Name + "：" + ex.Message);
+            }
+
+            // 4) 非分层窗口走整块拷贝
+            try
+            {
+                var (bits, _) = ShotCompositor.Composite(MakeFrame(MakeWindow(MakeClean(1, 2, 3, 255), false), raw), sel);
+                int i = (10 * 200 + 10) * 4;
+                Check(bits.Pixels[i] == 1 && bits.Pixels[i + 1] == 2 && bits.Pixels[i + 2] == 3, "非分层窗口整块覆盖（不做 alpha 混合）");
+            }
+            catch (Exception ex)
+            {
+                Check(false, "非分层窗口合成抛异常：" + ex.GetType().Name + "：" + ex.Message);
+            }
+
+            log.AppendLine($"合成器单元检查：{checks} 项，失败 {failures} 项");
+            return failures;
         }
 
         private static string Finish(string outDir, StringBuilder log, ShotBits? raw, string name = "report.txt")
