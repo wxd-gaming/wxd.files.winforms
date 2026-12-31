@@ -119,6 +119,7 @@ namespace wxd.files.wpf
                 string demoDir = PrepareDemoData(outDir);
 
                 await RunMainAsync(r);
+                await RunFilePaneSortAsync(r, outDir);
                 await RunReaderAsync(r, demoDir);
                 await RunLogsAsync(r, demoDir);
                 await RunToolPluginsAsync(r);
@@ -267,6 +268,93 @@ namespace wxd.files.wpf
             finally
             {
                 await CloseAsync(win);
+            }
+        }
+
+        // ==================== 文件窗格：自然排序与过滤 ====================
+
+        // 回归：test_3.3.10.zip 曾被排到 test_3.3.3.zip 前面（旧比较器只做整串 double.TryParse，
+        // 失败后按字符序比较，'1' < '3'），用户以为文件被过滤掉了。
+        private static async Task RunFilePaneSortAsync(Report r, string outDir)
+        {
+            r.Section("文件窗格：自然排序与过滤");
+            try
+            {
+                // 1) 比较器纯函数：数字段按数值比较，而非字符序
+                var asc = new NaturalStringComparer(SortOrder.Ascending);
+                var desc = new NaturalStringComparer(SortOrder.Descending);
+                r.Check(asc.Compare("test_3.3.9.zip", "test_3.3.10.zip") < 0, "自然排序：test_3.3.9.zip 排在 test_3.3.10.zip 前");
+                r.Check(asc.Compare("3.3.2.zip", "3.3.10.zip") < 0, "自然排序：3.3.2.zip 排在 3.3.10.zip 前");
+                r.Check(asc.Compare("file2", "file10") < 0, "自然排序：file2 排在 file10 前");
+                r.Check(asc.Compare("v1.9", "v1.10") < 0, "自然排序：v1.9 排在 v1.10 前");
+                r.Check(asc.Compare("a", "B") < 0 && asc.Compare("A", "a") == 0, "自然排序：非数字段不区分大小写");
+                r.Check(desc.Compare("test_3.3.9.zip", "test_3.3.10.zip") > 0, "自然排序：降序时 test_3.3.10.zip 排在 test_3.3.9.zip 前");
+                r.Check(asc.Compare(null, "a") < 0 && asc.Compare("a", null) > 0, "自然排序：null 排最前");
+
+                // 2) 真实窗格：按用户截图构造同款文件名与同款过滤表达式，检查列表顺序
+                string dir = Path.Combine(outDir, "sort-demo");
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                Directory.CreateDirectory(dir);
+                string[] files =
+                {
+                    "3.0.0.zip", "3.1.0.zip", "3.1.4.zip", "3.2.0.zip", "3.3.0.zip", "3.3.2.zip", "3.3.9.zip", "3.3.10.zip",
+                    "test_3.0.1.zip", "test_3.3.0.zip", "test_3.3.3.zip", "test_3.3.9.zip", "test_3.3.10.zip", "other.txt"
+                };
+                foreach (string n in files) File.WriteAllText(Path.Combine(dir, n), "");
+
+                Window? win = null;
+                try
+                {
+                    var pane = new FilePane();
+                    win = new Window
+                    {
+                        Width = 900, Height = 600, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                        Left = -3000, Top = -3000, Content = pane
+                    };
+                    win.Show();
+                    await WaitUntilAsync(() => win.IsLoaded);
+                    pane.OpenDirectory(dir);
+                    await pane.WaitForLoadAsync();
+                    await PumpAsync(250);
+
+                    var lv = FindVisuals<ListView>(pane).FirstOrDefault();
+                    r.Check(lv != null, "文件窗格已渲染列表");
+                    if (lv == null) return;
+                    List<string> Names() => lv.Items.Cast<object>()
+                        .Select(o => o.GetType().GetProperty("RawName")?.GetValue(o) as string ?? "")
+                        .ToList();
+
+                    var all = Names();
+                    r.Check(all.Count == files.Length, $"未过滤时显示全部文件（{all.Count}/{files.Length}）");
+                    int i339 = all.IndexOf("test_3.3.9.zip"), i3310 = all.IndexOf("test_3.3.10.zip"), i333 = all.IndexOf("test_3.3.3.zip");
+                    r.Check(i339 >= 0 && i3310 > i339, $"自然排序：test_3.3.10.zip 排在 test_3.3.9.zip 之后（{i339} → {i3310}）");
+                    r.Check(i333 >= 0 && i339 > i333, $"自然排序：test_3.3.9.zip 排在 test_3.3.3.zip 之后（{i333} → {i339}）");
+                    int z339 = all.IndexOf("3.3.9.zip"), z3310 = all.IndexOf("3.3.10.zip");
+                    r.Check(z339 >= 0 && z3310 > z339, $"自然排序：3.3.10.zip 排在 3.3.9.zip 之后（{z339} → {z3310}）");
+
+                    // 过滤：与截图一致的表达式 3.*||3.1*||test_3*
+                    var filter = FindById(pane, "txtFilter") as TextBox;
+                    r.Check(filter != null, "文件窗格存在过滤输入框");
+                    if (filter == null) return;
+                    filter.Text = "3.*||3.1*||test_3*";
+                    await WaitUntilAsync(() => Names().Count == 13, 4000);
+                    await PumpAsync(120);
+
+                    var shown = Names();
+                    r.Check(shown.Count == 13, $"过滤后显示 13 个文件（实际 {shown.Count}）");
+                    r.Check(shown.Contains("test_3.3.10.zip"), "过滤结果包含 test_3.3.10.zip");
+                    int f339 = shown.IndexOf("test_3.3.9.zip"), f3310 = shown.IndexOf("test_3.3.10.zip");
+                    r.Check(f339 >= 0 && f3310 == f339 + 1, $"过滤结果中 test_3.3.10.zip 紧跟在 test_3.3.9.zip 之后（{f339} → {f3310}）");
+                    r.Check(shown.Count > 0 && shown[^1] == "test_3.3.10.zip", "过滤结果最后一个为 test_3.3.10.zip");
+                }
+                finally
+                {
+                    await CloseAsync(win);
+                }
+            }
+            catch (Exception ex)
+            {
+                r.Check(false, "文件窗格排序验收异常：" + ex.Message);
             }
         }
 
