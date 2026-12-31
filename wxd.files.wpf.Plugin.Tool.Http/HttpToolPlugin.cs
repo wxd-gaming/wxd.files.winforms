@@ -16,7 +16,7 @@ public sealed class HttpToolPlugin : IPlugin
 
     public string Name => "HTTP 工具";
 
-    public string Version => "1.0.0";
+    public string Version => "1.0.1";
 
     public string Description => "HTTP 请求调试：参数键值表、请求头、响应查看，支持保存请求与并发压测";
 

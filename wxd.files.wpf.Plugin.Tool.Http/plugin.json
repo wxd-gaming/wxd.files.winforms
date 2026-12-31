@@ -1,7 +1,7 @@
 {
   "Id": "tool-http",
   "Name": "HTTP 工具",
-  "Version": "1.0.0",
+  "Version": "1.0.1",
   "Description": "HTTP 请求调试：参数键值表、请求头、响应查看，支持保存请求与并发压测",
   "Author": "wxd-gaming",
   "EntryAssembly": "wxd.files.wpf.Plugin.Tool.Http.dll",

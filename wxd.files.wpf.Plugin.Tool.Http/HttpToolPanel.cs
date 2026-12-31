@@ -16,6 +16,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using wxd.files.winforms;
 
 namespace wxd.files.wpf
@@ -65,6 +66,7 @@ namespace wxd.files.wpf
         private readonly TextBox _saveName = new();
         private readonly List<SavedHttpRequest> _saved = new();
         private readonly TabControl _inputTabs = new();
+        private readonly TabItem _responseTab;
         private readonly RadioButton[] _bodyType = new RadioButton[4];
         private readonly StackPanel _bodyTypeRow = new() { Orientation = Orientation.Horizontal };
         private readonly Grid _queryPane = new();
@@ -101,8 +103,15 @@ namespace wxd.files.wpf
         private readonly Button _sendButton;
         private readonly Button _saveButton;
         private readonly Button _deleteButton;
+        private readonly Button _renameButton;
+        private readonly Button _duplicateButton;
         private bool _sending;
         private bool _savedUpdating;
+        /// <summary>正在列表里原地重命名：此时列表项是编辑框而不是字符串。</summary>
+        private bool _renaming;
+        private int _renameIndex = -1;
+        /// <summary>当前加载到右侧编辑区的存档下标；-1 表示没有对应存档。</summary>
+        private int _currentSavedIndex = -1;
         /// <summary>程序回填表格或原文框期间压掉事件，避免宿主自己把自己改回去。</summary>
         private bool _syncing;
         /// <summary>读档中：单选钮的 Checked 事件此时只做状态赋值，不能触发参数转换。</summary>
@@ -145,6 +154,8 @@ namespace wxd.files.wpf
             _deleteButton = ToolUi.MakeButton("删除", false, new Thickness(0, 0, ToolUi.Gap, ToolUi.Gap));
             _saveButton.Click += (_, _) => SaveCurrent();
             _deleteButton.Click += (_, _) => DeleteSaved();
+            _renameButton = MakeSavedHeadButton("重命名", "重命名选中的已保存请求（F2，或右键列表）", "httpRename", BeginRename);
+            _duplicateButton = MakeSavedHeadButton("复制", "复制选中的已保存请求为一份副本，原条目保留", "httpDuplicate", DuplicateSaved);
 
             _bodyBorder = ToolUi.Bordered(_bodyText, new Thickness(ToolUi.Edge, 0, ToolUi.Edge, ToolUi.Gap));
             _paramsBorder = ToolUi.Bordered(_params, new Thickness(ToolUi.Edge, 0, ToolUi.Edge, 2));
@@ -158,6 +169,9 @@ namespace wxd.files.wpf
             _savedList.SetResourceReference(Control.FontSizeProperty, "Tk.FontSize");
             _savedList.ItemContainerStyle = BuildSavedItemStyle();
             _savedList.SelectionChanged += (_, _) => LoadSavedSelection();
+            _savedList.ContextMenu = BuildSavedMenu();
+            _savedList.ContextMenuOpening += OnSavedMenuOpening;
+            _savedList.PreviewKeyDown += OnSavedListKeyDown;
 
             System.Windows.Automation.AutomationProperties.SetAutomationId(_saveName, "httpSaveName");
             System.Windows.Automation.AutomationProperties.SetAutomationId(_respBody, "httpRespBody");
@@ -172,15 +186,27 @@ namespace wxd.files.wpf
             _saveName.SetResourceReference(Control.ForegroundProperty, "Tk.Text");
             _saveName.SetResourceReference(Control.FontFamilyProperty, "Tk.Font");
             _saveName.SetResourceReference(Control.FontSizeProperty, "Tk.FontSize");
+            _saveName.ToolTip = "选中左侧已保存请求时自动填入名称：修改后直接点「保存」覆盖；改成别的名称则另存为新请求";
 
             var savedPane = new Grid();
-            savedPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(22) });
+            savedPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(24) });
             savedPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             savedPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(ToolUi.RowH + ToolUi.Gap) });
-            var savedHint = ToolUi.MakeHint("已保存（点击加载；输入名称后保存）", new Thickness(ToolUi.Edge, 4, ToolUi.Edge, 0));
+            var savedHint = ToolUi.MakeHint("已保存（点击加载）", new Thickness(0, 0, ToolUi.Gap, 0));
             savedHint.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetRow(savedHint, 0);
-            savedPane.Children.Add(savedHint);
+            savedHint.ToolTip = "点击加载已保存请求；修改后直接点「保存」覆盖；要保留原条目请点「复制」；点「重命名」原地改名";
+            var savedHead = new Grid { Margin = new Thickness(ToolUi.Edge, 0, ToolUi.Gap, 0) };
+            savedHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            savedHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            savedHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(savedHint, 0);
+            savedHead.Children.Add(savedHint);
+            Grid.SetColumn(_renameButton, 1);
+            savedHead.Children.Add(_renameButton);
+            Grid.SetColumn(_duplicateButton, 2);
+            savedHead.Children.Add(_duplicateButton);
+            Grid.SetRow(savedHead, 0);
+            savedPane.Children.Add(savedHead);
             var savedBorder = ToolUi.Bordered(_savedList, new Thickness(ToolUi.Edge, 0, ToolUi.Gap, ToolUi.Gap));
             Grid.SetRow(savedBorder, 1);
             savedPane.Children.Add(savedBorder);
@@ -340,6 +366,8 @@ namespace wxd.files.wpf
             _respBody.Text = "";
             var respBorder = ToolUi.Bordered(_respBody, new Thickness(ToolUi.Edge, 0, ToolUi.Edge, ToolUi.Edge));
             var responseTab = MakeTab("响应", respBorder);
+            System.Windows.Automation.AutomationProperties.SetAutomationId(responseTab, "httpTabResponse");
+            _responseTab = responseTab;
 
             // 请求页
             var reqLayout = new Grid();
@@ -473,6 +501,234 @@ namespace wxd.files.wpf
             style.Triggers.Add(trSel);
             return style;
         }
+
+        /// <summary>列表上方的小按钮：重命名 / 复制。</summary>
+        private static Button MakeSavedHeadButton(string text, string tip, string automationId, Action act)
+        {
+            var b = new Button
+            {
+                Content = text,
+                Style = ToolUi.Style("TkIconButton"),
+                Height = 22,
+                MinWidth = 0,
+                Padding = new Thickness(4, 0, 4, 0),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = tip,
+                Focusable = false,
+            };
+            b.SetResourceReference(Control.FontSizeProperty, "Tk.FontSizeCaption");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(b, automationId);
+            b.Click += (_, _) => act();
+            return b;
+        }
+
+        private ContextMenu BuildSavedMenu()
+        {
+            var menu = new ContextMenu();
+            var rename = new MenuItem { Header = "重命名" };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(rename, "httpMenuRename");
+            rename.Click += (_, _) => BeginRename();
+            var duplicate = new MenuItem { Header = "复制一份" };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(duplicate, "httpMenuDuplicate");
+            duplicate.Click += (_, _) => DuplicateSaved();
+            var delete = new MenuItem { Header = "删除" };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(delete, "httpMenuDelete");
+            delete.Click += (_, _) => DeleteSaved();
+            menu.Items.Add(rename);
+            menu.Items.Add(duplicate);
+            menu.Items.Add(new Separator());
+            menu.Items.Add(delete);
+            return menu;
+        }
+
+        /// <summary>右键点在列表项上时先把那一项选中，菜单里的操作才有明确目标。</summary>
+        private void OnSavedMenuOpening(object? sender, ContextMenuEventArgs e)
+        {
+            if (_renaming) { e.Handled = true; return; }
+            DependencyObject? hit = e.OriginalSource as DependencyObject;
+            while (hit != null && hit is not ListBoxItem) hit = VisualTreeHelper.GetParent(hit);
+            if (hit is ListBoxItem item)
+                _savedList.SelectedIndex = _savedList.ItemContainerGenerator.IndexFromContainer(item);
+        }
+
+        private void OnSavedListKeyDown(object sender, KeyEventArgs e)
+        {
+            if (_renaming) return;
+            if (e.Key == Key.F2) { BeginRename(); e.Handled = true; }
+            else if (e.Key == Key.D && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                DuplicateSaved();
+                e.Handled = true;
+            }
+        }
+
+        /// <summary>
+        /// 在列表里原地重命名选中项：列表项换成编辑框，回车/失焦提交，Esc 取消；
+        /// 只改名字不动内容；要保留原条目另存一份请用「复制」。
+        /// </summary>
+        private void BeginRename()
+        {
+            if (_renaming) return;
+            int index = _savedList.SelectedIndex;
+            if (index < 0 || index >= _saved.Count)
+            {
+                SetStatus("先在左侧列表里选中要重命名的请求", error: true);
+                return;
+            }
+            string original = _saved[index].Name;
+            var box = new TextBox
+            {
+                Text = original,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(2, 0, 2, 0),
+                Height = 22,
+                MinHeight = 0,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Focusable = true,
+            };
+            box.SetResourceReference(FrameworkElement.StyleProperty, "TkInput");
+            box.SetResourceReference(Control.ForegroundProperty, "Tk.Text");
+            box.SetResourceReference(Control.FontFamilyProperty, "Tk.Font");
+            box.SetResourceReference(Control.FontSizeProperty, "Tk.FontSize");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(box, "httpRenameEdit");
+            box.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Enter) { CommitRename(box); e.Handled = true; }
+                else if (e.Key == Key.Escape) { CancelRename(box); e.Handled = true; }
+            };
+            box.LostKeyboardFocus += (_, _) =>
+            {
+                if (_renaming && _renameIndex >= 0 && _renameIndex < _savedList.Items.Count
+                    && ReferenceEquals(_savedList.Items[_renameIndex], box))
+                    CommitRename(box);
+            };
+
+            _renaming = true;
+            _renameIndex = index;
+            _savedUpdating = true;
+            try
+            {
+                _savedList.Items[index] = box;
+                _savedList.SelectedIndex = index;
+            }
+            finally { _savedUpdating = false; }
+            box.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!_renaming) return;
+                try { box.Focus(); box.SelectAll(); } catch { }
+            }), DispatcherPriority.Input);
+            SetStatus("输入新名称，回车确认，Esc 取消");
+        }
+
+        private void CommitRename(TextBox box)
+        {
+            if (!_renaming) return;
+            int index = _renameIndex;
+            _renaming = false;
+            _renameIndex = -1;
+            if (index < 0 || index >= _saved.Count) return;
+            string original = _saved[index].Name;
+            string name = (box.Text ?? "").Trim();
+            if (name.Length == 0)
+            {
+                RestoreSavedItem(index, original);
+                SetStatus("名称不能为空，已恢复原名", error: true);
+                return;
+            }
+            if (name == original)
+            {
+                RestoreSavedItem(index, original);
+                return;
+            }
+            int conflict = _saved.FindIndex(r => r.Name == name);
+            if (conflict >= 0 && conflict != index)
+            {
+                RestoreSavedItem(index, original);
+                SetStatus($"名称已存在：{name}（未重命名）", error: true);
+                return;
+            }
+            _saved[index].Name = name;
+            if (!PersistSaved())
+            {
+                _saved[index].Name = original;
+                RestoreSavedItem(index, original);
+                return;
+            }
+            RestoreSavedItem(index, name);
+            if (_currentSavedIndex == index) _saveName.Text = name;
+            SetStatus($"已重命名为 {name}");
+        }
+
+        private void CancelRename(TextBox box)
+        {
+            if (!_renaming) return;
+            int index = _renameIndex;
+            _renaming = false;
+            _renameIndex = -1;
+            if (index >= 0 && index < _saved.Count) RestoreSavedItem(index, _saved[index].Name);
+        }
+
+        private void RestoreSavedItem(int index, string text)
+        {
+            _savedUpdating = true;
+            try
+            {
+                if (index >= 0 && index < _savedList.Items.Count)
+                {
+                    _savedList.Items[index] = text;
+                    _savedList.SelectedIndex = index;
+                }
+            }
+            finally { _savedUpdating = false; }
+        }
+
+        /// <summary>复制选中的已保存请求为一份副本（原条目保留），自动起不重名的名字并选中加载。</summary>
+        private void DuplicateSaved()
+        {
+            if (_renaming) return;
+            int index = _savedList.SelectedIndex;
+            if (index < 0 || index >= _saved.Count)
+            {
+                SetStatus("先在左侧列表里选中要复制的请求", error: true);
+                return;
+            }
+            var source = _saved[index];
+            string baseName = source.Name + " - 副本";
+            string name = baseName;
+            int n = 2;
+            while (_saved.Any(r => r.Name == name)) name = baseName + " " + n++;
+            _saved.Insert(index + 1, CloneSaved(source, name));
+            if (!PersistSaved())
+            {
+                _saved.RemoveAt(index + 1);
+                return;
+            }
+            RefreshSavedList();
+            _savedList.SelectedIndex = index + 1;
+            SetStatus($"已复制为 {name}（原条目保留；修改后保存即覆盖这份副本）");
+        }
+
+        private static SavedHttpRequest CloneSaved(SavedHttpRequest s, string name) => new()
+        {
+            Name = name,
+            Method = s.Method,
+            Url = s.Url,
+            ContentType = s.ContentType,
+            BodyFormat = s.BodyFormat,
+            Params = CloneRows(s.Params),
+            QueryParams = s.QueryParams == null ? null : CloneRows(s.QueryParams),
+            BodyParams = s.BodyParams == null ? null : CloneRows(s.BodyParams),
+            Body = s.Body,
+            BodyType = s.BodyType,
+            BodyIsRaw = s.BodyIsRaw,
+            Encoding = s.Encoding,
+            Headers = CloneRows(s.Headers),
+            Count = s.Count,
+            Threads = s.Threads,
+        };
+
+        private static string[][] CloneRows(string[][] rows) => rows.Select(r => r.ToArray()).ToArray();
 
         protected override void OnThemeChangedCore()
         {
@@ -1077,6 +1333,7 @@ namespace wxd.files.wpf
                     _respBody.ScrollToHome();
                     SetStatus($"HTTP {(int)response.StatusCode} {response.ReasonPhrase} · {watch.ElapsedMilliseconds} ms · {data.Length:N0} 字节",
                         error: (int)response.StatusCode >= 400);
+                    SwitchToResponseTab();
                 }
                 else
                 {
@@ -1146,6 +1403,7 @@ namespace wxd.files.wpf
                     _respBody.ScrollToHome();
                     SetStatus($"{count} 次 / {threads} 线程 · 成功 {ok} 失败 {fail} · QPS ≈ {qps:F1}",
                         error: ok == 0);
+                    SwitchToResponseTab();
                 }
             }
             catch (TaskCanceledException)
@@ -1161,6 +1419,12 @@ namespace wxd.files.wpf
                 _sending = false;
                 _sendButton.IsEnabled = true;
             }
+        }
+
+        /// <summary>请求完成后自动切到「响应」页签，不用再手动点过去看结果。</summary>
+        private void SwitchToResponseTab()
+        {
+            if (!ReferenceEquals(_inputTabs.SelectedItem, _responseTab)) _inputTabs.SelectedItem = _responseTab;
         }
 
         private static int ParseBounded(string text, int fallback, int min, int max)
@@ -1224,6 +1488,9 @@ namespace wxd.files.wpf
 
         private void RefreshSavedList()
         {
+            _renaming = false;
+            _renameIndex = -1;
+            _currentSavedIndex = -1;
             _savedUpdating = true;
             try
             {
@@ -1237,10 +1504,14 @@ namespace wxd.files.wpf
 
         private void LoadSavedSelection()
         {
-            if (_savedUpdating) return;
+            if (_savedUpdating || _renaming) return;
             int index = _savedList.SelectedIndex;
             if (index < 0 || index >= _saved.Count) return;
+            _currentSavedIndex = index;
             ApplySaved(_saved[index]);
+            // 名称框回填当前加载的存档名：改完直接点「保存」就覆盖，不必再手打一遍长名字；
+            // 想另存为新请求，改这里的名称再保存即可。
+            _saveName.Text = _saved[index].Name;
             SetStatus($"已加载 {_saved[index].Name}");
         }
 
@@ -1331,11 +1602,18 @@ namespace wxd.files.wpf
         private void SaveCurrent()
         {
             string name = _saveName.Text.Trim();
+            // 名称框被清空但左侧还选着某条存档：按那条的名字覆盖保存，不让用户卡在「重新输一遍名字」
+            if (name.Length == 0)
+            {
+                int selected = _savedList.SelectedIndex;
+                if (selected >= 0 && selected < _saved.Count) name = _saved[selected].Name;
+            }
             if (name.Length == 0)
             {
                 SetStatus("先在左侧名称框里输入一个名称再保存", error: true);
                 return;
             }
+            if (_saveName.Text.Trim() != name) _saveName.Text = name;
 
             SyncRawToRows(quiet: true);   // 原文能收回表格就先收回，存档里两份内容才对得上
             var headerPairs = _headers.GetPairs();
@@ -1382,6 +1660,7 @@ namespace wxd.files.wpf
                 {
                     if (!overwritten) _savedList.Items.Add(name);
                     _savedList.SelectedIndex = overwritten ? index : _savedList.Items.Count - 1;
+                    _currentSavedIndex = overwritten ? index : _saved.Count - 1;
                 }
                 finally { _savedUpdating = false; }
                 SetStatus(overwritten ? $"已覆盖 {name}" : $"已保存 {name}");

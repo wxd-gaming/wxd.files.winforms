@@ -4,6 +4,8 @@ using System.Data;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
@@ -13,6 +15,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -380,7 +383,7 @@ namespace wxd.files.wpf
                         case "tool-yaml.open.pane": await CheckYamlToolAsync(r, win); break;
                         case "tool-time.open.pane": await CheckTimeToolAsync(r, win); break;
                         case "tool-encoding.open.pane": await CheckEncodingToolAsync(r, win); break;
-                        case "tool-http.open.pane": CheckHttpTool(r, win); break;
+                        case "tool-http.open.pane": await CheckHttpToolAsync(r, win); break;
                         case "tool-cron.open.pane": await CheckCronToolAsync(r, win); break;
                     }
                     tested++;
@@ -460,11 +463,219 @@ namespace wxd.files.wpf
             r.Check(output.Text.Length == 32, "MD5 输出 32 位十六进制（实际：" + output.Text + "）");
         }
 
-        private static void CheckHttpTool(Report r, Window win)
+        private static async Task CheckHttpToolAsync(Report r, Window win)
         {
             var method = FindById(win, "httpMethod") as ComboBox;
             r.Check(method != null && method.Items.Count >= 4, "HTTP 工具存在方法下拉（GET/POST/PUT/DELETE）");
-            r.Check(FindById(win, "httpUrl") is TextBox, "HTTP 工具存在 URL 输入框");
+            var urlBox = FindById(win, "httpUrl") as TextBox;
+            r.Check(urlBox != null, "HTTP 工具存在 URL 输入框");
+
+            // 已保存请求的加载/覆盖保存：选中存档后名称框自动回填，修改完直接点保存即可覆盖，不必重输长名称
+            var nameBox = FindById(win, "httpSaveName") as TextBox;
+            var save = FindButtonByContent(win, "保存");
+            var delete = FindButtonByContent(win, "删除");
+            var list = FindVisuals<ListBox>(win).FirstOrDefault();
+            r.Check(nameBox != null && urlBox != null && save != null && delete != null && list != null,
+                "HTTP 工具存在名称框、保存/删除按钮与已保存列表");
+            if (nameBox == null || urlBox == null || save == null || delete == null || list == null) return;
+
+            bool HasStatus(string text) => FindVisuals<TextBlock>(win).Any(t => (t.Text ?? "") == text);
+            string name = "验收-长名称保存覆盖测试-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+            string copyName = "", renamed = "";
+            try
+            {
+                nameBox.Text = name;
+                urlBox.Text = "http://127.0.0.1:9/first";
+                ClickButton(save);
+                await PumpAsync(200);
+                r.Check(list.Items.Contains(name), "输入名称后保存：列表出现新请求");
+                r.Check(HasStatus("已保存 " + name), "保存成功状态提示正确");
+
+                // 名称框清空后点击该存档：应自动回填存档名（之前不回填，保存时必须手打一模一样的名字）
+                nameBox.Text = "";
+                int index = list.Items.IndexOf(name);
+                list.SelectedIndex = -1;
+                list.SelectedIndex = index;
+                await PumpAsync(200);
+                r.Check(nameBox.Text == name, $"点击已保存请求后名称框自动回填（实际：{nameBox.Text}）");
+                r.Check(urlBox.Text == "http://127.0.0.1:9/first", "加载已保存请求回填 URL");
+
+                // 修改内容后不再输入名字，直接点保存：按原名覆盖，不新增重复条目
+                int before = list.Items.Count;
+                urlBox.Text = "http://127.0.0.1:9/second";
+                ClickButton(save);
+                await PumpAsync(200);
+                r.Check(HasStatus("已覆盖 " + name), "修改后直接点保存：按原名称覆盖，无需重输名称");
+                r.Check(list.Items.Count == before, $"覆盖保存不新增重复条目（列表仍 {list.Items.Count} 条）");
+                r.Check(!FindVisuals<TextBlock>(win).Any(t => (t.Text ?? "").Contains("先在左侧名称框")),
+                    "不再提示先在名称框输入名称");
+
+                // 名称框被清空但左侧仍选中该条时，保存仍按选中项的名称覆盖
+                nameBox.Text = "";
+                urlBox.Text = "http://127.0.0.1:9/third";
+                ClickButton(save);
+                await PumpAsync(200);
+                r.Check(HasStatus("已覆盖 " + name), "名称框为空时按左侧选中项名称覆盖保存");
+                r.Check(nameBox.Text == name, "覆盖后名称框回显保存名称");
+
+                // 已保存列表：复制一份 + 原地重命名
+                var renameBtn = FindById(win, "httpRename") as Button;
+                var dupBtn = FindById(win, "httpDuplicate") as Button;
+                r.Check(renameBtn != null && dupBtn != null, "已保存列表上方有「重命名」「复制」按钮");
+                var menu = list.ContextMenu;
+                var menuHeaders = menu?.Items.OfType<MenuItem>().Select(m => m.Header as string).ToList() ?? new List<string>();
+                r.Check(menuHeaders.Contains("重命名") && menuHeaders.Contains("复制一份") && menuHeaders.Contains("删除"),
+                    "已保存列表右键菜单含重命名/复制一份/删除");
+
+                if (renameBtn != null && dupBtn != null)
+                {
+                    int beforeDup = list.Items.Count;
+                    ClickButton(dupBtn);
+                    await PumpAsync(250);
+                    copyName = name + " - 副本";
+                    r.Check(list.Items.Contains(name) && list.Items.Contains(copyName), "复制：原条目保留且生成副本条目");
+                    r.Check(list.Items.Count == beforeDup + 1, $"复制后列表多一条（{list.Items.Count} 条）");
+                    r.Check(HasStatus("已复制为 " + copyName + "（原条目保留；修改后保存即覆盖这份副本）"), "复制成功状态提示正确");
+                    r.Check(list.SelectedItem as string == copyName && nameBox.Text == copyName, "复制后自动选中并加载副本");
+                    r.Check(urlBox.Text == "http://127.0.0.1:9/third", "副本内容与原请求一致");
+
+                    ClickButton(renameBtn);
+                    await PumpAsync(200);
+                    var renameEdit = FindById(win, "httpRenameEdit") as TextBox;
+                    r.Check(renameEdit != null, "点「重命名」后列表项出现名称编辑框");
+                    if (renameEdit != null)
+                    {
+                        renamed = copyName + "-改";
+                        renameEdit.Text = renamed;
+                        PressKey(renameEdit, Key.Enter);
+                        await PumpAsync(200);
+                        r.Check(list.Items.Contains(renamed) && !list.Items.Contains(copyName), "回车后列表项原地改名");
+                        r.Check(HasStatus("已重命名为 " + renamed), "重命名成功状态提示正确");
+                        r.Check(nameBox.Text == renamed, "重命名当前加载项后名称框同步更新");
+                        r.Check(urlBox.Text == "http://127.0.0.1:9/third", "重命名不改请求内容");
+
+                        ClickButton(renameBtn);
+                        await PumpAsync(200);
+                        var renameEdit2 = FindById(win, "httpRenameEdit") as TextBox;
+                        if (renameEdit2 != null)
+                        {
+                            renameEdit2.Text = name;
+                            PressKey(renameEdit2, Key.Enter);
+                            await PumpAsync(200);
+                            r.Check(list.Items.Contains(renamed) && list.Items.Count == beforeDup + 1,
+                                "重命名为已存在的名称被拒绝，列表不变");
+                            r.Check(HasStatus("名称已存在：" + name + "（未重命名）"), "重名时给出明确提示");
+                        }
+                        else r.Check(false, "再次重命名未出现编辑框");
+
+                        ClickButton(renameBtn);
+                        await PumpAsync(200);
+                        var renameEdit3 = FindById(win, "httpRenameEdit") as TextBox;
+                        if (renameEdit3 != null)
+                        {
+                            renameEdit3.Text = "临时名称不应生效";
+                            PressKey(renameEdit3, Key.Escape);
+                            await PumpAsync(200);
+                            r.Check(list.Items.Contains(renamed) && !list.Items.Contains("临时名称不应生效"),
+                                "Esc 取消重命名，保留原名");
+                        }
+                        else r.Check(false, "第三次重命名未出现编辑框");
+                    }
+                }
+
+                // 发送一次请求：完成后自动切换到「响应」页签
+                await CheckHttpAutoSwitchAsync(r, win, urlBox);
+            }
+            finally
+            {
+                // 清理验收写入的存档，不污染插件存储
+                foreach (string target in new[] { name, copyName, renamed })
+                {
+                    if (string.IsNullOrEmpty(target)) continue;
+                    int i = list.Items.IndexOf(target);
+                    if (i < 0) continue;
+                    list.SelectedIndex = -1;
+                    list.SelectedIndex = i;
+                    await PumpAsync(120);
+                    ClickButton(delete);
+                    await PumpAsync(150);
+                }
+            }
+        }
+
+        /// <summary>本地起一个只回一次的 TCP HTTP 服务，验证发送完成后自动切到「响应」页签。</summary>
+        private static async Task CheckHttpAutoSwitchAsync(Report r, Window win, TextBox urlBox)
+        {
+            var tabs = FindVisuals<TabControl>(win).FirstOrDefault();
+            var responseTab = tabs?.Items.OfType<TabItem>().FirstOrDefault(t => AutomationProperties.GetAutomationId(t) == "httpTabResponse")
+                ?? tabs?.Items.OfType<TabItem>().FirstOrDefault(t => (t.Header as string) == "响应");
+            // 未选中的页签内容不在可视树里，响应内容框直接从页签内容取
+            var respBody = FindById(win, "httpRespBody") as TextBox
+                ?? (responseTab?.Content as Border)?.Child as TextBox;
+            var send = FindButtonByContent(win, "发送");
+            r.Check(tabs != null && responseTab != null && respBody != null && send != null,
+                "HTTP 工具存在页签、响应内容框与「发送」按钮");
+            if (tabs == null || responseTab == null || respBody == null || send == null) return;
+
+            var queryTab = tabs.Items.OfType<TabItem>().FirstOrDefault(t => ((t.Header as string) ?? "").StartsWith("查询"));
+            r.Check(queryTab != null, "存在「查询」页签");
+            if (queryTab != null) tabs.SelectedItem = queryTab;
+            await PumpAsync(100);
+            r.Check(queryTab != null && tabs.SelectedItem == queryTab, "发送前位于「查询」页签（非响应页）");
+
+            const string marker = "AUTO-SWITCH-RESPONSE-OK";
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            int port;
+            try
+            {
+                listener.Start();
+                port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            }
+            catch (Exception ex)
+            {
+                r.Check(false, "启动本地测试 HTTP 服务失败：" + ex.Message);
+                return;
+            }
+            var server = Task.Run(async () =>
+            {
+                try
+                {
+                    using var client = await listener.AcceptTcpClientAsync();
+                    using var stream = client.GetStream();
+                    var buf = new byte[4096];
+                    int total = 0;
+                    while (total < buf.Length)
+                    {
+                        int n = await stream.ReadAsync(buf, total, buf.Length - total);
+                        if (n <= 0) break;
+                        total += n;
+                        if (Encoding.ASCII.GetString(buf, 0, total).Contains("\r\n\r\n")) break;
+                    }
+                    byte[] body = Encoding.UTF8.GetBytes(marker);
+                    string head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: "
+                        + body.Length + "\r\nConnection: close\r\n\r\n";
+                    byte[] headBytes = Encoding.ASCII.GetBytes(head);
+                    await stream.WriteAsync(headBytes, 0, headBytes.Length);
+                    await stream.WriteAsync(body, 0, body.Length);
+                    await stream.FlushAsync();
+                }
+                catch { }
+                finally { try { listener.Stop(); } catch { } }
+            });
+            try
+            {
+                urlBox.Text = $"http://127.0.0.1:{port}/auto-switch";
+                ClickButton(send);
+                bool got = await WaitUntilAsync(() => respBody.Text.Contains(marker), 8000);
+                await PumpAsync(150);
+                r.Check(got, "本地测试请求收到响应内容");
+                r.Check(ReferenceEquals(tabs.SelectedItem, responseTab) || ((tabs.SelectedItem as TabItem)?.Header as string) == "响应",
+                    $"请求完成后自动切到「响应」页签（当前：{(tabs.SelectedItem as TabItem)?.Header}）");
+            }
+            finally
+            {
+                try { await Task.WhenAny(server, Task.Delay(600)); } catch { }
+            }
         }
 
         private static async Task CheckCronToolAsync(Report r, Window win)
@@ -1357,6 +1568,16 @@ namespace wxd.files.wpf
                 if (button.Content is string s && s == text) return button;
             }
             return null;
+        }
+
+        private static void PressKey(UIElement target, Key key)
+        {
+            var source = PresentationSource.FromVisual(target);
+            if (source == null) return;
+            target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key)
+            {
+                RoutedEvent = Keyboard.KeyDownEvent
+            });
         }
 
         private static void ClickButton(Button button)
