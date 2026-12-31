@@ -13,17 +13,23 @@ using System.Windows.Threading;
 namespace wxd.files.wpf
 {
     /// <summary>
-    /// 钉在桌面上的截图集合。钉图窗口在 ShotService 里登记为自己的 HWND：
-    /// 窗口枚举会把它们跳过，而冻结帧的原始抓屏本身已经包含它们，所以后续截图天然把钉图截进去
-    /// （且不会被"干净合成"覆盖掉）。多个钉图各自独立存在，互不影响。
+    /// 钉在桌面上的截图集合。钉图窗口的 HWND 在这里登记：窗口枚举不会跳过它们，
+    /// 而是标记成「钉图」按原始冻结帧保留（在合成时盖回下层窗口的干净图之上），
+    /// 所以后续截图能把钉图截进去，且不会被下面窗口的干净抓取抹掉。
+    /// 多个钉图各自独立存在，互不影响。
     /// </summary>
     internal static class ShotPinManager
     {
         private static readonly List<ShotPinWindow> Active = new();
+        private static readonly HashSet<IntPtr> PinnedHwnds = new();
+        private static int _seq;
 
         public static int Count => Active.Count;
 
         public static IReadOnlyList<ShotPinWindow> All => Active;
+
+        /// <summary>任务栏/Alt+Tab 上显示的标题，按张编号，方便认出忘删的钉图。</summary>
+        public static string NextTitle() => $"截图钉图 {++_seq}";
 
         public static void Register(ShotPinWindow pin)
         {
@@ -31,6 +37,22 @@ namespace wxd.files.wpf
         }
 
         public static void Unregister(ShotPinWindow pin) => Active.Remove(pin);
+
+        public static void RegisterHwnd(IntPtr hwnd)
+        {
+            lock (PinnedHwnds) PinnedHwnds.Add(hwnd);
+        }
+
+        public static void UnregisterHwnd(IntPtr hwnd)
+        {
+            lock (PinnedHwnds) PinnedHwnds.Remove(hwnd);
+        }
+
+        public static bool IsPinnedHwnd(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            lock (PinnedHwnds) return PinnedHwnds.Contains(hwnd);
+        }
 
         public static void CloseAll()
         {
@@ -81,10 +103,11 @@ namespace wxd.files.wpf
             _bits = bits;
             _shapes = shapes;
 
-            Title = "截图钉图";
+            // 进任务栏和 Alt+Tab：忘删的钉图能在任务栏/切换窗口里看到并点回来关闭
+            Title = ShotPinManager.NextTitle();
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
-            ShowInTaskbar = false;
+            ShowInTaskbar = true;
             ShowActivated = false;
             Topmost = true;
             AllowsTransparency = false;
@@ -109,7 +132,8 @@ namespace wxd.files.wpf
             SourceInitialized += (_, _) =>
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
-                ShotService.RegisterOwnHwnd(hwnd);
+                // 不登记进 OwnHwnds：钉图是后续截图要截进去的内容，要参与窗口枚举与 z 序合成
+                ShotPinManager.RegisterHwnd(hwnd);
                 var dpi = VisualTreeHelper.GetDpi(this);
                 Width = _bits.Width / dpi.DpiScaleX;
                 Height = _bits.Height / dpi.DpiScaleY;
@@ -119,7 +143,7 @@ namespace wxd.files.wpf
             Closed += (_, _) =>
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
-                if (hwnd != IntPtr.Zero) ShotService.UnregisterOwnHwnd(hwnd);
+                if (hwnd != IntPtr.Zero) ShotPinManager.UnregisterHwnd(hwnd);
                 ShotPinManager.Unregister(this);
             };
 
@@ -216,20 +240,28 @@ namespace wxd.files.wpf
             return true;
         }
 
-        /// <summary>标注编辑器里点「钉在桌面」后更新这张钉图的内容，位置与窗口不变。</summary>
-        internal void Update(List<ShotShape> shapes, BitmapSource image)
-        {
-            _shapes = shapes;
-            _image.Source = image;
-        }
-
-        /// <summary>点「编辑」：藏起钉图，打开同一个标注编辑器继续改。</summary>
+        /// <summary>
+        /// 点「编辑」：关闭当前钉图，打开标注编辑器继续改（原标注一并带回）。
+        /// 编辑器里再点「钉在桌面」会按原位置新钉一张；直接关闭编辑器则不再保留旧钉图。
+        /// </summary>
         internal void Edit()
         {
-            Hide();
-            var editor = new ShotEditorWindow(_bits, new ShotReport(), _shapes, this);
+            var origin = CurrentPhysicalBounds();
+            var editor = new ShotEditorWindow(_bits, new ShotReport(), origin, _shapes);
             editor.Show();
             editor.Activate();
+            Close();
+        }
+
+        private ShotRect CurrentPhysicalBounds()
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                var b = ShotNative.WindowBounds(hwnd);
+                if (b.W > 0 && b.H > 0) return new ShotRect(b.X, b.Y, b.W, b.H);
+            }
+            return new ShotRect(_placeX, _placeY, _bits.Width, _bits.Height);
         }
     }
 }

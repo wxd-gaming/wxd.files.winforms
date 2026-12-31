@@ -48,11 +48,8 @@ namespace wxd.files.wpf
         private readonly ShotReport _report;
         private readonly List<ShotShape> _shapes = new();
         private readonly List<ShotShape> _redo = new();
-        /// <summary>从钉图进入编辑时指向那张钉图：点「钉在桌面」更新它，直接关闭则还原原样。</summary>
-        private readonly ShotPinWindow? _pin;
-        /// <summary>首次钉在桌面时的原始屏幕位置（物理像素），让钉图出现在截图原来的位置。</summary>
+        /// <summary>钉在桌面时的屏幕位置（物理像素），让钉图出现在截图原来的位置。</summary>
         private readonly ShotRect? _origin;
-        private bool _pinned;
 
         private readonly Canvas _layer = new();
         private readonly Image _base = new();
@@ -71,20 +68,17 @@ namespace wxd.files.wpf
         private readonly Dictionary<ShotTool, Button> _toolButtons = new();
         private readonly List<Border> _swatches = new();
 
-        public ShotEditorWindow(ShotBits bits, ShotReport report, ShotRect? origin = null)
-            : this(bits, report, null, null, origin) { }
-
-        /// <summary>从钉图进入编辑：带上原有标注，点「钉在桌面」写回这张钉图。</summary>
-        public ShotEditorWindow(ShotBits bits, ShotReport report, IReadOnlyList<ShotShape> shapes, ShotPinWindow pin)
-            : this(bits, report, shapes, pin, null) { }
-
-        private ShotEditorWindow(ShotBits bits, ShotReport report, IReadOnlyList<ShotShape>? shapes,
-            ShotPinWindow? pin, ShotRect? origin)
+        /// <summary>
+        /// 截图标注编辑器。<paramref name="origin"/> 是钉在桌面时的屏幕位置（物理像素），
+        /// 让钉图出现在截图原来的位置；<paramref name="shapes"/> 非空表示从钉图进入编辑，带回原有标注。
+        /// 原钉图在进入编辑时已经关闭，再点「钉在桌面」会按此位置新钉一张。
+        /// </summary>
+        public ShotEditorWindow(ShotBits bits, ShotReport report, ShotRect? origin = null,
+            IReadOnlyList<ShotShape>? shapes = null)
         {
             _bits = bits;
             _image = bits.ToSource();
             _report = report;
-            _pin = pin;
             _origin = origin;
             if (shapes != null)
             {
@@ -108,15 +102,6 @@ namespace wxd.files.wpf
                 ShotService.RegisterOwnHwnd(hwnd);
                 Closed += (_, _) => ShotService.UnregisterOwnHwnd(hwnd);
             };
-            if (_pin != null)
-            {
-                // 从钉图进来编辑：没点「钉在桌面」就关掉编辑器的话，把原钉图原样放回去
-                Closed += (_, _) =>
-                {
-                    if (_pinned) return;
-                    try { _pin.Show(); } catch { }
-                };
-            }
         }
 
         internal static ShotShape CloneShape(ShotShape s)
@@ -764,8 +749,7 @@ namespace wxd.files.wpf
         }
 
         /// <summary>
-        /// 钉在桌面：把当前标注成果导出成钉图窗口；从钉图进入编辑时写回原钉图（位置不变）。
-        /// 钉图窗口不登记进窗口枚举，原始抓屏里天然包含它，后续截图会把它一起截进去。
+        /// 钉在桌面：把当前标注成果导出成钉图窗口；从钉图进入编辑时原钉图已经关闭，这里按原位置新钉一张。
         /// </summary>
         private void Pin()
         {
@@ -774,16 +758,7 @@ namespace wxd.files.wpf
             {
                 var shapes = CloneShapes(_shapes);
                 var image = Export();
-                if (_pin != null)
-                {
-                    _pin.Update(shapes, image);
-                    _pinned = true;
-                    _pin.Show();
-                    Close();
-                    return;
-                }
                 var pin = new ShotPinWindow(_bits, shapes, image, _origin);
-                _pinned = true;
                 pin.Show();
                 Close();
             }

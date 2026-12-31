@@ -271,6 +271,54 @@ namespace wxd.files.wpf
                 Check(false, "非分层窗口合成抛异常：" + ex.GetType().Name + "：" + ex.Message);
             }
 
+            // 5) 钉图压在普通窗口之上：钉图按冻结帧原图盖回，不能被下面窗口的干净图抹掉
+            try
+            {
+                static ShotBits SolidBits(int w, int h, byte b, byte g, byte r)
+                {
+                    var buf = new byte[w * h * 4];
+                    for (int i = 0; i < buf.Length; i += 4) { buf[i] = b; buf[i + 1] = g; buf[i + 2] = r; buf[i + 3] = 255; }
+                    return new ShotBits(buf, w, h);
+                }
+                var frameRaw = new byte[200 * 100 * 4];
+                for (int i = 0; i < frameRaw.Length; i += 4) { frameRaw[i] = 10; frameRaw[i + 1] = 20; frameRaw[i + 2] = 30; frameRaw[i + 3] = 255; }
+                // 冻结帧里钉图区域 (40,20) 60x40 是钉图颜色
+                for (int y = 20; y < 60; y++)
+                    for (int x = 40; x < 100; x++)
+                    {
+                        int i = (y * 200 + x) * 4;
+                        frameRaw[i] = 0x30; frameRaw[i + 1] = 0x60; frameRaw[i + 2] = 0x90; frameRaw[i + 3] = 255;
+                    }
+                var under = new ShotWindowInfo
+                {
+                    X = 0, Y = 0, W = 200, H = 100, RawX = 0, RawY = 0, RawW = 200, RawH = 100,
+                    Class = "Under", Title = "底层窗口", Clean = SolidBits(200, 100, 1, 2, 3),
+                };
+                var pin = new ShotWindowInfo
+                {
+                    X = 40, Y = 20, W = 60, H = 40, RawX = 40, RawY = 20, RawW = 60, RawH = 40,
+                    Class = "Pin", Title = "截图钉图", Reject = "钉图",
+                };
+                var frame = new ShotFrame
+                {
+                    Bounds = new ShotRect(0, 0, 200, 100), Bits = new ShotBits(frameRaw, 200, 100),
+                    Windows = new List<ShotWindowInfo> { pin, under }, // z 序自上而下：钉图在上
+                };
+                var (bits, rep) = ShotCompositor.Composite(frame, sel);
+                int pinI = (30 * 200 + 50) * 4;
+                Check(bits.Pixels[pinI] == 0x30 && bits.Pixels[pinI + 1] == 0x60 && bits.Pixels[pinI + 2] == 0x90,
+                    "钉图区域保留冻结帧原图（不被下层窗口干净图抹掉）");
+                int underI = (5 * 200 + 5) * 4;
+                Check(bits.Pixels[underI] == 1 && bits.Pixels[underI + 1] == 2 && bits.Pixels[underI + 2] == 3,
+                    "钉图外区域仍由下层窗口干净图覆盖");
+                Check(rep.CleanWindows == 1 && rep.KeptRaw.Exists(k => k.Contains("钉图")),
+                    "合成报告把钉图记为保留原图");
+            }
+            catch (Exception ex)
+            {
+                Check(false, "钉图叠在普通窗口上的合成抛异常：" + ex.GetType().Name + "：" + ex.Message);
+            }
+
             log.AppendLine($"合成器单元检查：{checks} 项，失败 {failures} 项");
             return failures;
         }

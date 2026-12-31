@@ -160,11 +160,11 @@ namespace wxd.files.wpf
         }
 
         /// <summary>按物理像素摆放窗口。遮罩窗跨多屏时，用 DIP 算 Left/Top 会串屏，必须走原生坐标。</summary>
-        public static void SetPhysicalBounds(IntPtr hwnd, int x, int y, int w, int h)
+        public static void SetPhysicalBounds(IntPtr hwnd, int x, int y, int w, int h, bool topmost = true)
         {
             using (new DpiScope())
             {
-                SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetWindowPos(hwnd, topmost ? HWND_TOPMOST : IntPtr.Zero, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
         }
 
@@ -282,6 +282,16 @@ namespace wxd.files.wpf
             };
 
             if (ownHwnds.Contains(hwnd)) return null;
+
+            // 钉在桌面上的截图：不抓干净图、保留冻结帧原图（原图里本来就有它），
+            // 但要留在窗口清单里按 z 序参与合成——否则它下面那个窗口的干净图会把它整块盖掉。
+            if (ShotPinManager.IsPinnedHwnd(hwnd))
+            {
+                info.Reject = "钉图";
+                info.Strip = false;
+                return info;
+            }
+
             if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Button" or "NotifyIconOverflowWindow")
             {
                 info.Reject = "桌面/系统外壳";

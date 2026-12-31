@@ -47,6 +47,7 @@ namespace wxd.files.wpf
             var origin2 = new ShotRect(vl + 380, vt + 40, 200, 120);
 
             ShotPinWindow? pin1 = null, pin2 = null;
+            Window? underWin = null;
             try
             {
                 // 1) 编辑器点「钉在桌面」→ 钉图出现
@@ -67,13 +68,15 @@ namespace wxd.files.wpf
                 if (pin1 == null) return Finish(outDir, log, checks, failures);
 
                 Check(pin1.WindowStyle == WindowStyle.None, "钉图无边框（WindowStyle.None）");
-                Check(pin1.Topmost && !pin1.ShowInTaskbar, "钉图置顶显示且不进任务栏");
+                Check(pin1.Topmost && pin1.ShowInTaskbar, "钉图置顶显示且出现在任务栏（忘删的钉图能在任务栏看到）");
+                Check(pin1.Title.StartsWith("截图钉图"), $"钉图有可识别的任务栏标题（{pin1.Title}）");
                 Check(pin1.Shapes.Count == 6, $"钉图带上了编辑器的标注（{pin1.Shapes.Count} 条）");
                 Check(pin1.ImageSource != null && pin1.ImageSource!.PixelWidth == 300 && pin1.ImageSource!.PixelHeight == 180,
                     $"钉图内容为导出后的 1:1 位图（{pin1.ImageSource?.PixelWidth}x{pin1.ImageSource?.PixelHeight}）");
 
                 var hwnd1 = new WindowInteropHelper(pin1).Handle;
-                Check(ShotService.IsOwnHwnd(hwnd1), "钉图窗口登记为自己的 HWND（后续截图窗口枚举会跳过、保留原始像素）");
+                Check(!ShotService.IsOwnHwnd(hwnd1) && ShotPinManager.IsPinnedHwnd(hwnd1),
+                    "钉图不登记为自身排除窗口，而是登记为钉图（参与窗口枚举与 z 序合成）");
                 var bounds = ShotNative.WindowBounds(hwnd1);
                 Check(Math.Abs(bounds.X - origin1.X) <= 2 && Math.Abs(bounds.Y - origin1.Y) <= 2
                       && Math.Abs(bounds.W - origin1.W) <= 2 && Math.Abs(bounds.H - origin1.H) <= 2,
@@ -107,6 +110,7 @@ namespace wxd.files.wpf
                 pin2.Show();
                 await PumpAsync(300);
                 Check(ShotPinManager.Count == 2, $"可同时钉多张截图（当前 {ShotPinManager.Count} 张）");
+                Check(pin2.Title != pin1.Title, $"多张钉图任务栏标题互不相同（{pin1.Title} / {pin2.Title}）");
                 var b2 = ShotNative.WindowBounds(new WindowInteropHelper(pin2).Handle);
                 ShotNative.FlushComposition();
                 await PumpAsync(160);
@@ -115,48 +119,95 @@ namespace wxd.files.wpf
                 var grab1b = ShotNative.GrabScreen(bounds.X, bounds.Y, bounds.W, bounds.H);
                 Check(grab1b != null && PixelNear(grab1b!, 6, 6, B1, G1, R1), "多张钉图并存时第一张仍在");
 
-                // 5) 点编辑回到编辑器；不点钉在桌面直接关闭 → 钉图原样恢复
+                // 4b) 真实二次截图合成：钉图下面压着一个普通窗口，合成结果必须仍保留钉图内容
+                underWin = new Window
+                {
+                    WindowStyle = WindowStyle.None,
+                    ResizeMode = ResizeMode.NoResize,
+                    ShowInTaskbar = false,
+                    ShowActivated = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = 0, Top = 0, Width = 300, Height = 180,
+                    Background = new SolidColorBrush(Color.FromRgb(0x00, 0xFF, 0x00)),
+                };
+                underWin.Show();
+                await PumpAsync(220);
+                var underHwnd = new WindowInteropHelper(underWin).Handle;
+                ShotNative.SetPhysicalBounds(underHwnd, origin1.X, origin1.Y, origin1.W, origin1.H, topmost: false);
+                await PumpAsync(280);
+                ShotNative.FlushComposition();
+
+                var (vx, vy, vw2, vh2) = ShotNative.VirtualBounds();
+                var rawFull = ShotNative.GrabScreen(vx, vy, vw2, vh2);
+                var wins = ShotNative.EnumerateWindows(vx, vy, vw2, vh2, new HashSet<IntPtr>());
+                ShotNative.SnapshotClean(wins);
+                var pinInfo = wins.FirstOrDefault(w => w.Hwnd == hwnd1);
+                Check(pinInfo != null && pinInfo.Reject == "钉图" && !pinInfo.Strip,
+                    "窗口枚举把钉图标记为「钉图」按冻结帧原图保留");
+                var underInfo = wins.FirstOrDefault(w => w.Hwnd == underHwnd);
+                Check(underInfo != null && underInfo.Clean != null, "钉图下面的普通窗口已抓到干净图（构成真实回归场景）");
+                if (rawFull != null)
+                {
+                    var frame = new ShotFrame { Bounds = new ShotRect(vx, vy, vw2, vh2), Bits = rawFull, Windows = wins };
+                    var (comp, _) = ShotCompositor.Composite(frame, origin1);
+                    Check(PixelNear(comp, 6, 6, B1, G1, R1), "二次截图合成结果保留钉图内容（未被下层窗口干净图抹掉）");
+                    Check(!PixelNear(comp, 6, 6, 0x00, 0xFF, 0x00), "合成结果不是下层窗口的绿色干净图");
+                }
+                else Check(false, "整屏抓取失败");
+
+                // 5) 点编辑：钉图立即关闭并打开编辑器（带回原标注）；直接关闭编辑器则不再保留旧钉图
                 Click(editBtn!);
                 await PumpAsync(320);
                 var editor = Application.Current.Windows.OfType<ShotEditorWindow>().FirstOrDefault(w => w.IsVisible);
                 Check(editor != null, "点钉图上的「编辑」重新打开截图标注界面");
-                Check(pin1 != null && !pin1.IsVisible, "编辑期间原钉图暂时隐藏");
+                Check(pin1 != null && !pin1.IsVisible && ShotPinManager.Count == 1 && !ShotPinManager.All.Contains(pin1),
+                    $"点编辑时原钉图同时关闭（剩余 {ShotPinManager.Count} 张）");
                 if (editor == null) return Finish(outDir, log, checks, failures);
                 Check(editor.ShapeCount == 6, $"编辑器带回原有标注（{editor.ShapeCount} 条）");
                 var closeEditor = FindButtonByContent(editor, "关闭");
                 Check(closeEditor != null, "编辑器仍有「关闭」按钮");
                 if (closeEditor != null) Click(closeEditor);
                 await PumpAsync(300);
-                Check(pin1!.IsVisible && pin1.Shapes.Count == 6, "编辑器直接关闭：钉图原样放回，标注未被改动");
+                Check(ShotPinManager.Count == 1 && !ShotPinManager.All.Contains(pin1!),
+                    "编辑器直接关闭：原钉图已随编辑关闭，不再恢复");
+                Check(pin2!.IsVisible, "关闭一张不影响其他钉图");
 
-                // 6) 编辑后点「钉在桌面」→ 写回原钉图，不新增钉图
-                pin1.ShowChrome();
+                // 6) 编辑另一张钉图后点「钉在桌面」→ 在原位置新钉一张，带最新标注
+                pin2.ShowChrome();
                 await PumpAsync(150);
-                var editBtn2 = FindById(pin1, "shotPinEdit") as Button;
+                var editBtn2 = FindById(pin2, "shotPinEdit") as Button;
                 Click(editBtn2!);
                 await PumpAsync(320);
+                Check(!pin2.IsVisible && ShotPinManager.Count == 0, "编辑第二张时它也同时关闭");
                 var editor2 = Application.Current.Windows.OfType<ShotEditorWindow>().FirstOrDefault(w => w.IsVisible);
                 Check(editor2 != null, "再次进入编辑界面");
                 if (editor2 != null)
                 {
+                    Check(editor2.ShapeCount == 0, "从无标注的钉图进入编辑：编辑器标注为空");
                     editor2.LoadDemoShapes();
                     var pinBtn2 = FindButtonByContent(editor2, "钉在桌面");
                     Check(pinBtn2 != null, "编辑界面仍有「钉在桌面」按钮");
                     if (pinBtn2 != null) Click(pinBtn2);
-                    await PumpAsync(320);
-                    Check(pin1.IsVisible && pin1.Shapes.Count == 12, $"编辑后钉在桌面：原钉图内容更新（{pin1.Shapes.Count} 条标注）");
-                    Check(ShotPinManager.Count == 2, $"写回原钉图不新增窗口（当前 {ShotPinManager.Count} 张）");
-                }
+                    await PumpAsync(350);
+                    var pin3 = ShotPinManager.All.FirstOrDefault();
+                    Check(pin3 != null && pin3.Shapes.Count == 6, $"编辑后钉在桌面：新钉图带最新标注（{pin3?.Shapes.Count} 条）");
+                    Check(ShotPinManager.Count == 1, $"重新钉回只保留新钉图（当前 {ShotPinManager.Count} 张）");
+                    if (pin3 != null)
+                    {
+                        var b3 = ShotNative.WindowBounds(new WindowInteropHelper(pin3).Handle);
+                        Check(Math.Abs(b3.X - origin2.X) <= 2 && Math.Abs(b3.Y - origin2.Y) <= 2
+                              && Math.Abs(b3.W - origin2.W) <= 2 && Math.Abs(b3.H - origin2.H) <= 2,
+                            $"新钉图出现在原钉图位置（{b3.X},{b3.Y} {b3.W}x{b3.H}，期望 {origin2.X},{origin2.Y} {origin2.W}x{origin2.H}）");
 
-                // 7) 点关闭直接丢弃
-                pin2.ShowChrome();
-                await PumpAsync(150);
-                var closePin2 = FindById(pin2, "shotPinClose") as Button;
-                Check(closePin2 != null, "第二张钉图悬停有关闭图标");
-                if (closePin2 != null) Click(closePin2);
-                await PumpAsync(250);
-                Check(!pin2.IsVisible && ShotPinManager.Count == 1, "点钉图「关闭」直接丢弃该钉图");
-                Check(pin1.IsVisible, "关闭一张不影响其他钉图");
+                        pin3.ShowChrome();
+                        await PumpAsync(150);
+                        var closePin3 = FindById(pin3, "shotPinClose") as Button;
+                        Check(closePin3 != null, "新钉图悬停有关闭图标");
+                        if (closePin3 != null) Click(closePin3);
+                        await PumpAsync(250);
+                        Check(!pin3.IsVisible && ShotPinManager.Count == 0, "点钉图「关闭」直接丢弃该钉图");
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -164,6 +215,7 @@ namespace wxd.files.wpf
             }
             finally
             {
+                try { underWin?.Close(); } catch { }
                 try { ShotPinManager.CloseAll(); } catch { }
                 await PumpAsync(120);
                 Check(ShotPinManager.Count == 0, "全部关闭后钉图清空");
