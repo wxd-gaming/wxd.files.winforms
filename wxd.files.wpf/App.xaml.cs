@@ -159,6 +159,19 @@ namespace wxd.files.wpf
                 return;
             }
 
+            // 截图钉桌面自检：走完钉图创建/悬停/抓屏包含/编辑写回/关闭丢弃全流程，跑完直接退出
+            for (int i = 0; i < argv.Length; i++)
+            {
+                if (!argv[i].Equals("--shot-pin-selftest", StringComparison.OrdinalIgnoreCase)) continue;
+                string dir = i + 1 < argv.Length && !argv[i + 1].StartsWith("-") ? argv[i + 1] : null!;
+                ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                Theme.Initialize();
+                AppBackground.Initialize();
+                Environment.ExitCode = await ShotPinSelfTest.RunAsync(dir);
+                Shutdown();
+                return;
+            }
+
             // 编辑器界面像素验收：离屏渲染带示例标注的编辑器窗口，存 PNG 后退出
             for (int i = 0; i < argv.Length; i++)
             {

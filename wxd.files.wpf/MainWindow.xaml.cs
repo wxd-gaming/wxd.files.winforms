@@ -49,6 +49,8 @@ namespace wxd.files.wpf
                 _trayIcon?.Dispose();
                 _trayIcon = null;
                 SaveAllState();
+                // 钉在桌面上的截图也是顶层窗口，不关掉会让应用在退出时残留
+                ShotPinManager.CloseAll();
                 // 插件先落盘并关掉自己登记过的窗口，再刷宿主自己的防抖写盘
                 Plugins.PluginHost.Instance.Shutdown();
                 // 设置/最近路径是防抖后台写，退出前同步落盘（口径同 WinForms Form1）

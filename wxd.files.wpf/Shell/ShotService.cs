@@ -24,6 +24,11 @@ namespace wxd.files.wpf
             lock (OwnHwnds) OwnHwnds.Remove(hwnd);
         }
 
+        internal static bool IsOwnHwnd(IntPtr hwnd)
+        {
+            lock (OwnHwnds) return OwnHwnds.Contains(hwnd);
+        }
+
         public static void Start(Window? host)
         {
             if (_busy) return;
@@ -31,6 +36,9 @@ namespace wxd.files.wpf
             ShotFrame? frame = null;
             try
             {
+                // 钉在桌面上的截图是本次要截进去的内容，但它们悬停时才出现的编辑/关闭按钮不能进画面
+                ShotPinManager.PrepareCapture();
+
                 var (x, y, w, h) = ShotNative.VirtualBounds();
                 if (w <= 0 || h <= 0) { Fail("取不到屏幕范围"); return; }
 
@@ -75,7 +83,7 @@ namespace wxd.files.wpf
                     try
                     {
                         var (crop, report) = ShotCompositor.Composite(frame, sel.Value);
-                        new ShotEditorWindow(crop, report).Show();
+                        new ShotEditorWindow(crop, report, sel.Value).Show();
                     }
                     catch (Exception ex)
                     {

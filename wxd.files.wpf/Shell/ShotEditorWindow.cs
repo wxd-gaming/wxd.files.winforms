@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -47,6 +48,11 @@ namespace wxd.files.wpf
         private readonly ShotReport _report;
         private readonly List<ShotShape> _shapes = new();
         private readonly List<ShotShape> _redo = new();
+        /// <summary>从钉图进入编辑时指向那张钉图：点「钉在桌面」更新它，直接关闭则还原原样。</summary>
+        private readonly ShotPinWindow? _pin;
+        /// <summary>首次钉在桌面时的原始屏幕位置（物理像素），让钉图出现在截图原来的位置。</summary>
+        private readonly ShotRect? _origin;
+        private bool _pinned;
 
         private readonly Canvas _layer = new();
         private readonly Image _base = new();
@@ -65,11 +71,27 @@ namespace wxd.files.wpf
         private readonly Dictionary<ShotTool, Button> _toolButtons = new();
         private readonly List<Border> _swatches = new();
 
-        public ShotEditorWindow(ShotBits bits, ShotReport report)
+        public ShotEditorWindow(ShotBits bits, ShotReport report, ShotRect? origin = null)
+            : this(bits, report, null, null, origin) { }
+
+        /// <summary>从钉图进入编辑：带上原有标注，点「钉在桌面」写回这张钉图。</summary>
+        public ShotEditorWindow(ShotBits bits, ShotReport report, IReadOnlyList<ShotShape> shapes, ShotPinWindow pin)
+            : this(bits, report, shapes, pin, null) { }
+
+        private ShotEditorWindow(ShotBits bits, ShotReport report, IReadOnlyList<ShotShape>? shapes,
+            ShotPinWindow? pin, ShotRect? origin)
         {
             _bits = bits;
             _image = bits.ToSource();
             _report = report;
+            _pin = pin;
+            _origin = origin;
+            if (shapes != null)
+            {
+                foreach (var s in shapes) _shapes.Add(CloneShape(s));
+                _nextNumber = _shapes.Where(s => s.Kind == ShotTool.Number).Select(s => s.Number)
+                    .DefaultIfEmpty(0).Max() + 1;
+            }
 
             Title = "截图标注";
             Width = 900; Height = 700;
@@ -86,10 +108,38 @@ namespace wxd.files.wpf
                 ShotService.RegisterOwnHwnd(hwnd);
                 Closed += (_, _) => ShotService.UnregisterOwnHwnd(hwnd);
             };
+            if (_pin != null)
+            {
+                // 从钉图进来编辑：没点「钉在桌面」就关掉编辑器的话，把原钉图原样放回去
+                Closed += (_, _) =>
+                {
+                    if (_pinned) return;
+                    try { _pin.Show(); } catch { }
+                };
+            }
         }
+
+        internal static ShotShape CloneShape(ShotShape s)
+        {
+            var c = new ShotShape
+            {
+                Kind = s.Kind,
+                Text = s.Text,
+                Color = s.Color,
+                Thickness = s.Thickness,
+                FontSize = s.FontSize,
+                Number = s.Number,
+            };
+            c.Points.AddRange(s.Points);
+            return c;
+        }
+
+        internal static List<ShotShape> CloneShapes(IEnumerable<ShotShape> shapes)
+            => shapes.Select(CloneShape).ToList();
 
         private Color Current => Palette[_colorIdx];
         private double CurrentWidth => Widths[_widthIdx];
+        internal int ShapeCount => _shapes.Count;
 
         /// <summary>自检用：塞一组示例标注并重建画布，供离屏渲染验收工具条与绘制效果。</summary>
         internal void LoadDemoShapes()
@@ -158,6 +208,7 @@ namespace wxd.files.wpf
             toolRow.Children.Add(ActionButton("适应", () => SetZoom(_fit)));
             toolRow.Children.Add(ActionButton("1:1", () => SetZoom(1)));
             var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            right.Children.Add(ActionButton("钉在桌面", Pin, null, true, "钉在桌面：无边框置顶显示，可拖动；鼠标移上去显示编辑和关闭"));
             right.Children.Add(ActionButton("复制", () => Copy(), "Ctrl+C", true));
             right.Children.Add(ActionButton("保存…", Save, "Ctrl+S", true));
             right.Children.Add(ActionButton("关闭", Close));
@@ -294,7 +345,7 @@ namespace wxd.files.wpf
                 kv.Value.Style = (Style)FindResource(kv.Key == _widthIdx ? "TkButton" : "TkGhostButton");
         }
 
-        private Button ActionButton(string text, Action act, string? gesture = null, bool primary = false)
+        private Button ActionButton(string text, Action act, string? gesture = null, bool primary = false, string? tip = null)
         {
             var b = new Button
             {
@@ -302,7 +353,7 @@ namespace wxd.files.wpf
                 MinWidth = 56,
                 Margin = new Thickness(0, 0, 4, 0),
                 Style = (Style)FindResource(primary ? "TkButton" : "TkGhostButton"),
-                ToolTip = gesture == null ? text : $"{text}  ({gesture})",
+                ToolTip = tip ?? (gesture == null ? text : $"{text}  ({gesture})"),
             };
             b.Click += (_, _) => act();
             return b;
@@ -710,6 +761,36 @@ namespace wxd.files.wpf
             rtb.Render(grid);
             rtb.Freeze();
             return rtb;
+        }
+
+        /// <summary>
+        /// 钉在桌面：把当前标注成果导出成钉图窗口；从钉图进入编辑时写回原钉图（位置不变）。
+        /// 钉图窗口不登记进窗口枚举，原始抓屏里天然包含它，后续截图会把它一起截进去。
+        /// </summary>
+        private void Pin()
+        {
+            CommitText();
+            try
+            {
+                var shapes = CloneShapes(_shapes);
+                var image = Export();
+                if (_pin != null)
+                {
+                    _pin.Update(shapes, image);
+                    _pinned = true;
+                    _pin.Show();
+                    Close();
+                    return;
+                }
+                var pin = new ShotPinWindow(_bits, shapes, image, _origin);
+                _pinned = true;
+                pin.Show();
+                Close();
+            }
+            catch (Exception ex)
+            {
+                Toast.ShowToast("钉在桌面失败：" + Toast.Shorten(ex.Message), ToastKind.Error, 4000);
+            }
         }
 
         private void Copy()

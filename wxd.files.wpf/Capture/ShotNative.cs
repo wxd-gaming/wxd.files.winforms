@@ -150,6 +150,15 @@ namespace wxd.files.wpf
         private static readonly IntPtr HWND_TOPMOST = new(-1);
         private const uint SWP_NOACTIVATE = 0x0010, SWP_SHOWWINDOW = 0x0040;
 
+        public static (int X, int Y, int W, int H) WindowBounds(IntPtr hwnd)
+        {
+            using (new DpiScope())
+            {
+                if (!GetWindowRect(hwnd, out var r)) return (0, 0, 0, 0);
+                return (r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+            }
+        }
+
         /// <summary>按物理像素摆放窗口。遮罩窗跨多屏时，用 DIP 算 Left/Top 会串屏，必须走原生坐标。</summary>
         public static void SetPhysicalBounds(IntPtr hwnd, int x, int y, int w, int h)
         {
@@ -174,6 +183,14 @@ namespace wxd.files.wpf
         private static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out RECT value, int size);
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out int value, int size);
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmFlush();
+
+        /// <summary>等桌面合成器把刚改过的窗口内容真正画上屏，抓屏前调用才拿得到最新画面。</summary>
+        public static void FlushComposition()
+        {
+            try { DwmFlush(); } catch { }
+        }
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
